@@ -14,7 +14,12 @@
 #include "lrvx/strategy/exits.h"
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <limits>
+#include <random>
+#include <vector>
 
 using namespace lrvx;
 using namespace lrvx::exits;
@@ -280,4 +285,128 @@ TEST(ChandelierExit, DisarmDropsTheStopUntilTheNextArm)
   exitRule.arm(Side::BUY, 100.0, 2.0);
   EXPECT_FALSE(exitRule.update(103.0, 99.0, 2.0));
   EXPECT_DOUBLE_EQ(exitRule.stop(), 97.0) << "the high of 110 belongs to the first position";
+}
+
+namespace
+{
+
+// The stop after every bar, from a plain loop over the window.
+std::vector<double> stopsFromALoop(Side side, std::size_t lookback, double multiple, double entry,
+                                   double entryAtr, const std::vector<Bar>& bars)
+{
+  const bool isLong = side == Side::BUY;
+  double stop = isLong ? entry - multiple * entryAtr : entry + multiple * entryAtr;
+  std::vector<double> stops;
+  for (std::size_t i = 0; i < bars.size(); ++i)
+  {
+    const std::size_t first = (lookback > 0 && i + 1 > lookback) ? i + 1 - lookback : 0;
+    double extreme = std::numeric_limits<double>::quiet_NaN();
+    for (std::size_t k = first; k <= i; ++k)
+    {
+      const double price = isLong ? bars[k].high : bars[k].low;
+      if (!std::isnan(price) &&
+          (std::isnan(extreme) || (isLong ? price > extreme : price < extreme)))
+      {
+        extreme = price;
+      }
+    }
+    if (!std::isnan(extreme) && !std::isnan(bars[i].atr))
+    {
+      const double candidate =
+          isLong ? extreme - multiple * bars[i].atr : extreme + multiple * bars[i].atr;
+      stop = isLong ? std::max(stop, candidate) : std::min(stop, candidate);
+    }
+    stops.push_back(stop);
+  }
+  return stops;
+}
+
+// A random walk in steps of 0.25, so that equal highs and lows happen. With
+// `missing`, about a third of the bars have no price and some have no ATR.
+std::vector<Bar> randomBars(unsigned seed, bool missing)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  std::mt19937 rng(seed);
+  std::vector<Bar> bars;
+  double price = 100.0;
+  for (int i = 0; i < 400; ++i)
+  {
+    price += (static_cast<double>(rng() % 17) - 8.0) * 0.25;
+    Bar bar{price + static_cast<double>(rng() % 5) * 0.25,
+            price - static_cast<double>(rng() % 5) * 0.25,
+            1.0 + static_cast<double>(rng() % 9) * 0.1};
+    if (missing && rng() % 3 == 0)
+    {
+      bar.high = bar.low = nan;
+    }
+    if (missing && rng() % 7 == 0)
+    {
+      bar.atr = nan;
+    }
+    bars.push_back(bar);
+  }
+  return bars;
+}
+
+}  // namespace
+
+TEST(ChandelierExit, MatchesALoopOverTheWindow)
+{
+  for (const bool missing : {false, true})
+  {
+    for (unsigned seed = 0; seed < 10; ++seed)
+    {
+      const std::vector<Bar> bars = randomBars(seed, missing);
+      for (const Side side : {Side::BUY, Side::SELL})
+      {
+        for (const std::size_t lookback : {0u, 1u, 2u, 5u, 50u})
+        {
+          SCOPED_TRACE(testing::Message() << "missing=" << missing << " seed=" << seed << " long="
+                                          << (side == Side::BUY) << " lookback=" << lookback);
+          const std::vector<double> want = stopsFromALoop(side, lookback, 3.0, 100.0, 1.0, bars);
+          ChandelierExit rule(lookback, 3.0);
+          rule.arm(side, 100.0, 1.0);
+          for (std::size_t i = 0; i < bars.size(); ++i)
+          {
+            rule.update(bars[i].high, bars[i].low, bars[i].atr);
+            ASSERT_EQ(rule.stop(), want[i]) << "bar " << i;
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(ChandelierExit, AMissingPriceDoesNotFreezeTheStop)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  for (const std::size_t lookback : {0u, 5u})
+  {
+    ChandelierExit rule(lookback, 3.0);
+    rule.arm(Side::BUY, 100.0, 1.0);
+    EXPECT_FALSE(rule.update(nan, 100.0, 1.0));
+    EXPECT_EQ(rule.stop(), 97.0);
+    for (int i = 1; i < 30; ++i)
+    {
+      rule.update(101.0 + i, 100.0 + i, 1.0);
+    }
+    EXPECT_EQ(rule.stop(), 127.0);
+  }
+}
+
+TEST(ChandelierExit, LookbackZeroKeepsNoListOfBars)
+{
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    for (const double step : {0.01, -0.01})
+    {
+      ChandelierExit rule(0, 3.0);
+      rule.arm(side, 100.0, 1.0);
+      for (int i = 0; i < 1000; ++i)
+      {
+        rule.update(101.0 + i * step, 99.0 + i * step, 1.0);
+        ASSERT_EQ(rule.barsKept(), 1u);
+      }
+    }
+  }
 }

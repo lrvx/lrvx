@@ -116,6 +116,7 @@ void SignalPath::setExecutor(const std::shared_ptr<IOrderExecutor>& executor)
 void SignalPath::setTraceRecorder(std::shared_ptr<run::TraceRecorder> recorder)
 {
   _trace.exchange(std::move(recorder));
+  _failedTrace.store(nullptr);
 }
 
 std::unique_ptr<ISignalHandler> SignalPath::handler(Observer onSignal)
@@ -126,10 +127,21 @@ std::unique_ptr<ISignalHandler> SignalPath::handler(Observer onSignal)
 void SignalPath::send(const Signal& signal, const Observer& onSignal)
 {
   // Captured first, so the record is there even if a later step does not
-  // return.
+  // return. A recorder that cannot write costs the record and not the order.
   if (const auto recorder = _trace.get())
   {
-    run::writeSignal(*recorder, signal, traceFeedTsNs());
+    try
+    {
+      run::writeSignal(*recorder, signal, traceFeedTsNs());
+    }
+    catch (const std::exception& error)
+    {
+      // Every record after it is lost as well, and close() says so again.
+      if (_failedTrace.exchange(recorder.get()) != recorder.get())
+      {
+        LRVX_LOG_ERROR(error.what());
+      }
+    }
   }
 
   // What a Modify makes of the order it names, judged once against the record
@@ -289,14 +301,33 @@ void SignalPath::sendToExecutor(const Signal& signal, const std::optional<Order>
       break;
     }
     case SignalType::Cancel:
+      if (!canTake(executor, ExecutorCall::Cancel, signal))
+      {
+        break;
+      }
       _orders.erase(signal.orderId);
       executor.cancelOrder(signal.orderId);
       break;
     case SignalType::CancelAll:
-      _orders.eraseSymbol(signal.symbol);
-      executor.cancelAllOrders(signal.symbol);
+      if (executor.implements(ExecutorCall::CancelAll))
+      {
+        _orders.eraseSymbol(signal.symbol);
+        executor.cancelAllOrders(signal.symbol);
+      }
+      else if (canTake(executor, ExecutorCall::Cancel, signal))
+      {
+        for (const OrderId id : _orders.idsOf(signal.symbol))
+        {
+          _orders.erase(id);
+          executor.cancelOrder(id);
+        }
+      }
       break;
     case SignalType::Modify:
+      if (!canTake(executor, ExecutorCall::Replace, signal))
+      {
+        break;
+      }
       // Without the order on record there is no symbol, side or type to send:
       // the request is refused here, not forwarded as a guess.
       if (!modified || !_orders.replace(*modified))
@@ -311,6 +342,10 @@ void SignalPath::sendToExecutor(const Signal& signal, const std::optional<Order>
       break;
     case SignalType::OCO:
     {
+      if (!canTake(executor, ExecutorCall::SubmitOco, signal))
+      {
+        break;
+      }
       // Two limit orders, as in the backtest runner: the first keeps the
       // signal's id and price, the second takes an id from the runner's own
       // block and the signal's second price.
@@ -329,6 +364,20 @@ void SignalPath::sendToExecutor(const Signal& signal, const std::optional<Order>
       // Handled by the on-chain connector, not by an order executor.
       break;
   }
+}
+
+// Refuses the signal when the executor leaves out the call it needs, before the
+// record says the order was changed or taken off.
+bool SignalPath::canTake(const IOrderExecutor& executor, ExecutorCall call, const Signal& signal)
+{
+  if (executor.implements(call))
+  {
+    return true;
+  }
+  refuse(signal, kUnsupportedByExecutor,
+         droppedSignalReason(signal, "executor", kUnsupportedByExecutor, missingCallDetail(call),
+                             "nothing was sent to the venue"));
+  return false;
 }
 
 void SignalPath::refuse(const Signal& signal, std::string_view token, const std::string& reason)

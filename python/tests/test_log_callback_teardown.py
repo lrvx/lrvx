@@ -1,6 +1,6 @@
 """A log callback left installed must not crash the interpreter on exit.
 
-`lrvx.set_log_callback` hands a Python callable to the C API, which
+`lrvx.set_log_callback` hands a Python callable to the engine, which
 keeps it for the whole process. Nothing obliges the user to detach it,
 so the binding has to: released (or called by a C++ thread) after
 interpreter finalisation, the callable takes the process down with
@@ -8,12 +8,18 @@ SIGSEGV -- exit code -11 on POSIX, which turns a green test run into a
 crashed one at the very last moment.
 
 The binding registers its detach with atexit at module init.
+
+Replacing a callback, or detaching it, is safe at any other time too: once
+`set_log_callback` returns, the old callable is not running on another thread
+and is not called again.
 """
 from __future__ import annotations
 
 import os
 import subprocess
 import sys
+
+import pytest
 
 import lrvx
 
@@ -224,3 +230,134 @@ def test_a_log_sink_that_raises_still_leaves_the_description_behind():
         f"{len(done.stderr)} bytes of stderr -- the report recursed through "
         f"the raising sink instead of stopping at the first bounce\n"
         f"{done.stderr[:2000]}")
+
+
+_LOG_LINE = """
+import threading, time
+
+def log_line():
+    # A warning: the tracker knows no such order. One tracker per line, because
+    # it writes the line under its own lock.
+    lrvx.OrderTracker().on_canceled(7)
+"""
+
+
+def test_a_new_callback_takes_the_place_of_the_old_one():
+    done = _run(_LOG_LINE + """
+a, b = [], []
+lrvx.set_log_callback(lambda level, msg: a.append(msg))
+log_line()
+lrvx.set_log_callback(lambda level, msg: b.append(msg))
+log_line()
+lrvx.set_log_callback(None)
+log_line()
+print("CALLS", len(a), len(b))
+""")
+    assert done.returncode == 0, f"{done.stdout}{done.stderr}"
+    assert "CALLS 1 1" in done.stdout, f"{done.stdout}{done.stderr}"
+
+
+@pytest.mark.parametrize("new", ["None", "lambda level, msg: None"], ids=["detach", "replace"])
+def test_a_replacement_waits_for_the_call_inside_the_old_callback(new):
+    done = _run(_LOG_LINE + f"""
+entered, leave, replaced = threading.Event(), threading.Event(), threading.Event()
+order = []
+
+def old(level, msg):
+    entered.set()
+    leave.wait(30)
+    order.append("old call over")
+
+def replace():
+    lrvx.set_log_callback({new})
+    order.append("replaced")
+    replaced.set()
+
+lrvx.set_log_callback(old)
+logger = threading.Thread(target=log_line)
+logger.start()
+print("ENTERED", entered.wait(30))
+replacer = threading.Thread(target=replace)
+replacer.start()
+replaced.wait(0.2)  # time for a replacement that does not wait to show itself
+leave.set()
+logger.join(30)
+replacer.join(30)
+print("ORDER", order)
+""")
+    assert done.returncode == 0, f"{done.stdout}{done.stderr}"
+    assert "ENTERED True" in done.stdout, f"{done.stdout}{done.stderr}"
+    assert "ORDER ['old call over', 'replaced']" in done.stdout, f"{done.stdout}{done.stderr}"
+
+
+def test_a_replaced_callback_is_not_called_again_while_threads_log():
+    done = _run(_LOG_LINE + """
+class Sink:
+    def __init__(self):
+        self.called = threading.Event()
+        self.retired = False
+
+    def __call__(self, level, msg):
+        global calls, late
+        self.called.set()
+        time.sleep(0)  # a replacement can land while this call is under way
+        with counting:
+            calls += 1
+            late += self.retired
+
+sys.setswitchinterval(1e-4)  # threads take turns more often than by default
+calls = late = 0
+counting = threading.Lock()
+stop = False
+
+def keep_logging():
+    while not stop:
+        log_line()
+
+loggers = [threading.Thread(target=keep_logging) for _ in range(4)]
+for t in loggers:
+    t.start()
+
+current = None
+reached = 0
+for i in range(300):
+    previous, current = current, None if i % 3 == 2 else Sink()
+    lrvx.set_log_callback(current)
+    if previous is not None:
+        previous.retired = True
+    if current is not None:
+        reached += current.called.wait(30)
+lrvx.set_log_callback(None)
+at_detach = calls
+stop = True
+for t in loggers:
+    t.join()
+print("REACHED", reached, "LATE", late, "AFTER", calls - at_detach)
+""")
+    assert done.returncode == 0, f"{done.stdout}{done.stderr[-2000:]}"
+    assert "REACHED 200 LATE 0 AFTER 0" in done.stdout, f"{done.stdout}{done.stderr[-2000:]}"
+
+
+@pytest.mark.parametrize("depth", [1, 2, 3])
+def test_a_callback_may_detach_itself_from_inside_its_own_calls(depth):
+    """The detach must not wait for the calls it is made from."""
+    done = _run(_LOG_LINE + f"""
+calls = inside = 0
+
+def sink(level, msg):
+    global calls, inside
+    calls += 1
+    inside += 1
+    if inside < {depth}:
+        log_line()
+    else:
+        lrvx.set_log_callback(None)
+    inside -= 1
+
+lrvx.set_log_callback(sink)
+log_line()
+log_line()
+print("CALLS", calls)
+""")
+    assert done.returncode == 0, f"{done.stdout}{done.stderr}"
+    assert f"CALLS {depth}\n" in done.stdout, f"{done.stdout}{done.stderr}"

@@ -118,6 +118,7 @@ TEST(Sequenced, EngineSuite)
   const uint64_t hSeq = sink.h;
   const uint64_t journaled = shard->journaled();
   shard->stop();
+  std::remove(journalPath.c_str());
 
   const double sec = std::chrono::duration<double>(t1 - t0).count();
   std::printf("sequenced shard: %zu commands in %.3fs = %.0f cmd/s end-to-end\n", cmds.size(), sec,

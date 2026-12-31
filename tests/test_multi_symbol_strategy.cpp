@@ -21,9 +21,12 @@
 #include <cmath>
 #include <memory>
 #include <memory_resource>
+#include <mutex>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace lrvx;
@@ -502,7 +505,8 @@ TEST_F(MultiSymbolStrategyTest, TouchFollowsEveryFrameKind)
   snap.update.symbol = 1;
   snap.update.type = BookUpdateType::SNAPSHOT;
   snap.update.exchangeTsNs = UnixNanos::fromRaw(1'000);
-  snap.update.bids.emplace_back(Price::fromDouble(100.0), Quantity::fromDouble(2.0));
+  snap.update.bids.emplace_back(Price::fromDouble(100.0), Quantity::fromDouble(2.5));
+  snap.update.bids.emplace_back(Price::fromDouble(99.99), Quantity::fromDouble(7.0));
   snap.update.asks.emplace_back(Price::fromDouble(101.0), Quantity::fromDouble(1.0));
   strategy.onBookUpdate(snap);
 
@@ -510,6 +514,7 @@ TEST_F(MultiSymbolStrategyTest, TouchFollowsEveryFrameKind)
   ASSERT_TRUE(c.touchBid.has_value());
   ASSERT_TRUE(c.touchAsk.has_value());
   EXPECT_EQ(c.touchBid->price, Price::fromDouble(100.0));
+  EXPECT_EQ(c.touchBid->quantity, Quantity::fromDouble(2.5));
   EXPECT_EQ(c.touchAsk->price, Price::fromDouble(101.0));
   EXPECT_EQ(c.lastTouchNs, 1'000);
 
@@ -549,6 +554,26 @@ TEST_F(MultiSymbolStrategyTest, TouchFollowsEveryFrameKind)
   ASSERT_TRUE(c.touchAsk.has_value());
   EXPECT_EQ(c.touchAsk->price, Price::fromDouble(100.7));
   EXPECT_FALSE(c.touchMid().has_value());
+
+  // Depth again, and then its best bid is pulled: the touch is the level behind
+  // it, with the size of that level.
+  strategy.onBookUpdate(snap);
+  ASSERT_TRUE(c.touchBid.has_value());
+  EXPECT_EQ(c.touchBid->quantity, Quantity::fromDouble(2.5));
+
+  BookUpdateEvent pull(&_resource);
+  pull.update.symbol = 1;
+  pull.update.type = BookUpdateType::DELTA;
+  pull.update.exchangeTsNs = UnixNanos::fromRaw(4'000);
+  pull.update.bids.emplace_back(Price::fromDouble(100.0), Quantity::fromDouble(0.0));
+  strategy.onBookUpdate(pull);
+
+  ASSERT_TRUE(c.touchBid.has_value());
+  EXPECT_EQ(c.touchBid->price, Price::fromDouble(99.99));
+  EXPECT_EQ(c.touchBid->quantity, Quantity::fromDouble(7.0));
+  ASSERT_TRUE(c.touchAsk.has_value());
+  EXPECT_EQ(c.touchAsk->price, Price::fromDouble(101.0));
+  EXPECT_EQ(c.touchAsk->quantity, Quantity::fromDouble(1.0));
 }
 
 class TouchRecorder : public Strategy
@@ -1455,6 +1480,124 @@ TEST(StrategyStateOwnership, SynchronousReentryForTheSameSymbolDoesNotDeadlock)
 
   EXPECT_EQ(strategy->trades, 1);
   EXPECT_EQ(strategy->fills, 1);
+}
+
+namespace
+{
+
+// Takes the lock of the symbol before the event is dispatched, as a strategy
+// does whose hooks need a second lock. The hooks run with the symbol locked
+// twice by the same thread; a lock that is not recursive hangs the test.
+class LockingStrategy : public Strategy
+{
+ public:
+  LockingStrategy(std::vector<SymbolId> syms, const SymbolRegistry& registry)
+      : Strategy(1, std::move(syms), registry)
+  {
+  }
+
+  using Strategy::ctx;
+
+  void onTrade(const TradeEvent& ev) override
+  {
+    dispatch(ev.trade.symbol, [&]
+             { Strategy::onTrade(ev); });
+  }
+  void onBookUpdate(const BookUpdateEvent& ev) override
+  {
+    dispatch(ev.update.symbol, [&]
+             { Strategy::onBookUpdate(ev); });
+  }
+  void onBar(const BarEvent& ev) override
+  {
+    dispatch(ev.symbol, [&]
+             { Strategy::onBar(ev); });
+  }
+
+  // Whether another thread finds the symbol locked.
+  bool isLocked(SymbolId sym) const
+  {
+    bool taken = false;
+    std::thread(
+        [&]
+        {
+          auto& lock = lockFor(sym);
+          taken = lock.try_lock();
+          if (taken)
+          {
+            lock.unlock();
+          }
+        })
+        .join();
+    return !taken;
+  }
+
+  std::vector<std::string> steps;
+
+ protected:
+  void onSymbolTrade(SymbolContext& c, const TradeEvent&) override { hook("trade", c); }
+  void onSymbolBook(SymbolContext& c, const BookUpdateEvent&) override { hook("book", c); }
+  void onSymbolBar(SymbolContext& c, const BarEvent&) override { hook("bar", c); }
+
+ private:
+  template <typename Base>
+  void dispatch(SymbolId sym, const Base& base)
+  {
+    std::lock_guard owned(lockFor(sym));
+    base();
+    note("after the hook", sym);
+  }
+  void hook(const std::string& what, const SymbolContext& c) { note(what, c.symbolId); }
+  void note(const std::string& what, SymbolId sym)
+  {
+    steps.push_back(what + (isLocked(sym) ? ", locked" : ", not locked"));
+  }
+};
+
+}  // namespace
+
+// The events come through IStrategy, as a host sends them. Low and high ids
+// have locks of different kinds.
+TEST(StrategyStateOwnership, ADerivedStrategyMayLockTheSymbolBeforeItDispatches)
+{
+  SymbolRegistry registry;
+  std::vector<SymbolId> all(300);
+  std::iota(all.begin(), all.end(), SymbolId{1});
+  populateRegistry(registry, all);
+
+  for (SymbolId sym : {1u, 300u})
+  {
+    SCOPED_TRACE("symbol " + std::to_string(sym));
+    LockingStrategy strategy({sym}, registry);
+    IStrategy& asSeenByAHost = strategy;
+
+    TradeEvent trade;
+    trade.trade.symbol = sym;
+    trade.trade.price = Price::fromDouble(100.0);
+    trade.trade.quantity = Quantity::fromDouble(1.0);
+    asSeenByAHost.onTrade(trade);
+    EXPECT_EQ(strategy.ctx(sym).lastTradePrice.toDouble(), 100.0);
+
+    std::pmr::monotonic_buffer_resource arena;
+    BookUpdateEvent book(&arena);
+    book.update.symbol = sym;
+    book.update.type = BookUpdateType::SNAPSHOT;
+    book.update.bids.emplace_back(Price::fromDouble(99.0), Quantity::fromDouble(1.0));
+    book.update.asks.emplace_back(Price::fromDouble(101.0), Quantity::fromDouble(1.0));
+    asSeenByAHost.onBookUpdate(book);
+    EXPECT_EQ(strategy.ctx(sym).book.bestBid()->toDouble(), 99.0);
+
+    BarEvent bar;
+    bar.symbol = sym;
+    bar.bar.close = Price::fromDouble(102.0);
+    asSeenByAHost.onBar(bar);
+    EXPECT_EQ(strategy.ctx(sym).lastTradePrice.toDouble(), 102.0);
+
+    EXPECT_EQ(strategy.steps, (std::vector<std::string>{"trade, locked", "after the hook, locked",
+                                                        "book, locked", "after the hook, locked",
+                                                        "bar, locked", "after the hook, locked"}));
+    EXPECT_FALSE(strategy.isLocked(sym));
+  }
 }
 
 // The per-symbol context table used to sit inside the strategy object by

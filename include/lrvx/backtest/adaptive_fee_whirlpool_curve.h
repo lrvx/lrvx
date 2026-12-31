@@ -47,8 +47,7 @@ struct AdaptiveFeeVariables
 
 // The Whirlpool FeeRateManager, transcribed from the program. It evolves the
 // volatility accumulator across tick groups from a time-decayed reference, and the
-// fee rate is static + adaptive(volatility). The skip optimization is omitted (it
-// bounds compute, not output, so the result is identical).
+// fee rate is static + adaptive(volatility). A swap skips empty ranges in one step.
 struct WhirlpoolFeeRateManager
 {
   AdaptiveFeeConstants c;
@@ -125,7 +124,8 @@ struct WhirlpoolFeeRateManager
 // the volatility-driven fee. Each step is bounded to the next tick-group boundary
 // so the fee is constant within it; the accumulator updates as groups are crossed.
 // The current tick and the swap timestamp come from the pool, the fee state from
-// the Oracle account.
+// the Oracle account. applySwap moves the current tick with the price, so the next
+// swap counts its tick groups from where the last one ended.
 class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
 {
  public:
@@ -133,11 +133,22 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
                             std::vector<ClTick> ticks, int32_t currentTickIndex, uint64_t timestamp,
                             AdaptiveFeeConstants constants, AdaptiveFeeVariables variables)
       : OrcaWhirlpoolCurve(sqrtPriceX64, liquidity, staticFeeRate, std::move(ticks)),
-        _currentTick(currentTickIndex),
+        _tickGroup(constants.tickGroupSize == 0
+                       ? 0
+                       : WhirlpoolFeeRateManager::floorDiv(currentTickIndex, constants.tickGroupSize)),
         _timestamp(timestamp),
         _mgr{constants},
         _v(variables)
   {
+    // The base class reads the side of a tick the price is on off the liquidity,
+    // which says nothing for a liquidityNet of 0. Here the pool gives its tick.
+    const auto onPrice = [this](const ClTick& tick)
+    { return tick.sqrtRatio == _sqrtP; };
+    if (std::any_of(_ticks.begin(), _ticks.end(), onPrice))
+    {
+      const int32_t tick = std::clamp(currentTickIndex, kMinTick, kMaxTick);
+      _crossedDown = whirlpool_tick::sqrtPriceFromTick(tick) < _sqrtP;
+    }
   }
 
   const WhirlpoolFeeRateManager& feeManager() const { return _mgr; }
@@ -164,6 +175,10 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
     _L = L;
     _crossedDown = crossedDown;
     _v = v;
+    if (!amountIn.isZero() && _mgr.c.tickGroupSize != 0)
+    {
+      _tickGroup = groupAt(sqrt, crossedDown);
+    }
     return out;
   }
 
@@ -184,6 +199,30 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
     return whirlpool_tick::sqrtPriceFromTick(t);
   }
 
+  // The group of the current tick at a price, the largest tick at or below it.
+  // The tick table stores prices, not indices, so find the last group boundary
+  // at or below the price. A swap down that crossed a tick leaves the current
+  // tick one below it, which is in the lower group when that tick is a boundary.
+  int32_t groupAt(const u256& sqrt, bool crossedDown) const
+  {
+    int32_t lo = WhirlpoolFeeRateManager::floorDiv(kMinTick, _mgr.c.tickGroupSize);
+    int32_t hi = WhirlpoolFeeRateManager::floorDiv(kMaxTick, _mgr.c.tickGroupSize);
+    while (lo < hi)
+    {
+      const int32_t mid = lo + (hi - lo + 1) / 2;
+      const u256 price = boundaryAt(mid, true);
+      if (price < sqrt || (price == sqrt && !crossedDown))
+      {
+        lo = mid;
+      }
+      else
+      {
+        hi = mid - 1;
+      }
+    }
+    return lo;
+  }
+
   u256 runAdaptive(bool aToB, const u256& amountIn, u256& sqrt, u256& L, bool& crossedDown,
                    AdaptiveFeeVariables& v) const
   {
@@ -191,15 +230,16 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
     {
       return u256(0);
     }
-    int32_t tgi = WhirlpoolFeeRateManager::floorDiv(_currentTick, _mgr.c.tickGroupSize);
+    int32_t tgi = _tickGroup;
     _mgr.updateReference(v, tgi, _timestamp);
 
+    const bool adaptive = _mgr.c.adaptiveFeeControlFactor != 0 && _mgr.c.tickGroupSize != 0;
     u256 rem = amountIn;
     u256 out(0);
     const u256 limit = aToB ? _minSqrt + u256(1) : _maxSqrt - u256(1);
     for (int guard = 0; guard < 8192; ++guard)
     {
-      if (rem.isZero() || sqrt == limit || L.isZero())
+      if (rem.isZero() || sqrt == limit)
       {
         break;
       }
@@ -213,11 +253,22 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
         tickTarget = aToB ? (tickSqrt > limit ? tickSqrt : limit)
                           : (tickSqrt < limit ? tickSqrt : limit);
       }
+      if (L.isZero())
+      {
+        moveTo(tickTarget, hasTick && tickTarget == tickSqrt, net, aToB, sqrt, L, crossedDown);
+        if (adaptive)
+        {
+          // Resume as if a second swap started at the far edge.
+          tgi = groupAt(sqrt, crossedDown);
+        }
+        continue;
+      }
+
       // Bound the step to the next tick-group boundary so the fee is constant
       // within it. When there is no adaptive fee (control factor 0) the program
       // skips the bounding, so the swap is exactly the static OrcaWhirlpoolCurve.
       u256 target = tickTarget;
-      if (_mgr.c.adaptiveFeeControlFactor != 0)
+      if (adaptive)
       {
         const u256 boundary = boundaryAt(tgi, aToB);
         target = aToB ? (tickTarget > boundary ? tickTarget : boundary)
@@ -239,7 +290,7 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
     return out;
   }
 
-  int32_t _currentTick;
+  int32_t _tickGroup;  // of the current tick
   uint64_t _timestamp;
   WhirlpoolFeeRateManager _mgr;
   AdaptiveFeeVariables _v;

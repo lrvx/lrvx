@@ -21,9 +21,11 @@ Events that are not fills always report `is_maker = False`, and
   aggressive trade in the opposite direction is **maker**.
 - A market order, or a limit order that arrived marketable and
   crossed the book on submission, is **taker**.
-- A marketable limit takes its whole quantity on arrival, also the part
-  beyond the size that the book shows, and all of it is taker. Only an
-  `ioc` limit stops at the size shown.
+- A marketable limit takes the size that the book shows within its limit,
+  and that part is **taker**. The rest waits at the order's own price and
+  is **maker** when it trades, so one order can have fills of both kinds.
+  On data that shows no sizes (bars, trades only) the whole quantity
+  fills on arrival, as taker.
 
 This holds in every queue model, `none` included. Under `none` the
 resting order fills as soon as the opposite touch crosses its price,

@@ -221,6 +221,7 @@ class Desk:
         self.broker.add_strategy(self.strategy)
         self._run = asyncio.create_task(self.broker.run(streams=("orders",), reconcile=False))
         await self.until(lambda: self.exchange.orders_watched)
+        await self.settle()  # the first check of the stream is over
         await script(self)
         await self.settle()
         assert self.news() == [], "the test did not look at this"
@@ -867,16 +868,10 @@ def test_a_fill_that_two_answers_tell_of_after_the_order_was_replaced_is_reporte
         x.fill_unseen("100", 0.2, 99.0)
         assert await desk.reconnect() == ["100"]
         new = await desk.carried_out(edit)
-        assert desk.asked() == ["100", new]
+        assert desk.asked() == ["100", new, "100"]
         assert desk.news() == []
 
-        if first == "the check":
-            x.release("fetch")
-        else:
-            x.release("fetch", -1)
-            await desk.settle()
-            assert desk.asked() == ["100", new, "100"]
-            x.release("fetch", -1)
+        x.release("fetch", 0 if first == "the check" else -1)
         await desk.settle()
         assert desk.news() == [(oid, "PARTIALLY_FILLED", 0.2, 99.0)]
         while x.waiting("fetch"):

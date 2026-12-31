@@ -111,4 +111,7 @@ def test_a_lot_that_is_not_positive_is_refused():
         registry.add_symbol("bybit", "BTCUSDT", lot_size=0.0)
     with pytest.raises(ValueError):
         registry.add_symbol("bybit", "BTCUSDT", lot_size=-1.0)
+    # Below the smallest step a quantity can hold.
+    with pytest.raises(ValueError):
+        registry.add_symbol("bybit", "BTCUSDT", lot_size=1e-12)
     assert registry.symbol_count() == 0

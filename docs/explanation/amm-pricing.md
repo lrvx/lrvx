@@ -60,7 +60,14 @@ contract's defensive `-1`. `A * N` sets the amplification, the original
 StableSwap convention.
 
 One class covers 3pool and other plain stableswap pools: it is parameterized by
-the balances, the rates, `A`, and the fee, and `n` is the number of coins.
+the balances, the rates, `A`, the fee, and the admin share of the fee (`adminRate`,
+over `1e10`).
+
+On every swap, `applySwap` follows the contract's `exchange`: it takes the fee in
+normalized units before converting to the output coin, deducts the admin share from
+the output balance alongside the payout, and returns the payout. `amountOut` follows
+`get_dy`, which converts before taking the fee, so a quote and a swap can differ by
+1 unit because of integer rounding.
 
 ## Cryptoswap
 
@@ -101,7 +108,7 @@ trades.
 
 ## Weighted
 
-`WeightedCurve` is a Balancer weighted pool of n assets, exact in integer. The
+`WeightedCurve` is a Balancer V2 weighted pool of n assets, exact in integer. The
 output for swapping token i into token j is `balanceOut · (1 −
 (balanceIn/(balanceIn+amountInAfterFee))^(weightIn/weightOut))`, and the power
 goes through Balancer's own fixed-point `pow`, which is `exp(y · ln(x))` with
@@ -112,7 +119,9 @@ integer exponents (1, 2, 4) take Balancer's fast paths without the transcendenta
 
 `WeightedCurve` holds n balances, per-token scaling factors that carry native
 amounts into the 1e18 space the math works in, the normalized weights, and the
-swap fee.
+swap fee. The order is the one of Balancer V2: the fee comes off the input in
+the token's own units, rounded up to a whole unit, and only the rest is scaled
+to 18 decimals.
 
 Balancer refuses a swap whose input, after the fee, is more than 30% of the
 pool's balance of that token (`MAX_IN_RATIO`, error `BAL#304`). Over that limit
@@ -129,6 +138,17 @@ active liquidity, and crossing an initialized tick changes the liquidity by that
 tick's liquidityNet. The state is the current sqrt price, the active liquidity,
 the fee, and the tick table; a large swap can cross several ticks, each on a
 different liquidity. It reproduces a v3 pool's QuoterV2 quote to the wei.
+
+The ticks can be given in any order. A tick that is in the list more than once,
+for example as the edge of two positions, counts as one tick with the sum of its
+liquidityNet values. `OrcaWhirlpoolCurve`, `AdaptiveFeeWhirlpoolCurve` and
+`RaydiumClmmCurve` take their ticks the same way.
+
+When the active liquidity reaches zero, the price moves to the next initialized
+tick without spending input, charging a fee or giving any output. The swap
+crosses that tick as usual and continues with the remaining input or requested
+output. If there is no further tick before the price limit, the price moves to
+the limit and the swap ends with the amounts from the active ranges.
 
 A price exactly on an initialized tick can be on either side of it. The contract
 knows which one from its current tick: after a swap down has crossed the tick, the
@@ -209,8 +229,9 @@ the price has moved across tick groups since a time-decayed reference, so the sw
 is priced per step. Each step is bounded to the next tick-group boundary so the fee
 is constant within it; a volatility accumulator updates as groups are crossed, and
 the step fee is the static fee plus an adaptive term quadratic in that accumulator.
-This is a transcription of the program's FeeRateManager and Oracle, minus the skip
-optimization (which bounds compute, not output, so omitting it is exact). The
+An empty range is crossed in one step, however many tick groups it spans.
+The fee resumes in the group containing the new current tick. At a downward
+crossing that tick is one less than the tick just crossed. The
 current tick and the swap timestamp come from the pool; the fee state -- the
 volatility accumulator and its reference, plus the constants -- comes from the
 pool's Oracle account.
@@ -336,6 +357,16 @@ the tape is compact and a swap is both the trade and the state mutation, one str
 `PoolStateReplay` reads a tape and drives an `AmmDexConnector`: a Checkpoint rebuilds
 the curve, a SwapDelta is applied through `onSwap`. All amounts are u256, 32 bytes
 big-endian, chain-native.
+
+Replay rejects incomplete records, unknown venues, and checkpoints whose
+size or balance count does not match the descriptor. Extra descriptor fields
+are allowed and unknown record types are skipped. The connector pair and
+each explicit swap pair must name two different tokens in the pool.
+
+A reader starting partway through a log can see swaps before the first
+checkpoint. There is no state to apply them to. Replay skips those swaps
+and reports their number through `skippedCount()` (`skipped_count()` on
+the Python `PoolReplay`). They do not contribute to trade or drift counts.
 
 A Checkpoint is venue-shaped: reserves for a constant-product pool; the sqrt
 price, active liquidity, and tick array for a concentrated-liquidity pool (Uniswap

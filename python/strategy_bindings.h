@@ -14,9 +14,10 @@
 #include "backtest_bindings.h"
 #include "bindings_common.h"
 #include "callback_guard.h"
-#include "drop_reason.h"
 #include "handler_call.h"
 #include "hook_bindings.h"
+#include "last_error.h"
+#include "latency_bindings.h"
 #include "lrvx/backtest/backtest_config.h"
 #include "lrvx/backtest/backtest_result.h"
 #include "lrvx/backtest/backtest_runner.h"
@@ -27,21 +28,25 @@
 #include "lrvx/book/bus/trade_bus.h"
 #include "lrvx/book/events/book_update_event.h"
 #include "lrvx/book/events/trade_event.h"
-#include "lrvx/capi/bridge_strategy.h"
-#include "lrvx/capi/lrvx_capi.h"
-#include "lrvx/capi/order_status_names.hpp"
-#include "lrvx/capi/order_type_names.hpp"
 #include "lrvx/engine/symbol_registry.h"
 #include "lrvx/error/lrvx_error.h"
 #include "lrvx/execution/order_price_rule.h"
+#include "lrvx/execution/order_status_names.h"
+#include "lrvx/execution/order_type_names.h"
+#include "lrvx/live/live_engine.h"
+#include "lrvx/live/runner.h"
 #include "lrvx/replay/abstract_event_reader.h"
 #include "lrvx/replay/binary_format_v1.h"
 #include "lrvx/replay/binary_log_recorder_hook.h"
 #include "lrvx/run/trace_recorder.h"
+#include "lrvx/strategy/signal_refusal.h"
+#include "lrvx/strategy/strategy.h"
 #include "lrvx/util/memory/pool.h"
 #include "lrvx/util/ohlcv_csv.h"
 #include "replay_bindings.h"
 #include "run_lease.h"
+#include "swap_queue.h"
+#include "symbol_names.h"
 #include "types_bindings.h"
 
 #include <algorithm>
@@ -50,11 +55,15 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <optional>
+#include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -126,42 +135,42 @@ struct PySymbolCtx
   bool is_flat() const { return position == 0; }
 };
 
-// The presence flags say whether a side has a quote; the price fields cannot,
-// since a book may be quoted at exactly zero.
-inline void fillQuotes(PySymbolCtx& pc, const LrvxBookSnapshot& book)
+inline PySymbolCtx toPySymbolCtx(const SymbolContext& c)
 {
-  if (book.has_bid)
+  PySymbolCtx pc{};
+  pc.symbol_id = c.symbolId;
+  pc.symbol = c.symbolName;
+  pc.position = c.position.toDouble();
+  pc.last_trade_price = c.lastTradePrice.toDouble();
+  // The touch, not book.bestBid()/bestAsk(): it also follows the TOP_OF_BOOK
+  // frames that the depth book ignores.
+  if (c.touchBid)
   {
-    pc.best_bid = lrvx_price_to_double(book.bid_price_raw);
+    pc.best_bid = c.touchBid->price.toDouble();
   }
-  if (book.has_ask)
+  if (c.touchAsk)
   {
-    pc.best_ask = lrvx_price_to_double(book.ask_price_raw);
+    pc.best_ask = c.touchAsk->price.toDouble();
   }
-  if (book.has_bid && book.has_ask)
+  if (const auto mid = c.touchMid())
   {
-    pc.mid_price = lrvx_price_to_double(book.mid_raw);
+    pc.mid_price = mid->toDouble();
   }
-}
-
-// The position facts are not on LrvxSymbolContext; the strategy handle
-// answers them for the symbol, as the context holds them in this callback.
-inline void fillStamps(PySymbolCtx& pc, const LrvxSymbolContext& ctx, LrvxStrategyHandle s)
-{
-  pc.last_update_ns = ctx.last_update_ns;
-  pc.last_touch_ns = ctx.last_touch_ns;
-  int64_t entry = 0;
-  if (s != nullptr && lrvx_entry_price_raw_opt(s, ctx.symbol_id, &entry))
+  // NaN when there is no entry price or no price to mark the position at: the
+  // profit is unknown, not zero.
+  pc.unrealized_pnl = c.unrealizedPnl().value_or(std::numeric_limits<double>::quiet_NaN());
+  pc.last_update_ns = c.lastUpdateNs;
+  pc.last_touch_ns = c.lastTouchNs;
+  if (c.entryPrice)
   {
-    pc.entry_price = lrvx_price_to_double(entry);
+    pc.entry_price = c.entryPrice->toDouble();
   }
-  pc.bars_in_position = s != nullptr ? lrvx_bars_in_position(s, ctx.symbol_id) : 0;
+  pc.bars_in_position = c.barsInPosition;
+  return pc;
 }
 
 // Order-event payload exposed to the Python `on_fill` /
-// `on_order_update` hooks. Mirrors `LrvxOrderEventData` from the C
-// ABI but with double prices/qtys so user code doesn't need to
-// touch raw fixed-point.
+// `on_order_update` hooks.
 struct PyOrderEventData
 {
   uint64_t order_id;
@@ -191,107 +200,171 @@ struct PyOrderEventData
   int32_t distance_to_best_ticks{0};
 };
 
+// The strategy the engine runs for a Python one: it opens the calls that
+// PyStrategyBase makes.
+class BridgeStrategy : public Strategy
+{
+ public:
+  BridgeStrategy(SubscriberId id, std::vector<SymbolId> symbols, const SymbolRegistry& registry)
+      : Strategy(id, std::move(symbols), registry), _registry(&registry)
+  {
+  }
+
+  const SymbolRegistry& registry() const { return *_registry; }
+
+  // Shared with the runner that feeds it, which may be gone first.
+  void sharePositionManager(std::shared_ptr<IPositionManager> positions)
+  {
+    _sharedPositions = std::move(positions);
+    setPositionManager(_sharedPositions.get());
+  }
+
+  // Whether a runner takes the orders.
+  bool attached() const noexcept { return _attached; }
+
+  // The runner is gone, or has another strategy. What the run left here can
+  // still be read.
+  void letGo()
+  {
+    _attached = false;
+    setSignalHandler(nullptr);
+    setPositionManager(_sharedPositions.get());
+  }
+
+  Quantity position(SymbolId symbol) const
+  {
+    if (_attached || _sharedPositions)
+    {
+      return Strategy::position(symbol);
+    }
+    const auto other = _unsubscribed.find(symbol);
+    return other != _unsubscribed.end() ? other->second : ctx(symbol).position;
+  }
+
+  void start() override { _unsubscribed.clear(); }
+
+  void onOrderEvent(const OrderEvent& event) override
+  {
+    if (const SymbolId symbol = event.order.symbol; !_sharedPositions && !isSubscribed(symbol))
+    {
+      _unsubscribed[symbol] = Strategy::position(symbol);
+    }
+    Strategy::onOrderEvent(event);
+  }
+
+  using Strategy::ctx;
+  using Strategy::getOrder;
+  using Strategy::getOrderStatus;
+
+ private:
+  const SymbolRegistry* _registry;
+  std::shared_ptr<IPositionManager> _sharedPositions;
+  // What it holds in symbols it trades without a subscription. They have no
+  // context to follow the position, and the runner's manager goes with the
+  // runner unless it is shared.
+  std::unordered_map<SymbolId, Quantity> _unsubscribed;
+  bool _attached{true};
+};
+
 class PyStrategyBase
 {
  public:
   PyStrategyBase(std::vector<uint32_t> symbols) : _symbols(std::move(symbols)) {}
 
-  virtual ~PyStrategyBase() = default;
-
-  virtual void on_trade(const PySymbolCtx& ctx, const PyTradeData& trade) {}
-  virtual void on_book_update(const PySymbolCtx& ctx) {}
-  virtual void on_touch(const PySymbolCtx& ctx) {}
-  virtual void on_bar(const PySymbolCtx& ctx, const PyBarData& bar) {}
-  virtual void on_fill(const PySymbolCtx& ctx, const PyOrderEventData& ev) {}
-  virtual void on_order_update(const PySymbolCtx& ctx, const PyOrderEventData& ev) {}
-  virtual void on_queue_position_change(const PySymbolCtx& ctx,
-                                        const PyOrderEventData& ev) {}
-  virtual void on_market_position_change(const PySymbolCtx& ctx,
-                                         const PyOrderEventData& ev) {}
-  virtual void on_start() {}
-  virtual void on_stop() {}
+  // What super().on_trade(...) gets to. The engine calls the handler of the
+  // Python object itself (PyStrategyHost::call).
+  void on_trade(const PySymbolCtx& /*ctx*/, const PyTradeData& /*trade*/) {}
+  void on_book_update(const PySymbolCtx& /*ctx*/) {}
+  void on_touch(const PySymbolCtx& /*ctx*/) {}
+  void on_bar(const PySymbolCtx& /*ctx*/, const PyBarData& /*bar*/) {}
+  void on_fill(const PySymbolCtx& /*ctx*/, const PyOrderEventData& /*event*/) {}
+  void on_order_update(const PySymbolCtx& /*ctx*/, const PyOrderEventData& /*event*/) {}
+  void on_queue_position_change(const PySymbolCtx& /*ctx*/, const PyOrderEventData& /*event*/) {}
+  void on_market_position_change(const PySymbolCtx& /*ctx*/, const PyOrderEventData& /*event*/) {}
+  void on_start() {}
+  void on_stop() {}
 
   uint64_t emit_market_buy(uint32_t symbol, double qty)
   {
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitMarketBuy(symbol, Quantity::fromDouble(qty));
+    return emitting()->emitMarketBuy(symbol, Quantity::fromDouble(qty));
   }
 
   uint64_t emit_market_sell(uint32_t symbol, double qty)
   {
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitMarketSell(symbol, Quantity::fromDouble(qty));
+    return emitting()->emitMarketSell(symbol, Quantity::fromDouble(qty));
   }
 
   uint64_t emit_limit_buy(uint32_t symbol, double price, double qty)
   {
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitLimitBuy(symbol, Price::fromDouble(price),
-                                          Quantity::fromDouble(qty));
+    return emitting()->emitLimitBuy(symbol, Price::fromDouble(price),
+                                    Quantity::fromDouble(qty));
   }
 
   uint64_t emit_limit_sell(uint32_t symbol, double price, double qty)
   {
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitLimitSell(symbol, Price::fromDouble(price),
-                                           Quantity::fromDouble(qty));
+    return emitting()->emitLimitSell(symbol, Price::fromDouble(price),
+                                     Quantity::fromDouble(qty));
   }
 
   uint64_t emit_provide_liquidity(uint32_t pool, double price_lower, double price_upper,
                                   double liquidity)
   {
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitProvideLiquidity(pool, Price::fromDouble(price_lower),
-                                                  Price::fromDouble(price_upper),
-                                                  Quantity::fromDouble(liquidity));
+    return emitting()->emitProvideLiquidity(pool, Price::fromDouble(price_lower),
+                                            Price::fromDouble(price_upper),
+                                            Quantity::fromDouble(liquidity));
   }
 
   uint64_t emit_withdraw_liquidity(uint32_t pool, double liquidity)
   {
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitWithdrawLiquidity(pool, Quantity::fromDouble(liquidity));
+    return emitting()->emitWithdrawLiquidity(pool, Quantity::fromDouble(liquidity));
   }
 
   void emit_cancel(uint64_t order_id)
   {
-    if (_bridge)
+    if (attached())
     {
-      emitting()->publicEmitCancel(order_id);
+      emitting()->emitCancel(order_id);
     }
   }
 
   void emit_cancel_all(uint32_t symbol)
   {
-    if (_bridge)
+    if (attached())
     {
-      emitting()->publicEmitCancelAll(symbol);
+      emitting()->emitCancelAll(symbol);
     }
   }
 
   void emit_modify(uint64_t order_id, double new_price, double new_qty)
   {
-    if (_bridge)
+    if (attached())
     {
-      emitting()->publicEmitModify(order_id, Price::fromDouble(new_price),
-                                   Quantity::fromDouble(new_qty));
+      emitting()->emitModify(order_id, Price::fromDouble(new_price),
+                             Quantity::fromDouble(new_qty));
     }
   }
 
@@ -300,12 +373,12 @@ class PyStrategyBase
     // Checked before the guard: an unattached strategy still refuses a side
     // it does not know.
     const Side parsedSide = parseSide(side);
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitStopMarket(symbol, parsedSide, Price::fromDouble(trigger),
-                                            Quantity::fromDouble(qty));
+    return emitting()->emitStopMarket(symbol, parsedSide, Price::fromDouble(trigger),
+                                      Quantity::fromDouble(qty));
   }
 
   uint64_t emit_stop_limit(uint32_t symbol, const std::string& side, double trigger,
@@ -314,13 +387,13 @@ class PyStrategyBase
     // Checked before the guard: an unattached strategy still refuses a side
     // it does not know.
     const Side parsedSide = parseSide(side);
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitStopLimit(symbol, parsedSide, Price::fromDouble(trigger),
-                                           Price::fromDouble(limit_price),
-                                           Quantity::fromDouble(qty));
+    return emitting()->emitStopLimit(symbol, parsedSide, Price::fromDouble(trigger),
+                                     Price::fromDouble(limit_price),
+                                     Quantity::fromDouble(qty));
   }
 
   uint64_t emit_take_profit_market(uint32_t symbol, const std::string& side, double trigger,
@@ -329,13 +402,13 @@ class PyStrategyBase
     // Checked before the guard: an unattached strategy still refuses a side
     // it does not know.
     const Side parsedSide = parseSide(side);
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitTakeProfitMarket(symbol, parsedSide,
-                                                  Price::fromDouble(trigger),
-                                                  Quantity::fromDouble(qty));
+    return emitting()->emitTakeProfitMarket(symbol, parsedSide,
+                                            Price::fromDouble(trigger),
+                                            Quantity::fromDouble(qty));
   }
 
   uint64_t emit_take_profit_limit(uint32_t symbol, const std::string& side, double trigger,
@@ -344,14 +417,14 @@ class PyStrategyBase
     // Checked before the guard: an unattached strategy still refuses a side
     // it does not know.
     const Side parsedSide = parseSide(side);
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitTakeProfitLimit(symbol, parsedSide,
-                                                 Price::fromDouble(trigger),
-                                                 Price::fromDouble(limit_price),
-                                                 Quantity::fromDouble(qty));
+    return emitting()->emitTakeProfitLimit(symbol, parsedSide,
+                                           Price::fromDouble(trigger),
+                                           Price::fromDouble(limit_price),
+                                           Quantity::fromDouble(qty));
   }
 
   uint64_t emit_trailing_stop(uint32_t symbol, const std::string& side, double offset, double qty)
@@ -359,12 +432,12 @@ class PyStrategyBase
     // Checked before the guard: an unattached strategy still refuses a side
     // it does not know.
     const Side parsedSide = parseSide(side);
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitTrailingStop(symbol, parsedSide, Price::fromDouble(offset),
-                                              Quantity::fromDouble(qty));
+    return emitting()->emitTrailingStop(symbol, parsedSide, Price::fromDouble(offset),
+                                        Quantity::fromDouble(qty));
   }
 
   uint64_t emit_trailing_stop_percent(uint32_t symbol, const std::string& side,
@@ -373,43 +446,43 @@ class PyStrategyBase
     // Checked before the guard: an unattached strategy still refuses a side
     // it does not know.
     const Side parsedSide = parseSide(side);
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitTrailingStopPercent(symbol, parsedSide, callback_bps,
-                                                     Quantity::fromDouble(qty));
+    return emitting()->emitTrailingStopPercent(symbol, parsedSide, callback_bps,
+                                               Quantity::fromDouble(qty));
   }
 
   uint64_t emit_limit_buy_tif(uint32_t symbol, double price, double qty, const std::string& tif)
   {
     const TimeInForce t = parseTimeInForce(tif);
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitLimitBuyTif(symbol, Price::fromDouble(price),
-                                             Quantity::fromDouble(qty), t);
+    return emitting()->emitLimitBuy(symbol, Price::fromDouble(price),
+                                    Quantity::fromDouble(qty), t);
   }
 
   uint64_t emit_limit_sell_tif(uint32_t symbol, double price, double qty, const std::string& tif)
   {
     const TimeInForce t = parseTimeInForce(tif);
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitLimitSellTif(symbol, Price::fromDouble(price),
-                                              Quantity::fromDouble(qty), t);
+    return emitting()->emitLimitSell(symbol, Price::fromDouble(price),
+                                     Quantity::fromDouble(qty), t);
   }
 
   uint64_t emit_close_position(uint32_t symbol)
   {
-    if (!_bridge)
+    if (!attached())
     {
       return 0;
     }
-    return emitting()->publicEmitClosePosition(symbol);
+    return emitting()->emitClosePosition(symbol);
   }
 
   int32_t get_order_status(uint64_t order_id) const
@@ -422,62 +495,48 @@ class PyStrategyBase
     return status ? static_cast<int32_t>(*status) : -1;
   }
 
-  double position(std::optional<uint32_t> symbol = std::nullopt) const
+  double position(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
       return 0.0;
     }
-    return _bridge->position(symbol.value_or(_symbols[0])).toDouble();
+    return _bridge->position(_resolve(symbol)).toDouble();
   }
 
-  PySymbolCtx ctx(std::optional<uint32_t> symbol = std::nullopt) const
+  PySymbolCtx ctx(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
-    PySymbolCtx result{};
     if (!_bridge)
     {
-      return result;
+      return {};
     }
-    const auto& c = _bridge->ctx(symbol.value_or(_symbols[0]));
-    result.symbol_id = c.symbolId;
-    result.position = c.position.toDouble();
-    result.last_trade_price = c.lastTradePrice.toDouble();
-    // The touch, not book.bestBid()/bestAsk(): it also follows TOP_OF_BOOK
-    // frames the depth book ignores, same as the C API snapshots.
-    if (c.touchBid)
+    const SymbolId id = _resolve(symbol);
+    PySymbolCtx pc = toPySymbolCtx(_bridge->ctx(id));
+    // The context of a symbol the strategy is not subscribed to is a blank one.
+    pc.symbol_id = id;
+    if (pc.symbol.empty())
     {
-      result.best_bid = c.touchBid->price.toDouble();
+      if (const auto info = _bridge->registry().getSymbolInfo(id))
+      {
+        pc.symbol = info->symbol;
+      }
     }
-    if (c.touchAsk)
-    {
-      result.best_ask = c.touchAsk->price.toDouble();
-    }
-    if (auto mid = c.touchMid())
-    {
-      result.mid_price = mid->toDouble();
-    }
-    // NaN when the position manager reports no entry price. This used to be
-    // position times mark, i.e. the whole notional reported as profit.
-    result.unrealized_pnl =
-        c.unrealizedPnl().value_or(std::numeric_limits<double>::quiet_NaN());
-    result.last_update_ns = c.lastUpdateNs;
-    result.last_touch_ns = c.lastTouchNs;
-    if (c.entryPrice)
-    {
-      result.entry_price = c.entryPrice->toDouble();
-    }
-    result.bars_in_position = c.barsInPosition;
-    return result;
+    return pc;
   }
 
   const std::vector<uint32_t>& symbols() const { return _symbols; }
 
   const std::vector<std::string>& symbol_names() const { return _symbolNames; }
 
+  // The thread inside on_start and the one inside on_stop. Written and read
+  // holding the GIL.
+  std::thread::id _starting;
+  std::thread::id _stopping;
+
   // Internal: set up bridge for backtest
-  void _initBridge(BridgeStrategy* bridge, std::shared_ptr<lrvx::RunLease> lease)
+  void _initBridge(std::shared_ptr<BridgeStrategy> bridge, std::shared_ptr<lrvx::RunLease> lease)
   {
-    _bridge.set(bridge, std::move(lease));
+    _bridge.set(std::move(bridge), std::move(lease));
     if (_bridge && _barRingCapacity)
     {
       _bridge->setBarRingCapacity(*_barRingCapacity);
@@ -486,75 +545,75 @@ class PyStrategyBase
   }
 
   // ------------------------------------------------------------------
-  // Ergonomic API: string symbols, kwargs, no emit_ prefix
+  // Ergonomic API: symbols by name, number or Symbol; kwargs; no emit_ prefix
   // ------------------------------------------------------------------
 
-  uint64_t market_buy(double qty, std::optional<std::string> symbol = std::nullopt)
+  uint64_t market_buy(double qty, const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_market_buy(_resolve(symbol), qty);
   }
 
-  uint64_t market_sell(double qty, std::optional<std::string> symbol = std::nullopt)
+  uint64_t market_sell(double qty, const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_market_sell(_resolve(symbol), qty);
   }
 
-  uint64_t limit_buy(double price, double qty, std::optional<std::string> symbol = std::nullopt,
+  uint64_t limit_buy(double price, double qty, const std::optional<SymbolArg>& symbol = std::nullopt,
                      const std::string& tif = "gtc")
   {
     return emit_limit_buy_tif(_resolve(symbol), price, qty, tif);
   }
 
-  uint64_t limit_sell(double price, double qty, std::optional<std::string> symbol = std::nullopt,
+  uint64_t limit_sell(double price, double qty, const std::optional<SymbolArg>& symbol = std::nullopt,
                       const std::string& tif = "gtc")
   {
     return emit_limit_sell_tif(_resolve(symbol), price, qty, tif);
   }
 
   uint64_t stop_market(const std::string& side, double trigger, double qty,
-                       std::optional<std::string> symbol = std::nullopt)
+                       const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_stop_market(_resolve(symbol), side, trigger, qty);
   }
 
   uint64_t stop_limit(const std::string& side, double trigger, double limit_price, double qty,
-                      std::optional<std::string> symbol = std::nullopt)
+                      const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_stop_limit(_resolve(symbol), side, trigger, limit_price, qty);
   }
 
   uint64_t take_profit_market(const std::string& side, double trigger, double qty,
-                              std::optional<std::string> symbol = std::nullopt)
+                              const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_take_profit_market(_resolve(symbol), side, trigger, qty);
   }
 
   uint64_t take_profit_limit(const std::string& side, double trigger, double limit_price,
-                             double qty, std::optional<std::string> symbol = std::nullopt)
+                             double qty, const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_take_profit_limit(_resolve(symbol), side, trigger, limit_price, qty);
   }
 
   uint64_t trailing_stop(const std::string& side, double offset, double qty,
-                         std::optional<std::string> symbol = std::nullopt)
+                         const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_trailing_stop(_resolve(symbol), side, offset, qty);
   }
 
   uint64_t trailing_stop_percent(const std::string& side, int32_t callback_bps, double qty,
-                                 std::optional<std::string> symbol = std::nullopt)
+                                 const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_trailing_stop_percent(_resolve(symbol), side, callback_bps, qty);
   }
 
-  uint64_t close_position(std::optional<std::string> symbol = std::nullopt)
+  uint64_t close_position(const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     return emit_close_position(_resolve(symbol));
   }
 
   void cancel_order(uint64_t order_id) { emit_cancel(order_id); }
 
-  void cancel_all_orders(std::optional<std::string> symbol = std::nullopt)
+  void cancel_all_orders(const std::optional<SymbolArg>& symbol = std::nullopt)
   {
     emit_cancel_all(_resolve(symbol));
   }
@@ -567,12 +626,12 @@ class PyStrategyBase
     emit_modify(order_id, new_price, new_qty);
   }
 
-  double pos(std::optional<std::string> symbol = std::nullopt) const
+  double pos(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     return position(_resolve(symbol));
   }
 
-  double last_price(std::optional<std::string> symbol = std::nullopt) const
+  double last_price(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
@@ -582,7 +641,7 @@ class PyStrategyBase
   }
 
   // None when there is no quote (no book yet, or an empty side); 0.0 is a price.
-  std::optional<double> best_bid(std::optional<std::string> symbol = std::nullopt) const
+  std::optional<double> best_bid(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
@@ -592,7 +651,7 @@ class PyStrategyBase
     return bid ? std::optional<double>(bid->price.toDouble()) : std::nullopt;
   }
 
-  std::optional<double> best_ask(std::optional<std::string> symbol = std::nullopt) const
+  std::optional<double> best_ask(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
@@ -602,7 +661,7 @@ class PyStrategyBase
     return ask ? std::optional<double>(ask->price.toDouble()) : std::nullopt;
   }
 
-  std::optional<double> mid_price(std::optional<std::string> symbol = std::nullopt) const
+  std::optional<double> mid_price(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
@@ -612,7 +671,7 @@ class PyStrategyBase
     return mid ? std::optional<double>(mid->toDouble()) : std::nullopt;
   }
 
-  std::optional<double> entry_price(std::optional<std::string> symbol = std::nullopt) const
+  std::optional<double> entry_price(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
@@ -622,7 +681,7 @@ class PyStrategyBase
     return entry ? std::optional<double>(entry->toDouble()) : std::nullopt;
   }
 
-  uint32_t bars_in_position(std::optional<std::string> symbol = std::nullopt) const
+  uint32_t bars_in_position(const std::optional<SymbolArg>& symbol = std::nullopt) const
   {
     if (!_bridge)
     {
@@ -719,10 +778,12 @@ class PyStrategyBase
 
   std::vector<uint32_t> _symbols;
   std::vector<std::string> _symbolNames;
-  std::unordered_map<std::string, uint32_t> _symbolMap;
-  std::unordered_map<uint32_t, std::string> _reverseMap;
-  lrvx::Leased<BridgeStrategy*> _bridge;
+  lrvx::SymbolNames _names;
+  // Shared with the runner, which may be gone first.
+  lrvx::Leased<std::shared_ptr<BridgeStrategy>> _bridge;
   std::optional<size_t> _barRingCapacity;
+
+  bool attached() const { return _bridge && _bridge.get()->attached(); }
 
   // What every emit calls through. The last error is cleared first, so
   // lrvx.last_error() read right after an emit is '' unless that emit left a
@@ -732,7 +793,7 @@ class PyStrategyBase
   // Refused during a backtest on another thread. That thread holds the symbol's
   // lock for as long as its handler runs, and the order would wait for the lock
   // holding the GIL, which the handler needs to finish.
-  lrvx::Leased<BridgeStrategy*>::Access emitting() const
+  lrvx::Leased<std::shared_ptr<BridgeStrategy>>::Access emitting() const
   {
     if (_bridge.runsOnAnotherThread())
     {
@@ -741,7 +802,7 @@ class PyStrategyBase
           "The strategy's backtest is running on another thread. During a run, send orders "
           "from the strategy's own callbacks.");
     }
-    lrvx_clear_last_error();
+    lrvx::clearLastError();
     return _bridge.operator->();
   }
 
@@ -752,117 +813,111 @@ class PyStrategyBase
       return;
     }
     _symbolNames.clear();
-    _symbolMap.clear();
-    _reverseMap.clear();
+    _names.clear();
     const auto& reg = _bridge->registry();
     for (uint32_t id : _symbols)
     {
       auto [exchange, name] = reg.getSymbolName(id);
       _symbolNames.push_back(name);
-      _symbolMap[name] = id;
-      _reverseMap[id] = name;
+      _names.add(id, exchange, name);
     }
   }
 
-  uint32_t _resolve(std::optional<std::string> symbol) const
+  // The strategy's first symbol when none is given.
+  uint32_t _resolve(const std::optional<SymbolArg>& symbol) const
   {
-    if (!symbol.has_value())
+    if (!symbol)
     {
       return _symbols.empty() ? 0 : _symbols[0];
     }
-    auto it = _symbolMap.find(symbol.value());
-    if (it != _symbolMap.end())
+    if (const SymbolId* id = std::get_if<SymbolId>(&*symbol))
     {
-      return it->second;
+      return *id;
     }
-    throw lrvx::LrvxError(
-        "E_SYM_001",
-        "Symbol '" + symbol.value() +
-            "' is not registered with this strategy. Pass it in "
-            "Strategy(symbols).");
-  }
-
-  uint32_t _resolve(std::optional<uint32_t> symbol) const
-  {
-    return symbol.value_or(_symbols.empty() ? 0 : _symbols[0]);
-  }
-
-  std::string _reverseLookup(uint32_t id) const
-  {
-    auto it = _reverseMap.find(id);
-    return it != _reverseMap.end() ? it->second : "";
+    return _names.idOf(std::get<std::string>(*symbol),
+                       " with this strategy. Pass it in Strategy(symbols).");
   }
 };
 
-class PyStrategyTrampoline : public PyStrategyBase
+inline PyBarData toPyBar(const BarEvent& event, const std::string& symbolName)
 {
- public:
-  using PyStrategyBase::PyStrategyBase;
+  const Bar& bar = event.bar;
+  PyBarData pb{};
+  pb.symbol = event.symbol;
+  pb.symbol_name = symbolName;
+  pb.bar_type = static_cast<uint8_t>(event.barType);
+  pb.bar_type_param = event.barTypeParam;
+  pb.open = bar.open.toDouble();
+  pb.high = bar.high.toDouble();
+  pb.low = bar.low.toDouble();
+  pb.close = bar.close.toDouble();
+  pb.volume = bar.volume.toDouble();
+  pb.buy_volume = bar.buyVolume.toDouble();
+  pb.start_time_ns = bar.startTime.time_since_epoch().count();
+  pb.end_time_ns = bar.endTime.time_since_epoch().count();
+  pb.close_reason = static_cast<uint8_t>(bar.reason);
+  return pb;
+}
 
-  void on_trade(const PySymbolCtx& ctx, const PyTradeData& trade) override
+inline const char* marketPositionName(MarketPosition position)
+{
+  switch (position)
   {
-    call("on_trade", ctx, trade);
+    case MarketPosition::Best:
+      return "best";
+    case MarketPosition::BehindBest:
+      return "behind_best";
+    case MarketPosition::MidSpread:
+      return "mid_spread";
+    case MarketPosition::LevelEmpty:
+      return "level_empty";
+    case MarketPosition::Crossed:
+      return "crossed";
+    default:
+      return "";
   }
+}
 
-  void on_book_update(const PySymbolCtx& ctx) override
+inline PyOrderEventData toPyOrderEvent(const OrderEvent& event)
+{
+  const OrderTimestamps& at = event.timestamps;
+  PyOrderEventData pe{};
+  pe.order_id = event.order.id;
+  pe.symbol_id = event.order.symbol;
+  pe.side = event.order.side == Side::BUY ? "buy" : "sell";
+  pe.order_type = orderTypeNameLower(static_cast<uint8_t>(event.order.type));
+  pe.status = orderEventStatusName(static_cast<uint8_t>(event.status));
+  pe.fill_qty = event.fillQty.toDouble();
+  pe.fill_price = event.fillPrice.toDouble();
+  pe.exchange_ts_ns = event.exchangeTsNs.raw();
+  pe.reject_reason = event.rejectReason;
+  pe.queue_ahead = event.queueAhead.toDouble();
+  pe.queue_total = event.queueTotal.toDouble();
+  pe.submitted_at_ns = at.submittedAtNs.raw();
+  pe.accepted_at_ns = at.acceptedAtNs.raw();
+  pe.first_fill_at_ns = at.firstFillAtNs.raw();
+  pe.last_fill_at_ns = at.lastFillAtNs.raw();
+  pe.canceled_at_ns = at.canceledAtNs.raw();
+  pe.rejected_at_ns = at.rejectedAtNs.raw();
+  pe.triggered_at_ns = at.triggeredAtNs.raw();
+  pe.expired_at_ns = at.expiredAtNs.raw();
+  pe.is_maker = event.isMaker;
+  if (event.status == OrderEventStatus::PARTIALLY_FILLED || event.status == OrderEventStatus::FILLED)
   {
-    call("on_book_update", ctx);
+    pe.fill_role = event.isMaker ? "maker" : "taker";
   }
-
-  void on_touch(const PySymbolCtx& ctx) override
-  {
-    call("on_touch", ctx);
-  }
-
-  void on_bar(const PySymbolCtx& ctx, const PyBarData& bar) override
-  {
-    call("on_bar", ctx, bar);
-  }
-
-  void on_fill(const PySymbolCtx& ctx, const PyOrderEventData& ev) override
-  {
-    call("on_fill", ctx, ev);
-  }
-
-  void on_order_update(const PySymbolCtx& ctx, const PyOrderEventData& ev) override
-  {
-    call("on_order_update", ctx, ev);
-  }
-
-  void on_queue_position_change(const PySymbolCtx& ctx,
-                                const PyOrderEventData& ev) override
-  {
-    call("on_queue_position_change", ctx, ev);
-  }
-
-  void on_market_position_change(const PySymbolCtx& ctx,
-                                 const PyOrderEventData& ev) override
-  {
-    call("on_market_position_change", ctx, ev);
-  }
-
-  void on_start() override { call("on_start"); }
-
-  void on_stop() override { call("on_stop"); }
-
- private:
-  template <typename... Args>
-  void call(const char* handler, const Args&... args) const
-  {
-    lrvx::callHandler(py::cast(static_cast<const PyStrategyBase*>(this), py::return_value_policy::reference),
-                      handler, args...);
-  }
-};
-
-// PySignal + pySignalFromC live in types_bindings.h (shared with hook_bindings.h).
+  pe.market_position = marketPositionName(event.marketPosition);
+  pe.distance_to_best_ticks = event.distanceToBestTicks;
+  return pe;
+}
 
 // ──────────────────────────────────────────────────────────────────────
-// PyStrategyHost — owns a BridgeStrategy, wires Python callbacks.
-// with_gil: true when callbacks fire from a non-Python thread
-//           (i.e., LiveEngine consumer threads).
+// PyStrategyHost: the engine's callbacks, handed to a Python strategy.
+// with_gil: true when they come from a thread of the engine, not of Python.
 // ──────────────────────────────────────────────────────────────────────
 
-struct PyStrategyHost
+struct PyStrategyHost final : public BridgeStrategy,
+                              public std::enable_shared_from_this<PyStrategyHost>
 {
   enum Handler : uint32_t
   {
@@ -893,8 +948,12 @@ struct PyStrategyHost
   std::atomic<PyStrategyBase*> strategy;
   // The Python object of `strategy`. Written and read holding the GIL.
   py::handle strategy_object;
-  std::unique_ptr<BridgeStrategy> bridge;
   bool with_gil;
+  // Between start() and stop(). Written and read holding the GIL.
+  bool running{false};
+  // replace_strategy is in the on_stop of the old strategy. Used by the thread
+  // that swaps only.
+  bool stopping_old{false};
   // One bit per Handler: looked up already, and found missing. An event whose
   // handler is missing never crosses into Python and never takes the GIL. The
   // lookup waits for the first event of its kind, so a handler that on_start
@@ -902,6 +961,9 @@ struct PyStrategyHost
   std::atomic<uint32_t> looked_up{0};
   std::atomic<uint32_t> missing{0};
   std::shared_ptr<lrvx::RunLease> lease;
+  // Keeps the registry for as long as the strategy can ask for a name in it.
+  py::object registry_object;
+  lrvx::SwapQueue swap;
   std::tuple<lrvx::ReusableArgument<PySymbolCtx>, lrvx::ReusableArgument<PyTradeData>,
              lrvx::ReusableArgument<PyBarData>, lrvx::ReusableArgument<PyOrderEventData>>
       arguments;
@@ -925,50 +987,123 @@ struct PyStrategyHost
     return names[handler];
   }
 
-  // Calls the handler for one event. `method` is the same handler as a virtual
-  // function.
+  // Calls the handler for one event. A handler that sends an order is called
+  // from inside that call when the engine answers the order at once.
   template <typename... Args>
-  void call(Handler handler, void (PyStrategyBase::*method)(const Args&...), Args... args)
+  void call(Handler handler, Args... args)
   {
-    PyObject* name = handlerName(handler);
-    if (lrvx::insideFunction(name))
-    {
-      // It may be this very handler of this strategy, which is not entered
-      // again. The virtual function finds out.
-      (strategy.load(std::memory_order_acquire)->*method)(args...);
-      return;
-    }
     const auto self = py::reinterpret_borrow<py::object>(strategy_object);
-    lrvx::callMethod(self.ptr(), name,
+    lrvx::callMethod(self.ptr(), handlerName(handler),
                      typename lrvx::ReusableArgument<Args>::Use(
                          std::get<lrvx::ReusableArgument<Args>>(arguments), std::move(args))...);
   }
 
-  // Every one of the ten bridge callbacks goes through here. The
-  // engine is C code in the middle of delivering an event, so a Python
-  // exception must not unwind past this frame: on the live path it
-  // would kill the bus consumer and the strategy would stop receiving
-  // events, and out of a frame with C linkage it is undefined
-  // behaviour either way. The exception is contained and its text is
-  // reported through the engine log; callback_guard.h has the policy.
+  // Every callback goes through here. The engine is in the middle of
+  // delivering an event, so a Python exception must not unwind past this
+  // frame: on a thread of the engine it would end the process. It is contained
+  // and its text goes to the engine log; callback_guard.h has the policy.
   template <typename Fn>
-  static void dispatch(PyStrategyHost* self, Handler handler, Fn&& fn)
+  void dispatch(Handler handler, Fn&& fn)
   {
-    if (self->isMissing(handler))
+    if (isMissing(handler))
     {
       return;
     }
-    if (self->with_gil || (self->lease && self->lease->released()))
+    withGil([&]
+            { callHandler(handler, fn); });
+  }
+
+  template <typename Fn>
+  void withGil(Fn&& fn)
+  {
+    if (with_gil || (lease && lease->released()))
     {
       const lrvx::PythonCall call;
-      self->lookUp(handler);
-      lrvx::guardCallback(fn, kHandlerNames[handler]);
+      fn();
     }
     else
     {
-      self->lookUp(handler);
-      lrvx::guardCallback(fn, kHandlerNames[handler]);
+      fn();
     }
+  }
+
+  template <typename Fn>
+  void callHandler(Handler handler, Fn&& fn)
+  {
+    lookUp(handler);
+    lrvx::guardCallback(fn, kHandlerNames[handler]);
+  }
+
+  // The lock of the symbol, which its handlers run under. The thread that
+  // feeds a synchronous runner holds the GIL, and a handler on another thread
+  // may have the lock and wait for the GIL, so this one never waits for the
+  // lock holding it.
+  auto enter(SymbolId symbol)
+  {
+    auto& lock = lockFor(symbol);
+    std::unique_lock held(lock, std::try_to_lock);
+    while (!held)
+    {
+      std::optional<py::gil_scoped_release> nogil;
+      if (PyGILState_Check() != 0)
+      {
+        nogil.emplace();
+      }
+      {
+        const std::lock_guard freed(lock);
+      }
+      nogil.reset();
+      static_cast<void>(held.try_lock());
+    }
+    return held;
+  }
+
+  // dispatch() for market data, which waits while the strategy is replaced.
+  // `arguments` makes the handler's arguments, as they are when the event
+  // comes.
+  template <typename Make>
+  void dispatchMarketData(Handler handler, SymbolId symbol, Make&& arguments)
+  {
+    if (isMissing(handler))
+    {
+      return;
+    }
+    withGil(
+        [&]
+        {
+          if (!swap.keep([&]
+                         { return later(handler, symbol, arguments()); }))
+          {
+            callHandler(handler, [&]
+                        { std::apply([&](auto&&... args)
+                                     { call(handler, std::move(args)...); },
+                                     arguments()); });
+          }
+        });
+  }
+
+  template <typename... Args>
+  lrvx::SwapQueue::Call later(Handler handler, SymbolId symbol, std::tuple<Args...> arguments)
+  {
+    return [this, handler, symbol, arguments = std::move(arguments)]
+    {
+      // As on a thread that feeds the runner: with the GIL for the synchronous
+      // one, without it for the threaded one.
+      std::optional<py::gil_scoped_acquire> gil;
+      if (!with_gil)
+      {
+        gil.emplace();
+      }
+      const auto held = enter(symbol);
+      dispatchMarketData(handler, symbol, [&]
+                         { return arguments; });
+    };
+  }
+
+  void forgetHandlers()
+  {
+    looked_up.store(0, std::memory_order_release);
+    missing.store(0, std::memory_order_release);
   }
 
   bool isMissing(Handler handler) const
@@ -976,8 +1111,7 @@ struct PyStrategyHost
     return ((missing.load(std::memory_order_acquire) >> handler) & 1U) != 0;
   }
 
-  // Called holding the GIL. The attribute is read the way the override lookup
-  // reads it, except that a handler running right now still counts.
+  // Called holding the GIL.
   void lookUp(Handler handler)
   {
     const uint32_t bit = 1U << handler;
@@ -988,1031 +1122,335 @@ struct PyStrategyHost
     PyStrategyBase* s = strategy.load(std::memory_order_acquire);
     const py::object found =
         py::getattr(strategy_object, handlerName(handler), py::none());
-    const bool own = !py::isinstance<py::function>(found) ||
-                     !py::reinterpret_borrow<py::function>(found).is_cpp_function();
     // Reading an attribute can run Python code, and that can replace the strategy.
-    if (strategy.load(std::memory_order_acquire) != s)
+    // Nothing is remembered during a swap: the new strategy is ready once its
+    // on_start is over.
+    if (strategy.load(std::memory_order_acquire) != s || swap.swapping())
     {
       return;
     }
-    if (!own)
+    if (lrvx::isOfBaseClass(found, strategy_object.ptr()))
     {
       missing.fetch_or(bit, std::memory_order_acq_rel);
     }
     looked_up.fetch_or(bit, std::memory_order_acq_rel);
   }
 
-  // Atomically swap the user-facing strategy. Old strategy.on_stop
-  // fires before the swap, new strategy.on_start fires after. Bus
-  // subscriptions, in-flight orders, and the bridge's internal
-  // state survive untouched.
+  // on_start or on_stop of `s`. One that starts or stops the runner itself is
+  // not entered again for that. Called holding the GIL.
+  void startOrStop(PyStrategyBase& s, Handler handler)
+  {
+    dispatch(handler,
+             [&]
+             {
+               const auto self = py::reinterpret_borrow<py::object>(objectOf(&s));
+               std::thread::id& inside = handler == OnStart ? s._starting : s._stopping;
+               if (inside == std::this_thread::get_id())
+               {
+                 return;
+               }
+               inside = std::this_thread::get_id();
+               struct Leave
+               {
+                 std::thread::id& inside;
+                 ~Leave() { inside = {}; }
+               } const leave{inside};
+               lrvx::callMethod(self.ptr(), handlerName(handler));
+             });
+  }
+
+  // on_stop of the old strategy, on_start of the new one, and from the one to
+  // the other no market data for either (swap_queue.h). Subscriptions, orders
+  // and the state the engine keeps for the strategy stay as they are, and the
+  // events of orders are delivered throughout. Outside a run neither is called:
+  // the old strategy is not running, and start() is what starts the new one.
   void replace_strategy(PyStrategyBase* new_strat)
   {
-    PyStrategyBase* old = strategy.load(std::memory_order_acquire);
-    auto fire_lifecycle = [this](PyStrategyBase* s, bool start)
+    refuseOtherSymbols(new_strat->symbols());
+    if (!swap.begin())
     {
-      if (!s)
-      {
-        return;
-      }
-      dispatch(this, start ? OnStart : OnStop,
-               [s, start]
-               {
-                 if (start)
-                 {
-                   s->on_start();
-                 }
-                 else
-                 {
-                   s->on_stop();
-                 }
-               });
-    };
-    fire_lifecycle(old, false);
-    new_strat->_initBridge(bridge.get(), lease);
-    looked_up.store(0, std::memory_order_release);
-    missing.store(0, std::memory_order_release);
+      throw LrvxError("E_VAL_002",
+                      "replace_strategy: another thread is replacing this strategy already");
+    }
+    struct End
+    {
+      SwapQueue& swap;
+      ~End() { swap.end(); }
+    } const end{swap};
+    if (stopping_old)
+    {
+      // Two strategies for one slot, and the outer call has the last word.
+      throw LrvxError("E_VAL_002",
+                      "replace_strategy: called from the on_stop of a strategy that is being "
+                      "replaced already");
+    }
+    forgetHandlers();
+    if (running)
+    {
+      stopping_old = true;
+      startOrStop(*strategy.load(std::memory_order_acquire), OnStop);
+      stopping_old = false;
+    }
+    new_strat->_initBridge(shared_from_this(), lease);
     strategy.store(new_strat, std::memory_order_release);
     strategy_object = objectOf(new_strat);
-    fire_lifecycle(new_strat, true);
+    if (running)
+    {
+      startOrStop(*new_strat, OnStart);
+    }
+  }
+
+  // The slot hears the symbols it was made with, whatever strategy sits in it.
+  void refuseOtherSymbols(const std::vector<SymbolId>& asked) const
+  {
+    const std::set<SymbolId> heard(symbols().begin(), symbols().end());
+    const std::set<SymbolId> wanted(asked.begin(), asked.end());
+    if (wanted == heard)
+    {
+      return;
+    }
+    const auto names = [this](const std::set<SymbolId>& ids)
+    {
+      std::string out;
+      for (const SymbolId id : ids)
+      {
+        const auto info = registry().getSymbolInfo(id);
+        out += (out.empty() ? "" : ", ") +
+               (info ? info->exchange + ":" + info->symbol : std::to_string(id));
+      }
+      return "[" + out + "]";
+    };
+    throw LrvxError("E_VAL_002", "replace_strategy: the new strategy has the symbols " +
+                                     names(wanted) + ", and the one it replaces " + names(heard) +
+                                     ". They have to be the same");
   }
 
   PyStrategyHost(PyStrategyBase* strat, SymbolRegistry* reg,
                  uint32_t id, bool with_gil_, std::shared_ptr<lrvx::RunLease> lease_ = nullptr)
-      : strategy(strat), strategy_object(objectOf(strat)), with_gil(with_gil_), lease(std::move(lease_))
+      : BridgeStrategy(static_cast<SubscriberId>(id), strat->symbols(), *reg),
+        strategy(strat),
+        strategy_object(objectOf(strat)),
+        with_gil(with_gil_),
+        lease(std::move(lease_)),
+        registry_object(py::cast(reg, py::return_value_policy::reference))
   {
-    LrvxStrategyCallbacks cbs{};
-    cbs.user_data = this;
-    cbs.on_trade = &PyStrategyHost::onTrade;
-    cbs.on_book = &PyStrategyHost::onBook;
-    cbs.on_bar = &PyStrategyHost::onBar;
-    cbs.on_start = &PyStrategyHost::onStart;
-    cbs.on_stop = &PyStrategyHost::onStop;
-    cbs.on_fill = &PyStrategyHost::onFill;
-    cbs.on_order_update = &PyStrategyHost::onOrderUpdate;
-    cbs.on_queue_position_change = &PyStrategyHost::onQueuePositionChange;
-    cbs.on_market_position_change = &PyStrategyHost::onMarketPositionChange;
-    cbs.on_touch = &PyStrategyHost::onTouch;
-
-    const auto& syms = strat->symbols();
-    bridge = std::make_unique<BridgeStrategy>(
-        static_cast<SubscriberId>(id), syms, *reg, cbs);
-    strat->_initBridge(bridge.get(), lease);
   }
 
-  // Callbacks are C function pointers — no captures allowed.
-  static void onTrade(void* ud, const LrvxSymbolContext* ctx,
-                      const LrvxTradeData* trade)
+  // Ends the hold of a runner on a strategy (HostPtr).
+  struct LetGo
   {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    auto call = [self, ctx, trade]()
+    std::shared_ptr<PyStrategyHost> host;
+
+    void operator()(PyStrategyHost* /*host*/) const { host->letGo(); }
+  };
+
+  // Waits for a swap on another thread, and drops the market data it kept.
+  void finishSwap()
+  {
+    while (swap.finish())
     {
-      PySymbolCtx pc{};
-      pc.symbol_id = ctx->symbol_id;
-      pc.position = lrvx_quantity_to_double(ctx->position_raw);
-      pc.last_trade_price = lrvx_price_to_double(ctx->last_trade_price_raw);
-      fillQuotes(pc, ctx->book);
-      fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
-
-      PyTradeData pt{};
-      pt.symbol = trade->symbol;
-      pt.price = lrvx_price_to_double(trade->price_raw);
-      pt.quantity = lrvx_quantity_to_double(trade->quantity_raw);
-      pt.is_buy = trade->is_buy != 0;
-      pt.side = pt.is_buy ? "buy" : "sell";
-      pt.timestamp_ns = trade->exchange_ts_ns;
-      pt.exchange_ts_ns = trade->exchange_ts_ns;
-
-      self->call(OnTrade, &PyStrategyBase::on_trade, std::move(pc), std::move(pt));
-    };
-    dispatch(self, OnTrade, call);
-  }
-
-  static void onBook(void* ud, const LrvxSymbolContext* ctx,
-                     const LrvxBookData* /*book*/)
-  {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    auto call = [self, ctx]()
-    {
-      PySymbolCtx pc{};
-      pc.symbol_id = ctx->symbol_id;
-      pc.position = lrvx_quantity_to_double(ctx->position_raw);
-      pc.last_trade_price = lrvx_price_to_double(ctx->last_trade_price_raw);
-      fillQuotes(pc, ctx->book);
-      fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
-      self->call(OnBookUpdate, &PyStrategyBase::on_book_update, std::move(pc));
-    };
-    dispatch(self, OnBookUpdate, call);
-  }
-
-  static void onTouch(void* ud, const LrvxSymbolContext* ctx,
-                      const LrvxBookData* /*book*/)
-  {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    auto call = [self, ctx]()
-    {
-      PySymbolCtx pc{};
-      pc.symbol_id = ctx->symbol_id;
-      pc.position = lrvx_quantity_to_double(ctx->position_raw);
-      pc.last_trade_price = lrvx_price_to_double(ctx->last_trade_price_raw);
-      fillQuotes(pc, ctx->book);
-      fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
-      self->call(OnTouch, &PyStrategyBase::on_touch, std::move(pc));
-    };
-    dispatch(self, OnTouch, call);
-  }
-
-  static void onBar(void* ud, const LrvxSymbolContext* ctx,
-                    const LrvxBarData* bar)
-  {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    auto call = [self, ctx, bar]()
-    {
-      PySymbolCtx pc{};
-      pc.symbol_id = ctx->symbol_id;
-      pc.position = lrvx_quantity_to_double(ctx->position_raw);
-      pc.last_trade_price = lrvx_price_to_double(ctx->last_trade_price_raw);
-      fillQuotes(pc, ctx->book);
-      fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
-
-      PyBarData pb{};
-      pb.symbol = bar->symbol;
-      pb.bar_type = bar->bar_type;
-      pb.bar_type_param = bar->bar_type_param;
-      pb.open = lrvx_price_to_double(bar->open_raw);
-      pb.high = lrvx_price_to_double(bar->high_raw);
-      pb.low = lrvx_price_to_double(bar->low_raw);
-      pb.close = lrvx_price_to_double(bar->close_raw);
-      pb.volume = lrvx_quantity_to_double(bar->volume_raw);
-      pb.buy_volume = lrvx_quantity_to_double(bar->buy_volume_raw);
-      pb.start_time_ns = bar->start_time_ns;
-      pb.end_time_ns = bar->end_time_ns;
-      pb.close_reason = bar->close_reason;
-
-      self->call(OnBar, &PyStrategyBase::on_bar, std::move(pc), std::move(pb));
-    };
-    dispatch(self, OnBar, call);
-  }
-
-  static void onStart(void* ud)
-  {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    dispatch(self, OnStart,
-             [self]
-             { self->strategy.load(std::memory_order_acquire)->on_start(); });
-  }
-
-  static PyOrderEventData toPyOrderEvent(const LrvxOrderEventData* ev)
-  {
-    PyOrderEventData pe{};
-    pe.order_id = ev->order_id;
-    pe.symbol_id = ev->symbol_id;
-    pe.side = (ev->side == 0) ? "buy" : "sell";
-    pe.order_type = orderTypeName(ev->order_type);
-    pe.status = orderStatusName(ev->status);
-    pe.fill_qty = lrvx_quantity_to_double(ev->fill_qty_raw);
-    pe.fill_price = lrvx_price_to_double(ev->fill_price_raw);
-    pe.exchange_ts_ns = ev->exchange_ts_ns;
-    pe.reject_reason = ev->reject_reason ? std::string(ev->reject_reason) : "";
-    pe.queue_ahead = lrvx_quantity_to_double(ev->queue_ahead_raw);
-    pe.queue_total = lrvx_quantity_to_double(ev->queue_total_raw);
-    pe.submitted_at_ns = ev->submitted_at_ns;
-    pe.accepted_at_ns = ev->accepted_at_ns;
-    pe.first_fill_at_ns = ev->first_fill_at_ns;
-    pe.last_fill_at_ns = ev->last_fill_at_ns;
-    pe.canceled_at_ns = ev->canceled_at_ns;
-    pe.rejected_at_ns = ev->rejected_at_ns;
-    pe.triggered_at_ns = ev->triggered_at_ns;
-    pe.expired_at_ns = ev->expired_at_ns;
-    pe.is_maker = (ev->is_maker != 0);
-    if (ev->status == 3 /* PARTIALLY_FILLED */ || ev->status == 4 /* FILLED */)
-    {
-      pe.fill_role = pe.is_maker ? "maker" : "taker";
-    }
-    pe.market_position = marketPositionName(ev->market_position);
-    pe.distance_to_best_ticks = ev->distance_to_best_ticks;
-    return pe;
-  }
-
-  // The canonical table, not a copy of it. The copy that used to sit
-  // here spelled codes 4 and 5 "take_profit_market"/"take_profit_limit"
-  // and had no case 7, so an iceberg fill read back "unknown".
-  static const char* orderTypeName(uint8_t t) { return lrvx::capi::orderTypeNameLower(t); }
-
-  static const char* orderStatusName(uint8_t s)
-  {
-    return lrvx::capi::orderEventStatusName(s);
-  }
-
-  static const char* marketPositionName(uint8_t p)
-  {
-    switch (p)
-    {
-      case 1:
-        return "best";
-      case 2:
-        return "behind_best";
-      case 3:
-        return "mid_spread";
-      case 4:
-        return "level_empty";
-      case 5:
-        return "crossed";
-      default:
-        return "";
     }
   }
 
-  static void onFill(void* ud, const LrvxSymbolContext* ctx,
-                     const LrvxOrderEventData* ev)
+  void start() override
   {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    auto call = [self, ctx, ev]()
-    {
-      PySymbolCtx pc{};
-      pc.symbol_id = ctx->symbol_id;
-      pc.position = lrvx_quantity_to_double(ctx->position_raw);
-      pc.last_trade_price = lrvx_price_to_double(ctx->last_trade_price_raw);
-      fillQuotes(pc, ctx->book);
-      fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
-      PyOrderEventData pe = toPyOrderEvent(ev);
-      self->call(OnFill, &PyStrategyBase::on_fill, std::move(pc), std::move(pe));
-    };
-    dispatch(self, OnFill, call);
-  }
-
-  static void onOrderUpdate(void* ud, const LrvxSymbolContext* ctx,
-                            const LrvxOrderEventData* ev)
-  {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    auto call = [self, ctx, ev]()
-    {
-      PySymbolCtx pc{};
-      pc.symbol_id = ctx->symbol_id;
-      pc.position = lrvx_quantity_to_double(ctx->position_raw);
-      pc.last_trade_price = lrvx_price_to_double(ctx->last_trade_price_raw);
-      fillQuotes(pc, ctx->book);
-      fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
-      PyOrderEventData pe = toPyOrderEvent(ev);
-      self->call(OnOrderUpdate, &PyStrategyBase::on_order_update, std::move(pc), std::move(pe));
-    };
-    dispatch(self, OnOrderUpdate, call);
-  }
-
-  static void onQueuePositionChange(void* ud, const LrvxSymbolContext* ctx,
-                                    const LrvxOrderEventData* ev)
-  {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    auto call = [self, ctx, ev]()
-    {
-      PySymbolCtx pc{};
-      pc.symbol_id = ctx->symbol_id;
-      pc.position = lrvx_quantity_to_double(ctx->position_raw);
-      pc.last_trade_price = lrvx_price_to_double(ctx->last_trade_price_raw);
-      fillQuotes(pc, ctx->book);
-      fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
-      PyOrderEventData pe = toPyOrderEvent(ev);
-      self->call(OnQueuePositionChange, &PyStrategyBase::on_queue_position_change, std::move(pc), std::move(pe));
-    };
-    dispatch(self, OnQueuePositionChange, call);
-  }
-
-  static void onMarketPositionChange(void* ud, const LrvxSymbolContext* ctx,
-                                     const LrvxOrderEventData* ev)
-  {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    auto call = [self, ctx, ev]()
-    {
-      PySymbolCtx pc{};
-      pc.symbol_id = ctx->symbol_id;
-      pc.position = lrvx_quantity_to_double(ctx->position_raw);
-      pc.last_trade_price = lrvx_price_to_double(ctx->last_trade_price_raw);
-      fillQuotes(pc, ctx->book);
-      fillStamps(pc, *ctx, static_cast<LrvxStrategyHandle>(self->bridge.get()));
-      PyOrderEventData pe = toPyOrderEvent(ev);
-      self->call(OnMarketPositionChange, &PyStrategyBase::on_market_position_change, std::move(pc), std::move(pe));
-    };
-    dispatch(self, OnMarketPositionChange, call);
-  }
-
-  static void onStop(void* ud)
-  {
-    auto* self = static_cast<PyStrategyHost*>(ud);
-    dispatch(self, OnStop,
-             [self]
-             { self->strategy.load(std::memory_order_acquire)->on_stop(); });
-  }
-};
-
-// ──────────────────────────────────────────────────────────────────────
-// PyStrategyRunner — synchronous strategy host.
-//
-// Market data is pushed from the Python thread (e.g. asyncio callback,
-// WebSocket handler). Strategy on_trade / on_book callbacks fire
-// synchronously before the push call returns. Orders emitted by the
-// strategy are forwarded to the on_signal Python callable.
-// ──────────────────────────────────────────────────────────────────────
-
-class PyStrategyRunner
-{
- public:
-  PyStrategyRunner(SymbolRegistry* reg, py::object on_signal)
-      : _reg(reg), _on_signal(std::move(on_signal))
-  {
-    _runner = lrvx_runner_create(static_cast<LrvxRegistryHandle>(reg),
-                                 &PyStrategyRunner::signalCallback, this);
-  }
-
-  ~PyStrategyRunner()
-  {
-    if (_binlog_recorder_handle)
-    {
-      lrvx_market_data_recorder_destroy(_binlog_recorder_handle);
-      _binlog_recorder_handle = nullptr;
-    }
-    if (_runner)
-    {
-      lrvx_runner_destroy(_runner);
-    }
-  }
-
-  void add_strategy(PyStrategyBase* strat)
-  {
-    uint32_t id = static_cast<uint32_t>(_hosts.size()) + 1;
-    auto host = std::make_unique<PyStrategyHost>(strat, _reg, id, false);
-    lrvx_clear_last_error();
-    lrvx_runner_add_strategy(_runner,
-                             static_cast<LrvxStrategyHandle>(host->bridge.get()));
-    if (lrvx_last_error_code() != 0)
-    {
-      throw lrvx::LrvxError("E_VAL_002",
-                            std::string("Runner.add_strategy: ") + lrvx_last_error_message());
-    }
-    _hosts.push_back(std::move(host));
-  }
-
-  void replace_strategy(uint32_t index, PyStrategyBase* new_strat)
-  {
-    if (index >= _hosts.size())
-    {
-      throw lrvx::LrvxError("E_VAL_002",
-                            "replace_strategy: index out of range");
-    }
-    _hosts[index]->replace_strategy(new_strat);
-  }
-
-  void start() { lrvx_runner_start(_runner); }
-  void stop() { lrvx_runner_stop(_runner); }
-
-  LrvxRunnerHandle handle() const noexcept { return _runner; }
-  const std::vector<std::unique_ptr<PyStrategyHost>>& hosts() const noexcept { return _hosts; }
-
-  void set_pnl_tracker(std::shared_ptr<lrvx::PyPnLTracker> tracker)
-  {
-    _pnl_owner.reset();
-    if (tracker)
-    {
-      _pnl_owner = std::make_unique<lrvx::PyPnLTrackerOwner>(std::move(tracker));
-      lrvx_runner_set_pnl_tracker(_runner, _pnl_owner->handle());
-    }
-    else
-    {
-      lrvx_runner_set_pnl_tracker(_runner, nullptr);
-    }
-  }
-
-  void set_storage_sink(std::shared_ptr<lrvx::PyStorageSink> sink)
-  {
-    _storage_owner.reset();
-    if (sink)
-    {
-      _storage_owner = std::make_unique<lrvx::PyStorageSinkOwner>(std::move(sink));
-      lrvx_runner_set_storage_sink(_runner, _storage_owner->handle());
-    }
-    else
-    {
-      lrvx_runner_set_storage_sink(_runner, nullptr);
-    }
-  }
-
-  void set_risk_manager(std::shared_ptr<lrvx::PyRiskManager> rm)
-  {
-    _risk_owner.reset();
-    if (rm)
-    {
-      _risk_owner = std::make_unique<lrvx::PyRiskManagerOwner>(std::move(rm));
-      lrvx_runner_set_risk_manager(_runner, _risk_owner->handle());
-    }
-    else
-    {
-      lrvx_runner_set_risk_manager(_runner, nullptr);
-    }
-  }
-
-  void set_kill_switch(std::shared_ptr<lrvx::PyKillSwitch> ks)
-  {
-    _kill_owner.reset();
-    if (ks)
-    {
-      _kill_owner = std::make_unique<lrvx::PyKillSwitchOwner>(std::move(ks));
-      lrvx_runner_set_kill_switch(_runner, _kill_owner->handle());
-    }
-    else
-    {
-      lrvx_runner_set_kill_switch(_runner, nullptr);
-    }
-  }
-
-  void set_order_validator(std::shared_ptr<lrvx::PyOrderValidator> ov)
-  {
-    _validator_owner.reset();
-    if (ov)
-    {
-      _validator_owner = std::make_unique<lrvx::PyOrderValidatorOwner>(std::move(ov));
-      lrvx_runner_set_order_validator(_runner, _validator_owner->handle());
-    }
-    else
-    {
-      lrvx_runner_set_order_validator(_runner, nullptr);
-    }
-  }
-
-  void set_market_data_recorder(std::shared_ptr<lrvx::PyMarketDataRecorderHook> rec)
-  {
-    if (rec && _recorder_owner && _recorder_owner->isFor(rec))
-    {
-      return;
-    }
-    _recorder_owner.reset();
-    _binlog_recorder.reset();
-    if (rec)
-    {
-      _recorder_owner = std::make_unique<lrvx::PyMarketDataRecorderHookOwner>(std::move(rec));
-      lrvx_runner_set_market_data_recorder(_runner, _recorder_owner->handle());
-    }
-    else
-    {
-      lrvx_runner_set_market_data_recorder(_runner, nullptr);
-    }
-  }
-
-  // Built-in `.lrvx` sink overload. Same single attach slot as the
-  // user-callback flavour — setting one clears the other.
-  void set_market_data_recorder(std::shared_ptr<lrvx::PyBinaryLogRecorderHook> rec)
-  {
-    if (rec && _binlog_recorder == rec)
-    {
-      return;
-    }
-    _recorder_owner.reset();
-    _binlog_recorder.reset();
-    if (rec)
-    {
-      auto* raw = rec->raw();
-      // Bridge C++ hook through the same callback handle the C-API uses
-      // for user-callback recorders. The C-API `binary_log_recorder_hook_create`
-      // path would yield a self-owned handle; here we already own the
-      // C++ object, so wire the callbacks manually onto a transient handle.
-      LrvxMarketDataRecorderCallbacks cb{};
-      cb.on_trade = [](void* ud, const LrvxTradeData* t)
-      {
-        if (!t)
+    BridgeStrategy::start();
+    withGil(
+        [this]
         {
-          return;
-        }
-        static_cast<lrvx::replay::BinaryLogRecorderHook*>(ud)->onTrade(
-            t->symbol, t->price_raw, t->quantity_raw,
-            t->is_buy != 0, t->exchange_ts_ns, 0);
-      };
-      cb.on_book_update = [](void* ud, uint32_t symbol, uint8_t is_snap,
-                             const LrvxBookLevel* bids, uint32_t n_bids,
-                             const LrvxBookLevel* asks, uint32_t n_asks,
-                             int64_t ts)
-      {
-        auto* hk = static_cast<lrvx::replay::BinaryLogRecorderHook*>(ud);
-        hk->onBookUpdate(symbol, is_snap,
-                         reinterpret_cast<const lrvx::replay::BookLevel*>(bids), n_bids,
-                         reinterpret_cast<const lrvx::replay::BookLevel*>(asks), n_asks,
-                         ts, 0);
-      };
-      cb.on_start = [](void* ud)
-      {
-        static_cast<lrvx::replay::BinaryLogRecorderHook*>(ud)->start();
-      };
-      cb.on_stop = [](void* ud)
-      {
-        static_cast<lrvx::replay::BinaryLogRecorderHook*>(ud)->stop();
-      };
-      cb.user_data = raw;
-      _binlog_recorder_handle = lrvx_market_data_recorder_create(cb);
-      _binlog_recorder = std::move(rec);
-      lrvx_runner_set_market_data_recorder(_runner, _binlog_recorder_handle);
-    }
-    else
-    {
-      if (_binlog_recorder_handle)
-      {
-        lrvx_runner_set_market_data_recorder(_runner, nullptr);
-        lrvx_market_data_recorder_destroy(_binlog_recorder_handle);
-        _binlog_recorder_handle = nullptr;
-      }
-    }
+          running = true;
+          startOrStop(*strategy.load(std::memory_order_acquire), OnStart);
+        });
   }
 
-  void order_closed(uint64_t order_id) { lrvx_runner_order_closed(_runner, order_id); }
-  void on_order_event(const LrvxOrderEventData& ev) { lrvx_runner_on_order_event(_runner, &ev); }
-
-  void set_executor(std::shared_ptr<lrvx::PyExecutor> exec)
+  // on_stop is the last callback of a run, so a swap that another thread is in
+  // the middle of comes first, and one that comes later finds nothing running.
+  void stop() override
   {
-    if (exec && _executor_owner && _executor_owner->isFor(exec))
-    {
-      return;
-    }
-    _executor_owner.reset();
-    if (exec)
-    {
-      _executor_owner = std::make_unique<lrvx::PyExecutorOwner>(std::move(exec));
-      lrvx_runner_set_executor(_runner, _executor_owner->handle());
-    }
-    else
-    {
-      lrvx_runner_set_executor(_runner, nullptr);
-    }
+    withGil(
+        [this]
+        {
+          finishSwap();
+          running = false;
+          startOrStop(*strategy.load(std::memory_order_acquire), OnStop);
+        });
   }
 
-  void on_trade(uint32_t symbol, double price, double qty,
-                bool is_buy, int64_t ts_ns)
+  void onTrade(const TradeEvent& event) override
   {
-    lrvx_runner_on_trade(_runner, symbol, price, qty,
-                         static_cast<uint8_t>(is_buy), ts_ns);
+    swap.awaitDelivery();
+    const auto held = enter(event.trade.symbol);
+    BridgeStrategy::onTrade(event);
   }
 
-  void on_book_snapshot(uint32_t symbol,
-                        const std::vector<double>& bid_prices,
-                        const std::vector<double>& bid_qtys,
-                        const std::vector<double>& ask_prices,
-                        const std::vector<double>& ask_qtys,
-                        int64_t ts_ns)
+  void onBookUpdate(const BookUpdateEvent& event) override
   {
-    uint32_t nb = static_cast<uint32_t>(bid_prices.size());
-    uint32_t na = static_cast<uint32_t>(ask_prices.size());
-    lrvx_runner_on_book_snapshot(_runner, symbol,
-                                 bid_prices.data(), bid_qtys.data(), nb,
-                                 ask_prices.data(), ask_qtys.data(), na,
-                                 ts_ns);
+    swap.awaitDelivery();
+    const auto held = enter(event.update.symbol);
+    BridgeStrategy::onBookUpdate(event);
   }
 
-  void on_book_top(uint32_t symbol, const std::optional<std::pair<double, double>>& bid,
-                   const std::optional<std::pair<double, double>>& ask, int64_t ts_ns)
+  void onBar(const BarEvent& event) override
   {
-    lrvx_runner_on_book_top(_runner, symbol,
-                            bid ? 1 : 0, bid ? bid->first : 0.0, bid ? bid->second : 0.0,
-                            ask ? 1 : 0, ask ? ask->first : 0.0, ask ? ask->second : 0.0,
-                            ts_ns);
+    swap.awaitDelivery();
+    const auto held = enter(event.symbol);
+    BridgeStrategy::onBar(event);
   }
 
-  void on_bar(uint32_t symbol,
-              double open, double high, double low, double close,
-              double volume, double buy_volume,
-              int64_t start_time_ns, int64_t end_time_ns,
-              uint8_t bar_type = 0, uint64_t bar_type_param = 0,
-              uint8_t close_reason = 0)
+  void onOrderEvent(const OrderEvent& event) override
   {
-    lrvx_runner_on_bar(_runner, symbol, bar_type, bar_type_param,
-                       open, high, low, close, volume, buy_volume,
-                       start_time_ns, end_time_ns, close_reason);
+    const auto held = enter(event.order.symbol);
+    BridgeStrategy::onOrderEvent(event);
+  }
+
+ protected:
+  void onSymbolTrade(SymbolContext& c, const TradeEvent& event) override
+  {
+    dispatchMarketData(OnTrade, c.symbolId, [&]
+                       { return std::tuple(toPySymbolCtx(c), toPyTrade(event, c.symbolName)); });
+  }
+
+  void onSymbolBook(SymbolContext& c, const BookUpdateEvent& /*event*/) override
+  {
+    dispatchMarketData(OnBookUpdate, c.symbolId, [&]
+                       { return std::tuple(toPySymbolCtx(c)); });
+  }
+
+  void onSymbolTouch(SymbolContext& c, const BookUpdateEvent& /*event*/) override
+  {
+    dispatchMarketData(OnTouch, c.symbolId, [&]
+                       { return std::tuple(toPySymbolCtx(c)); });
+  }
+
+  void onSymbolBar(SymbolContext& c, const BarEvent& event) override
+  {
+    dispatchMarketData(OnBar, c.symbolId, [&]
+                       { return std::tuple(toPySymbolCtx(c), toPyBar(event, c.symbolName)); });
+  }
+
+  void onSymbolFill(SymbolContext& c, const OrderEvent& event) override
+  {
+    onOrder(OnFill, c, event);
+  }
+
+  void onSymbolOrderUpdate(SymbolContext& c, const OrderEvent& event) override
+  {
+    onOrder(OnOrderUpdate, c, event);
+  }
+
+  void onSymbolQueuePositionChange(SymbolContext& c, const OrderEvent& event) override
+  {
+    onOrder(OnQueuePositionChange, c, event);
+  }
+
+  void onSymbolMarketPositionChange(SymbolContext& c, const OrderEvent& event) override
+  {
+    onOrder(OnMarketPositionChange, c, event);
   }
 
  private:
-  SymbolRegistry* _reg;
-  LrvxRunnerHandle _runner{nullptr};
-  py::object _on_signal;
-  std::vector<std::unique_ptr<PyStrategyHost>> _hosts;
-
-  // Hook owners — keep the Owner alive while the runner holds a non-owning
-  // LrvxXxxHandle. Reset on detach (set_xxx(None)) or on destruction.
-  std::unique_ptr<lrvx::PyPnLTrackerOwner> _pnl_owner;
-  std::unique_ptr<lrvx::PyStorageSinkOwner> _storage_owner;
-  std::unique_ptr<lrvx::PyRiskManagerOwner> _risk_owner;
-  std::unique_ptr<lrvx::PyKillSwitchOwner> _kill_owner;
-  std::unique_ptr<lrvx::PyOrderValidatorOwner> _validator_owner;
-  std::unique_ptr<lrvx::PyMarketDataRecorderHookOwner> _recorder_owner;
-  // Built-in `.lrvx` sink overload — keeps the Python hook alive
-  // for the duration of the attach, plus the transient callback bundle
-  // we hand to lrvx_market_data_recorder_create.
-  std::shared_ptr<lrvx::PyBinaryLogRecorderHook> _binlog_recorder;
-  LrvxMarketDataRecorderHandle _binlog_recorder_handle{nullptr};
-  std::unique_ptr<lrvx::PyExecutorOwner> _executor_owner;
-
-  static void signalCallback(void* ud, const LrvxSignal* sig)
+  void onOrder(Handler handler, const SymbolContext& c, const OrderEvent& event)
   {
-    // Called synchronously from Python thread — GIL already held.
-    auto* self = static_cast<PyStrategyRunner*>(ud);
-    self->_on_signal(pySignalFromC(sig));
+    dispatch(handler, [&]
+             { call(handler, toPySymbolCtx(c), toPyOrderEvent(event)); });
   }
 };
 
-// ──────────────────────────────────────────────────────────────────────
-// PyLiveEngine — Disruptor-based live engine.
-//
-// Each strategy runs in its own bus consumer thread. The publish_*
-// methods are lock-free and return immediately.
-// Strategy callbacks and on_signal fire from C++ consumer threads;
-// the GIL is acquired automatically.
-// ──────────────────────────────────────────────────────────────────────
+// A runner's hold on a strategy. The strategy holds the host as well, so what
+// it reads there outlives the runner. Let go of holding the GIL.
+using HostPtr = std::unique_ptr<PyStrategyHost, PyStrategyHost::LetGo>;
 
-class PyLiveEngine
+inline HostPtr attach(PyStrategyBase* strat, SymbolRegistry* reg, uint32_t id, bool with_gil,
+                      std::shared_ptr<lrvx::RunLease> lease = nullptr)
 {
- public:
-  explicit PyLiveEngine(SymbolRegistry* reg, py::object on_signal)
-      : _reg(reg), _on_signal(std::move(on_signal))
-  {
-    _engine = lrvx_live_engine_create(static_cast<LrvxRegistryHandle>(reg));
-  }
-
-  ~PyLiveEngine()
-  {
-    if (_binlog_recorder_handle)
-    {
-      lrvx_market_data_recorder_destroy(_binlog_recorder_handle);
-      _binlog_recorder_handle = nullptr;
-    }
-    if (_engine)
-    {
-      lrvx_live_engine_destroy(_engine);
-    }
-  }
-
-  void add_strategy(PyStrategyBase* strat)
-  {
-    uint32_t id = static_cast<uint32_t>(_hosts.size()) + 1;
-    auto host = std::make_unique<PyStrategyHost>(strat, _reg, id, true);
-    lrvx_clear_last_error();
-    lrvx_live_engine_add_strategy(_engine,
-                                  static_cast<LrvxStrategyHandle>(host->bridge.get()),
-                                  &PyLiveEngine::signalCallback, this);
-    if (lrvx_last_error_code() != 0)
-    {
-      throw lrvx::LrvxError("E_VAL_002",
-                            std::string("LiveEngine.add_strategy: ") + lrvx_last_error_message());
-    }
-    _hosts.push_back(std::move(host));
-  }
-
-  void replace_strategy(uint32_t index, PyStrategyBase* new_strat)
-  {
-    if (index >= _hosts.size())
-    {
-      throw lrvx::LrvxError("E_VAL_002",
-                            "replace_strategy: index out of range");
-    }
-    _hosts[index]->replace_strategy(new_strat);
-  }
-
-  void start() { lrvx_live_engine_start(_engine); }
-  void stop()
-  {
-    py::gil_scoped_release release;
-    lrvx_live_engine_stop(_engine);
-  }
-
-  // The publish_* methods release the GIL for the duration of the
-  // call, the way stop() does. Publishing gates on the consumer once the
-  // ring is full (event_bus.h), and the consumer thread needs the GIL to
-  // finish the Python callback that would drain it — holding the GIL
-  // here wedges the two threads against each other. Nothing below
-  // touches a Python object: the vectors were already converted.
-  void publish_trade(uint32_t symbol, double price, double qty,
-                     bool is_buy, int64_t ts_ns)
-  {
-    py::gil_scoped_release release;
-    lrvx_live_engine_publish_trade(_engine, symbol, price, qty,
-                                   static_cast<uint8_t>(is_buy), ts_ns);
-  }
-
-  void publish_book_snapshot(uint32_t symbol,
-                             const std::vector<double>& bid_prices,
-                             const std::vector<double>& bid_qtys,
-                             const std::vector<double>& ask_prices,
-                             const std::vector<double>& ask_qtys,
-                             int64_t ts_ns)
-  {
-    uint32_t nb = static_cast<uint32_t>(bid_prices.size());
-    uint32_t na = static_cast<uint32_t>(ask_prices.size());
-    py::gil_scoped_release release;
-    lrvx_live_engine_publish_book_snapshot(_engine, symbol,
-                                           bid_prices.data(), bid_qtys.data(), nb,
-                                           ask_prices.data(), ask_qtys.data(), na,
-                                           ts_ns);
-  }
-
-  void publish_book_top(uint32_t symbol, const std::optional<std::pair<double, double>>& bid,
-                        const std::optional<std::pair<double, double>>& ask, int64_t ts_ns)
-  {
-    const uint8_t has_bid = bid ? 1 : 0;
-    const double bid_price = bid ? bid->first : 0.0;
-    const double bid_qty = bid ? bid->second : 0.0;
-    const uint8_t has_ask = ask ? 1 : 0;
-    const double ask_price = ask ? ask->first : 0.0;
-    const double ask_qty = ask ? ask->second : 0.0;
-    py::gil_scoped_release release;
-    lrvx_live_engine_publish_book_top(_engine, symbol, has_bid, bid_price, bid_qty,
-                                      has_ask, ask_price, ask_qty, ts_ns);
-  }
-
-  void publish_bar(uint32_t symbol, uint8_t bar_type, uint64_t bar_type_param,
-                   double open, double high, double low, double close,
-                   double volume, double buy_volume,
-                   int64_t start_time_ns, int64_t end_time_ns,
-                   uint8_t close_reason)
-  {
-    py::gil_scoped_release release;
-    lrvx_live_engine_publish_bar(_engine, symbol, bar_type, bar_type_param,
-                                 open, high, low, close, volume, buy_volume,
-                                 start_time_ns, end_time_ns, close_reason);
-  }
-
-  void set_pnl_tracker(std::shared_ptr<lrvx::PyPnLTracker> tracker)
-  {
-    _pnl_owner.reset();
-    if (tracker)
-    {
-      _pnl_owner = std::make_unique<lrvx::PyPnLTrackerOwner>(std::move(tracker));
-      lrvx_live_engine_set_pnl_tracker(_engine, _pnl_owner->handle());
-    }
-    else
-    {
-      lrvx_live_engine_set_pnl_tracker(_engine, nullptr);
-    }
-  }
-
-  void set_storage_sink(std::shared_ptr<lrvx::PyStorageSink> sink)
-  {
-    _storage_owner.reset();
-    if (sink)
-    {
-      _storage_owner = std::make_unique<lrvx::PyStorageSinkOwner>(std::move(sink));
-      lrvx_live_engine_set_storage_sink(_engine, _storage_owner->handle());
-    }
-    else
-    {
-      lrvx_live_engine_set_storage_sink(_engine, nullptr);
-    }
-  }
-
-  void set_risk_manager(std::shared_ptr<lrvx::PyRiskManager> rm)
-  {
-    _risk_owner.reset();
-    if (rm)
-    {
-      _risk_owner = std::make_unique<lrvx::PyRiskManagerOwner>(std::move(rm));
-      lrvx_live_engine_set_risk_manager(_engine, _risk_owner->handle());
-    }
-    else
-    {
-      lrvx_live_engine_set_risk_manager(_engine, nullptr);
-    }
-  }
-
-  void set_kill_switch(std::shared_ptr<lrvx::PyKillSwitch> ks)
-  {
-    _kill_owner.reset();
-    if (ks)
-    {
-      _kill_owner = std::make_unique<lrvx::PyKillSwitchOwner>(std::move(ks));
-      lrvx_live_engine_set_kill_switch(_engine, _kill_owner->handle());
-    }
-    else
-    {
-      lrvx_live_engine_set_kill_switch(_engine, nullptr);
-    }
-  }
-
-  void set_order_validator(std::shared_ptr<lrvx::PyOrderValidator> ov)
-  {
-    _validator_owner.reset();
-    if (ov)
-    {
-      _validator_owner = std::make_unique<lrvx::PyOrderValidatorOwner>(std::move(ov));
-      lrvx_live_engine_set_order_validator(_engine, _validator_owner->handle());
-    }
-    else
-    {
-      lrvx_live_engine_set_order_validator(_engine, nullptr);
-    }
-  }
-
-  void set_market_data_recorder(std::shared_ptr<lrvx::PyMarketDataRecorderHook> rec)
-  {
-    if (rec && _recorder_owner && _recorder_owner->isFor(rec))
-    {
-      return;
-    }
-    _recorder_owner.reset();
-    _binlog_recorder.reset();
-    if (rec)
-    {
-      _recorder_owner = std::make_unique<lrvx::PyMarketDataRecorderHookOwner>(std::move(rec));
-      lrvx_live_engine_set_market_data_recorder(_engine, _recorder_owner->handle());
-    }
-    else
-    {
-      lrvx_live_engine_set_market_data_recorder(_engine, nullptr);
-    }
-  }
-
-  void set_market_data_recorder(std::shared_ptr<lrvx::PyBinaryLogRecorderHook> rec)
-  {
-    if (rec && _binlog_recorder == rec)
-    {
-      return;
-    }
-    _recorder_owner.reset();
-    _binlog_recorder.reset();
-    if (_binlog_recorder_handle)
-    {
-      lrvx_live_engine_set_market_data_recorder(_engine, nullptr);
-      lrvx_market_data_recorder_destroy(_binlog_recorder_handle);
-      _binlog_recorder_handle = nullptr;
-    }
-    if (rec)
-    {
-      auto* raw = rec->raw();
-      LrvxMarketDataRecorderCallbacks cb{};
-      cb.on_trade = [](void* ud, const LrvxTradeData* t)
-      {
-        if (!t)
-        {
-          return;
-        }
-        static_cast<lrvx::replay::BinaryLogRecorderHook*>(ud)->onTrade(
-            t->symbol, t->price_raw, t->quantity_raw,
-            t->is_buy != 0, t->exchange_ts_ns, 0);
-      };
-      cb.on_book_update = [](void* ud, uint32_t symbol, uint8_t is_snap,
-                             const LrvxBookLevel* bids, uint32_t n_bids,
-                             const LrvxBookLevel* asks, uint32_t n_asks,
-                             int64_t ts)
-      {
-        auto* hk = static_cast<lrvx::replay::BinaryLogRecorderHook*>(ud);
-        hk->onBookUpdate(symbol, is_snap,
-                         reinterpret_cast<const lrvx::replay::BookLevel*>(bids), n_bids,
-                         reinterpret_cast<const lrvx::replay::BookLevel*>(asks), n_asks,
-                         ts, 0);
-      };
-      cb.on_start = [](void* ud)
-      {
-        static_cast<lrvx::replay::BinaryLogRecorderHook*>(ud)->start();
-      };
-      cb.on_stop = [](void* ud)
-      {
-        static_cast<lrvx::replay::BinaryLogRecorderHook*>(ud)->stop();
-      };
-      cb.user_data = raw;
-      _binlog_recorder_handle = lrvx_market_data_recorder_create(cb);
-      _binlog_recorder = std::move(rec);
-      lrvx_live_engine_set_market_data_recorder(_engine, _binlog_recorder_handle);
-    }
-  }
-
-  LrvxLiveEngineHandle handle() const noexcept { return _engine; }
-  const std::vector<std::unique_ptr<PyStrategyHost>>& hosts() const noexcept { return _hosts; }
-
-  void order_closed(uint64_t order_id) { lrvx_live_engine_order_closed(_engine, order_id); }
-  // Released like the publish_* methods: the event is queued behind a ring a
-  // consumer drains, and on an engine that is not running the callbacks run
-  // here and take the GIL themselves.
-  void on_order_event(const LrvxOrderEventData& ev)
-  {
-    std::string why;
-    {
-      py::gil_scoped_release release;
-      lrvx_clear_last_error();
-      lrvx_live_engine_on_order_event(_engine, &ev);
-      if (lrvx_last_error_code() != 0)
-      {
-        why = lrvx_last_error_message();
-      }
-    }
-    if (!why.empty())
-    {
-      throw std::runtime_error("Runner.on_order_event: " + why);
-    }
-  }
-  void drain()
-  {
-    py::gil_scoped_release release;
-    lrvx_live_engine_drain(_engine);
-  }
-
-  void set_executor(std::shared_ptr<lrvx::PyExecutor> exec)
-  {
-    if (exec && _executor_owner && _executor_owner->isFor(exec))
-    {
-      return;
-    }
-    _executor_owner.reset();
-    if (exec)
-    {
-      _executor_owner = std::make_unique<lrvx::PyExecutorOwner>(std::move(exec));
-      lrvx_live_engine_set_executor(_engine, _executor_owner->handle());
-    }
-    else
-    {
-      lrvx_live_engine_set_executor(_engine, nullptr);
-    }
-  }
-
- private:
-  SymbolRegistry* _reg;
-  LrvxLiveEngineHandle _engine{nullptr};
-  py::object _on_signal;
-  std::vector<std::unique_ptr<PyStrategyHost>> _hosts;
-  std::unique_ptr<lrvx::PyPnLTrackerOwner> _pnl_owner;
-  std::unique_ptr<lrvx::PyStorageSinkOwner> _storage_owner;
-  std::unique_ptr<lrvx::PyRiskManagerOwner> _risk_owner;
-  std::unique_ptr<lrvx::PyKillSwitchOwner> _kill_owner;
-  std::unique_ptr<lrvx::PyOrderValidatorOwner> _validator_owner;
-  std::unique_ptr<lrvx::PyMarketDataRecorderHookOwner> _recorder_owner;
-  std::shared_ptr<lrvx::PyBinaryLogRecorderHook> _binlog_recorder;
-  LrvxMarketDataRecorderHandle _binlog_recorder_handle{nullptr};
-  std::unique_ptr<lrvx::PyExecutorOwner> _executor_owner;
-
-  static void signalCallback(void* ud, const LrvxSignal* sig)
-  {
-    // Called from C++ consumer thread — GIL must be acquired.
-    auto* self = static_cast<PyLiveEngine*>(ud);
-    py::gil_scoped_acquire gil;
-    self->_on_signal(pySignalFromC(sig));
-  }
-};
+  auto host = std::make_shared<PyStrategyHost>(strat, reg, id, with_gil, lease);
+  strat->_initBridge(host, std::move(lease));
+  PyStrategyHost* const p = host.get();
+  return HostPtr(p, {std::move(host)});
+}
 
 // ──────────────────────────────────────────────────────────────────────
-// PyRunner — unified live runner.
+// PyRunner: lrvx::Runner, or lrvx::LiveEngine with threaded=True.
 //
-//   Runner(registry, on_signal)                — sync (StrategyRunner)
-//   Runner(registry, on_signal, threaded=True) — Disruptor (LiveEngine)
-//
-// The same Strategy class and the same on_trade() / on_book_snapshot()
-// calls work in both modes. threaded=True uses lock-free publish and
-// runs strategy callbacks in a background C++ thread.
+// The synchronous runner calls the strategies and on_signal on the thread
+// that feeds it, before the call returns. The threaded one queues the event;
+// its strategies and on_signal run on the threads of the engine and take the
+// GIL there.
 // ──────────────────────────────────────────────────────────────────────
 
 class PyRunner
 {
  public:
   PyRunner(SymbolRegistry* reg, py::object on_signal, bool threaded)
+      : _reg(reg), _on_signal(std::move(on_signal))
   {
     if (threaded)
     {
-      _live = std::make_unique<PyLiveEngine>(reg, std::move(on_signal));
+      _live = std::make_unique<LiveEngine>();
     }
     else
     {
-      _sync = std::make_unique<PyStrategyRunner>(reg, std::move(on_signal));
+      _sync = std::make_unique<Runner>(onSignal());
     }
+    signals().setRefusalHandler([](const SignalRefusal& refusal)
+                                { noteDroppedSignal(refusal.token, refusal.reason); });
   }
+
+  // The thread that delivers after a swap may be in a handler, which can send
+  // an order, so it finishes while the engine is there. The threads of the
+  // engine need the GIL to finish.
+  ~PyRunner()
+  {
+    for (const HostPtr& host : _hosts)
+    {
+      host->finishSwap();
+    }
+    const py::gil_scoped_release nogil;
+    _live.reset();
+  }
+
+  const SymbolRegistry& registry() const { return *_reg; }
 
   void add_strategy(PyStrategyBase* strat)
   {
-    if (_live)
+    const auto id = static_cast<uint32_t>(_hosts.size()) + 1;
+    HostPtr host = attach(strat, _reg, id, _live != nullptr);
+    try
     {
-      _live->add_strategy(strat);
+      if (_live)
+      {
+        _live->addStrategy(*host, onSignal());
+      }
+      else
+      {
+        _sync->addStrategy(*host);
+      }
     }
-    else
+    catch (const std::exception& e)
     {
-      _sync->add_strategy(strat);
+      throw LrvxError("E_VAL_002", std::string(_live ? "LiveEngine" : "Runner") +
+                                       ".add_strategy: " + e.what());
     }
+    host->sharePositionManager(liveHost().positionsOf(*host));
+    _hosts.push_back(std::move(host));
   }
 
   void replace_strategy(uint32_t index, PyStrategyBase* new_strat)
   {
-    if (_live)
+    if (index >= _hosts.size())
     {
-      _live->replace_strategy(index, new_strat);
+      throw LrvxError("E_VAL_002", "replace_strategy: index out of range");
     }
-    else
-    {
-      _sync->replace_strategy(index, new_strat);
-    }
+    _hosts[index]->replace_strategy(new_strat);
   }
 
-  void start()
-  {
-    if (_live)
-    {
-      _live->start();
-    }
-    else
-    {
-      _sync->start();
-    }
-  }
+  void start() { _live ? _live->start() : _sync->start(); }
 
   void stop()
   {
     if (_live)
     {
+      const py::gil_scoped_release nogil;
       _live->stop();
     }
     else
@@ -2021,81 +1459,123 @@ class PyRunner
     }
   }
 
-#define _PYRUNNER_SET_HOOK(NAME, TYPE)              \
-  void set_##NAME(std::shared_ptr<lrvx::TYPE> hook) \
-  {                                                 \
-    if (_live)                                      \
-    {                                               \
-      _live->set_##NAME(std::move(hook));           \
-    }                                               \
-    else                                            \
-    {                                               \
-      _sync->set_##NAME(std::move(hook));           \
-    }                                               \
-  }
-  _PYRUNNER_SET_HOOK(pnl_tracker, PyPnLTracker)
-  _PYRUNNER_SET_HOOK(storage_sink, PyStorageSink)
-  _PYRUNNER_SET_HOOK(risk_manager, PyRiskManager)
-  _PYRUNNER_SET_HOOK(kill_switch, PyKillSwitch)
-  _PYRUNNER_SET_HOOK(order_validator, PyOrderValidator)
-  _PYRUNNER_SET_HOOK(market_data_recorder, PyMarketDataRecorderHook)
-  _PYRUNNER_SET_HOOK(executor, PyExecutor)
-#undef _PYRUNNER_SET_HOOK
-
-  void order_closed(uint64_t order_id)
+  void set_pnl_tracker(std::shared_ptr<PyPnLTracker> hook)
   {
-    if (_live)
-    {
-      _live->order_closed(order_id);
-    }
-    else
-    {
-      _sync->order_closed(order_id);
-    }
+    signals().setPnLTracker(cxx_adapters::observerOf(std::move(hook), "on_signal",
+                                                     "PnLTracker.on_signal"));
   }
+
+  void set_storage_sink(std::shared_ptr<PyStorageSink> hook)
+  {
+    signals().setStorageSink(
+        cxx_adapters::observerOf(std::move(hook), "store", "StorageSink.store"));
+  }
+
+  void set_risk_manager(std::shared_ptr<PyRiskManager> hook)
+  {
+    signals().setRiskManager(
+        cxx_adapters::gateOf(std::move(hook), "allow", "RiskManager.allow"));
+  }
+
+  void set_kill_switch(std::shared_ptr<PyKillSwitch> hook)
+  {
+    signals().setKillSwitch(
+        cxx_adapters::gateOf(std::move(hook), "check", "KillSwitch.check"));
+  }
+
+  void set_order_validator(std::shared_ptr<PyOrderValidator> hook)
+  {
+    signals().setOrderValidator(cxx_adapters::gateOf(
+        std::move(hook), "validate", "OrderValidator.validate"));
+  }
+
+  // The core knows a part by its adapter, and every call here would make a new
+  // one. So a part that is attached already is recognised here.
+  void set_executor(std::shared_ptr<PyExecutor> hook)
+  {
+    if (hook != nullptr && hook == _executor)
+    {
+      return;
+    }
+    signals().setExecutor(hook ? std::make_shared<cxx_adapters::PyExecutorCxxAdapter>(hook)
+                               : nullptr);
+    _executor = std::move(hook);
+  }
+
+  void set_market_data_recorder(std::shared_ptr<PyMarketDataRecorderHook> hook)
+  {
+    attachRecorder<cxx_adapters::PyMarketDataRecorderCxxAdapter>(std::move(hook), *_reg);
+  }
+
+  // The built-in `.lrvx` recorder, in the slot the Python hook uses.
+  void set_market_data_recorder(std::shared_ptr<PyBinaryLogRecorderHook> hook)
+  {
+    attachRecorder<PyBinaryLogRecorderAdapter>(std::move(hook));
+  }
+
+  void order_closed(uint64_t order_id) { liveHost().orderClosed(order_id); }
 
   // The position `strat` holds before any fill is reported to this runner.
   void seed_position(PyStrategyBase* strat, uint32_t symbol, double position,
                      double avg_entry_price)
   {
-    const auto bridgeOf = [strat](const auto& hosts) -> BridgeStrategy*
-    {
-      for (const auto& host : hosts)
-      {
-        if (host->strategy.load(std::memory_order_acquire) == strat)
-        {
-          return host->bridge.get();
-        }
-      }
-      return nullptr;
-    };
-    BridgeStrategy* bridge = _live ? bridgeOf(_live->hosts()) : bridgeOf(_sync->hosts());
-    if (bridge == nullptr)
+    const auto host = std::find_if(_hosts.begin(), _hosts.end(),
+                                   [strat](const auto& h)
+                                   { return h->strategy.load(std::memory_order_acquire) == strat; });
+    if (host == _hosts.end())
     {
       throw py::value_error("Runner.seed_position: the strategy is not attached to this runner");
     }
-    const int64_t positionRaw = Quantity::fromDouble(position).raw();
-    const int64_t avgRaw = Price::fromDouble(avg_entry_price).raw();
-    lrvx_clear_last_error();
-    const uint8_t ok =
-        _live ? lrvx_live_engine_seed_position(_live->handle(),
-                                               static_cast<LrvxStrategyHandle>(bridge), symbol,
-                                               positionRaw, avgRaw)
-              : lrvx_runner_seed_position(_sync->handle(),
-                                          static_cast<LrvxStrategyHandle>(bridge), symbol,
-                                          positionRaw, avgRaw);
-    if (ok == 0)
+    try
     {
-      throw py::value_error(std::string("Runner.seed_position: ") + lrvx_last_error_message());
+      liveHost().seedPosition(**host, symbol, Quantity::fromDouble(position),
+                              Price::fromDouble(avg_entry_price));
+    }
+    catch (const std::invalid_argument& e)
+    {
+      throw py::value_error(std::string("Runner.seed_position: ") + e.what());
     }
   }
 
   // A synchronous runner has delivered everything by the time a call returns.
   void drain()
   {
-    if (_live)
+    const py::gil_scoped_release nogil;
+    do
     {
-      _live->drain();
+      if (_live)
+      {
+        _live->drain();
+      }
+    } while (std::ranges::any_of(_hosts, [](const auto& host)
+                                 { return host->swap.awaitSwap(); }));
+  }
+
+  void attach_trace_recorder(run::TraceRecorder* recorder)
+  {
+    // Python owns it and keeps it alive as long as this runner.
+    signals().setTraceRecorder({recorder, [](run::TraceRecorder*) {}});
+  }
+
+  void set_trace_feed_ts_ns(int64_t ts_ns) { signals().setTraceFeedTsNs(ts_ns); }
+
+  void trace_order_event(run::OrderEventView event)
+  {
+    if (const auto recorder = signals().traceRecorder())
+    {
+      event.run_ts_ns = wallClockNs();
+      event.feed_ts_ns = signals().traceFeedTsNs();
+      recorder->writeOrderEvent(event);
+    }
+  }
+
+  void trace_fill(run::FillView fill)
+  {
+    if (const auto recorder = signals().traceRecorder())
+    {
+      fill.run_ts_ns = wallClockNs();
+      fill.feed_ts_ns = signals().traceFeedTsNs();
+      recorder->writeFill(fill);
     }
   }
 
@@ -2261,48 +1741,20 @@ class PyRunner
       {
         held.release();
         ++trades;
-        runner.on_trade(ev.trade.symbol, ev.trade.price.toDouble(), ev.trade.quantity.toDouble(),
-                        ev.trade.isBuy, ev.trade.exchangeTsNs.raw());
+        runner.on_trade(ev);
       }
       void onBookUpdate(const BookUpdateEvent& ev) override
       {
         held.release();
-        const int64_t ts = ev.update.exchangeTsNs.raw();
-        if (ev.update.type == BookUpdateType::TOP_OF_BOOK)
-        {
-          const auto side = [](const auto& levels) -> std::optional<std::pair<double, double>>
-          {
-            if (levels.empty())
-            {
-              return std::nullopt;
-            }
-            return std::make_pair(levels.front().price.toDouble(),
-                                  levels.front().quantity.toDouble());
-          };
-          ++books;
-          runner.on_book_top(ev.update.symbol, side(ev.update.bids), side(ev.update.asks), ts);
-          return;
-        }
-        if (ev.update.type != BookUpdateType::SNAPSHOT)
+        if (ev.update.type == BookUpdateType::DELTA)
         {
           // A live runner takes whole books and tops; the simulator has
           // applied the delta, the strategies do not see it.
           ++deltas;
           return;
         }
-        std::vector<double> bp, bq, ap, aq;
-        for (const auto& l : ev.update.bids)
-        {
-          bp.push_back(l.price.toDouble());
-          bq.push_back(l.quantity.toDouble());
-        }
-        for (const auto& l : ev.update.asks)
-        {
-          ap.push_back(l.price.toDouble());
-          aq.push_back(l.quantity.toDouble());
-        }
         ++books;
-        runner.on_book_snapshot(ev.update.symbol, bp, bq, ap, aq, ts);
+        runner.on_book(ev);
       }
     } feed{*this, held};
 
@@ -2349,132 +1801,254 @@ class PyRunner
                       double fill_price, int64_t ts_ns, const std::string& reject_reason,
                       bool is_maker)
   {
-    LrvxOrderEventData ev{};
-    ev.order_id = order_id;
-    ev.symbol_id = symbol;
-    ev.side = parseSide(side) == Side::BUY ? 0 : 1;
-    if (!lrvx::capi::orderTypeCodeFromName(order_type, &ev.order_type))
+    OrderEvent event;
+    event.order.id = order_id;
+    event.order.symbol = symbol;
+    event.order.side = parseSide(side);
+    uint8_t code = 0;
+    if (!orderTypeCodeFromName(order_type, &code))
     {
-      throw py::value_error("Runner.on_order_event: " +
-                            lrvx::capi::unknownOrderTypeMessage(order_type));
+      throw py::value_error("Runner.on_order_event: " + unknownOrderTypeMessage(order_type));
     }
-    if (!lrvx::capi::orderEventStatusCodeFromName(status, &ev.status))
+    event.order.type = static_cast<OrderType>(code);
+    if (!orderEventStatusCodeFromName(status, &code))
     {
-      throw py::value_error("Runner.on_order_event: " +
-                            lrvx::capi::unknownOrderEventStatusMessage(status));
+      throw py::value_error("Runner.on_order_event: " + unknownOrderEventStatusMessage(status));
     }
-    ev.fill_qty_raw = Quantity::fromDouble(fill_qty).raw();
-    ev.fill_price_raw = Price::fromDouble(fill_price).raw();
-    ev.exchange_ts_ns = ts_ns;
-    ev.reject_reason = reject_reason.empty() ? nullptr : reject_reason.c_str();
-    ev.is_maker = is_maker ? 1 : 0;
-    const bool fill = status == "FILLED" || status == "PARTIALLY_FILLED";
-    if (fill)
+    event.status = static_cast<OrderEventStatus>(code);
+    event.fillQty = Quantity::fromDouble(fill_qty);
+    event.fillPrice = Price::fromDouble(fill_price);
+    event.exchangeTsNs = UnixNanos{ts_ns};
+    event.rejectReason = reject_reason;
+    event.isMaker = is_maker;
+    if (event.status == OrderEventStatus::FILLED ||
+        event.status == OrderEventStatus::PARTIALLY_FILLED)
     {
-      ev.last_fill_at_ns = ts_ns;
+      event.timestamps.lastFillAtNs = UnixNanos{ts_ns};
     }
-    if (_live)
+    try
     {
-      _live->on_order_event(ev);
-      return;
+      if (_live)
+      {
+        const py::gil_scoped_release nogil;
+        _live->reportOrderEvent(event);
+      }
+      else
+      {
+        _sync->onOrderEvent(event);
+      }
     }
-    lrvx_clear_last_error();
-    _sync->on_order_event(ev);
-    if (lrvx_last_error_code() != 0)
+    catch (const std::exception& e)
     {
-      throw std::runtime_error(std::string("Runner.on_order_event: ") + lrvx_last_error_message());
+      throw std::runtime_error(std::string("Runner.on_order_event: ") + e.what());
     }
   }
 
-  // Built-in `.lrvx` recorder overload — picks up the same attach
-  // slot as the user-callback flavour on the underlying runner / engine.
-  void set_market_data_recorder(std::shared_ptr<lrvx::PyBinaryLogRecorderHook> hook)
+  // The threaded runner is fed without the GIL, as it is stopped. Publishing
+  // waits for the consumer once the ring is full (event_bus.h), and the
+  // consumer needs the GIL to finish the Python callback that would drain it.
+  // Nothing published is a Python object.
+  void on_trade(const TradeEvent& event)
   {
     if (_live)
     {
-      _live->set_market_data_recorder(std::move(hook));
+      const py::gil_scoped_release nogil;
+      _live->publishTrade(event);
     }
     else
     {
-      _sync->set_market_data_recorder(std::move(hook));
+      _sync->onTrade(event);
     }
   }
 
-  void on_trade(uint32_t symbol, double price, double qty,
-                bool is_buy, int64_t ts_ns)
+  void on_trade(uint32_t symbol, double price, double qty, bool is_buy, int64_t ts_ns)
   {
-    if (_live)
-    {
-      _live->publish_trade(symbol, price, qty, is_buy, ts_ns);
-    }
-    else
-    {
-      _sync->on_trade(symbol, price, qty, is_buy, ts_ns);
-    }
+    TradeEvent event;
+    event.trade.symbol = symbol;
+    event.trade.price = Price::fromDouble(price);
+    event.trade.quantity = Quantity::fromDouble(qty);
+    event.trade.isBuy = is_buy;
+    event.trade.exchangeTsNs = UnixNanos{ts_ns};
+    on_trade(event);
   }
 
-  void on_book_snapshot(uint32_t symbol,
-                        const std::vector<double>& bid_prices,
+  void on_book_snapshot(uint32_t symbol, const std::vector<double>& bid_prices,
                         const std::vector<double>& bid_qtys,
                         const std::vector<double>& ask_prices,
-                        const std::vector<double>& ask_qtys,
-                        int64_t ts_ns)
+                        const std::vector<double>& ask_qtys, int64_t ts_ns)
   {
-    if (_live)
-    {
-      _live->publish_book_snapshot(symbol, bid_prices, bid_qtys,
-                                   ask_prices, ask_qtys, ts_ns);
-    }
-    else
-    {
-      _sync->on_book_snapshot(symbol, bid_prices, bid_qtys,
-                              ask_prices, ask_qtys, ts_ns);
-    }
+    requireSameLength("bid", bid_prices, bid_qtys);
+    requireSameLength("ask", ask_prices, ask_qtys);
+    onBook([&](BookUpdate& book)
+           {
+      book.symbol = symbol;
+      book.type = BookUpdateType::SNAPSHOT;
+      book.exchangeTsNs = UnixNanos{ts_ns};
+      fillSide(book.bids, bid_prices, bid_qtys);
+      fillSide(book.asks, ask_prices, ask_qtys); });
   }
 
+  // Touch only: the depth book is not touched, on_touch fires.
   void on_book_top(uint32_t symbol, const std::optional<std::pair<double, double>>& bid,
                    const std::optional<std::pair<double, double>>& ask, int64_t ts_ns)
   {
-    if (_live)
-    {
-      _live->publish_book_top(symbol, bid, ask, ts_ns);
-    }
-    else
-    {
-      _sync->on_book_top(symbol, bid, ask, ts_ns);
-    }
+    onBook([&](BookUpdate& book)
+           {
+      book.symbol = symbol;
+      book.type = BookUpdateType::TOP_OF_BOOK;
+      book.exchangeTsNs = UnixNanos{ts_ns};
+      if (bid)
+      {
+        book.bids.push_back(level(bid->first, bid->second));
+      }
+      if (ask)
+      {
+        book.asks.push_back(level(ask->first, ask->second));
+      } });
   }
 
-  void on_bar(uint32_t symbol,
-              double open, double high, double low, double close,
-              double volume, double buy_volume,
-              int64_t start_time_ns, int64_t end_time_ns,
-              uint8_t bar_type = 0, uint64_t bar_type_param = 0,
-              uint8_t close_reason = 0)
+  // A copy of `event`, for a book that belongs to somebody else.
+  void on_book(const BookUpdateEvent& event)
   {
     if (_live)
     {
-      _live->publish_bar(symbol, bar_type, bar_type_param,
-                         open, high, low, close, volume, buy_volume,
-                         start_time_ns, end_time_ns, close_reason);
+      onBook([&](BookUpdate& book)
+             { book = event.update; });
     }
     else
     {
-      _sync->on_bar(symbol, open, high, low, close, volume, buy_volume,
-                    start_time_ns, end_time_ns, bar_type, bar_type_param,
-                    close_reason);
+      _sync->onBookUpdate(event);
     }
   }
 
- public:
-  LrvxRunnerHandle _runner_handle() const noexcept
+  void on_bar(uint32_t symbol, double open, double high, double low, double close, double volume,
+              double buy_volume, int64_t start_time_ns, int64_t end_time_ns, uint8_t bar_type,
+              uint64_t bar_type_param, uint8_t close_reason)
   {
-    return _sync ? _sync->handle() : nullptr;
+    BarEvent event;
+    event.symbol = symbol;
+    event.barType = static_cast<BarType>(bar_type);
+    event.barTypeParam = bar_type_param;
+    event.bar.open = Price::fromDouble(open);
+    event.bar.high = Price::fromDouble(high);
+    event.bar.low = Price::fromDouble(low);
+    event.bar.close = Price::fromDouble(close);
+    event.bar.volume = Volume::fromDouble(volume);
+    event.bar.buyVolume = Volume::fromDouble(buy_volume);
+    event.bar.startTime = TimePoint{std::chrono::nanoseconds{start_time_ns}};
+    event.bar.endTime = TimePoint{std::chrono::nanoseconds{end_time_ns}};
+    event.bar.reason = static_cast<BarCloseReason>(close_reason);
+    if (_live)
+    {
+      const py::gil_scoped_release nogil;
+      _live->publishBar(event);
+    }
+    else
+    {
+      _sync->onBar(event);
+    }
   }
 
  private:
-  std::unique_ptr<PyStrategyRunner> _sync;
-  std::unique_ptr<PyLiveEngine> _live;
+  LiveHost& liveHost() { return _live ? static_cast<LiveHost&>(*_live) : *_sync; }
+  SignalPath& signals() { return liveHost().signals(); }
+
+  // on_signal only watches: what it raises goes to the log, and the order on
+  // to the executor. Empty when Python gave None.
+  SignalPath::Observer onSignal()
+  {
+    if (_on_signal.is_none())
+    {
+      return {};
+    }
+    const auto show = [this](const Signal& signal)
+    { _on_signal(pySignalFromCxx(signal)); };
+    if (_live)
+    {
+      return [show](const Signal& signal)
+      { invokeUnderGil([&]
+                       { show(signal); },
+                       "on_signal"); };
+    }
+    return [show](const Signal& signal)
+    { guardCallback([&]
+                    { show(signal); },
+                    "on_signal"); };
+  }
+
+  template <typename Adapter, typename Hook, typename... Args>
+  void attachRecorder(std::shared_ptr<Hook> hook, const Args&... args)
+  {
+    if (hook != nullptr && hook == _recorder)
+    {
+      return;
+    }
+    liveHost().setMarketDataRecorder(hook ? std::make_shared<Adapter>(hook, args...) : nullptr);
+    _recorder = std::move(hook);
+  }
+
+  static void requireSameLength(const char* side, const std::vector<double>& prices,
+                                const std::vector<double>& qtys)
+  {
+    if (prices.size() != qtys.size())
+    {
+      throw py::value_error(std::string("Runner.on_book_snapshot: ") + side + "_prices has " +
+                            std::to_string(prices.size()) + " levels and " + side + "_qtys " +
+                            std::to_string(qtys.size()));
+    }
+  }
+
+  static lrvx::BookLevel level(double price, double qty)
+  {
+    return {Price::fromDouble(price), Quantity::fromDouble(qty)};
+  }
+
+  static void fillSide(std::pmr::vector<lrvx::BookLevel>& side, const std::vector<double>& prices,
+                       const std::vector<double>& qtys)
+  {
+    side.reserve(prices.size());
+    for (size_t i = 0; i < prices.size(); ++i)
+    {
+      side.push_back(level(prices[i], qtys[i]));
+    }
+  }
+
+  // Has `fill` write a book and hands it to the strategies. A threaded runner
+  // whose books are all still on the bus drops it.
+  template <typename Fill>
+  void onBook(Fill&& fill)
+  {
+    if (!_live)
+    {
+      BookUpdateEvent event(&_bookMemory);
+      fill(event.update);
+      _sync->onBookUpdate(event);
+      return;
+    }
+    const py::gil_scoped_release nogil;
+    if (auto event = _live->acquireBook())
+    {
+      fill((*event)->update);
+      _live->publishBook(std::move(*event));
+    }
+  }
+
+  static int64_t wallClockNs()
+  {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+  }
+
+  SymbolRegistry* _reg;
+  py::object _on_signal;
+  std::shared_ptr<PyExecutor> _executor;
+  std::shared_ptr<void> _recorder;
+  std::pmr::unsynchronized_pool_resource _bookMemory;
+  // Outlive the engine, which calls them until it is gone.
+  std::vector<HostPtr> _hosts;
+  std::unique_ptr<Runner> _sync;
+  std::unique_ptr<LiveEngine> _live;
 };
 
 // ──────────────────────────────────────────────────────────────────────
@@ -2566,13 +2140,13 @@ inline lrvx::SlippageModel pySlippageModel(const std::string& name)
 class PyBacktestRunner
 {
  public:
-  PyBacktestRunner(SymbolRegistry* reg, double fee_rate, double initial_capital,
+  PyBacktestRunner(SymbolRegistry* reg, double fee_rate, std::optional<double> initial_capital,
                    lrvx::RunnerFillSettings fill = {}, py::object latencyOwner = py::none())
-      : _reg(reg), _fill(std::move(fill)), _latencyOwner(std::move(latencyOwner))
+      : _reg(reg), _initialCapital(initial_capital), _fill(std::move(fill)), _latencyOwner(std::move(latencyOwner))
   {
     BacktestConfig cfg{};
     cfg.feeRate = fee_rate;
-    cfg.initialCapital = initial_capital;
+    cfg.initialCapital = initial_capital.value_or(cfg.initialCapital);
     cfg.usePercentageFee = true;
     try
     {
@@ -2585,7 +2159,13 @@ class PyBacktestRunner
     _runner.set(std::make_unique<BacktestRunner>(cfg), _lease);
     _runner->setSymbolRegistry(reg);
     // The reason for a drop goes where a live Runner leaves it.
-    _runner->setSignalDropHandler(&lrvxCapiNoteBacktestDrop);
+    _runner->setSignalDropHandler(
+        [](const BacktestRunner::SignalDrop& drop)
+        {
+          noteDroppedSignal(drop.token,
+                            droppedSignalReason(drop.signal, drop.gate, drop.token, drop.detail,
+                                                "it reached no executor"));
+        });
   }
 
   // The venue stack can live on, and is still alive here: set_venue_stack()
@@ -2598,10 +2178,10 @@ class PyBacktestRunner
     uint32_t id = 1;
     // with_gil = false: backtest runs on caller's thread, GIL already held,
     // except where the lease says that the run has released it.
-    _host.set(std::make_unique<PyStrategyHost>(strat, _reg, id, false, _lease), _lease);
-    // BacktestRunner sets itself as ISignalHandler on the bridge —
-    // emitted orders go straight to SimulatedExecutor.
-    _runner->setStrategy(_host->bridge.get());
+    _host.set(attach(strat, _reg, id, false, _lease), _lease);
+    // BacktestRunner sets itself as ISignalHandler on the strategy, so its
+    // orders go straight to SimulatedExecutor.
+    _runner->setStrategy(_host.get());
   }
 
   void set_executor(std::shared_ptr<lrvx::PyExecutor> exec)
@@ -2633,13 +2213,13 @@ class PyBacktestRunner
   // FILL MECHANICS -- queue model and depth, iceberg refresh latency,
   // venue availability and rate limits -- and that venue's FEE LADDER:
   // the stack's FeeSchedule prices every fill at the tier its 30-day
-  // notional resolves to, with Fill::isMaker picking the side. Funding
-  // and liquidation are still driven by explicit calls, not the replay
-  // loop.
+  // notional resolves to, with Fill::isMaker picking the side. With
+  // track_account the run also keeps the stack's account: it starts with the
+  // account's equity, books fills, fees and funding into it and liquidates it.
   // Takes the whole stack because the executor alone does not expose the
   // clock, and without advancing it ack latency and queue timing would
   // never progress. Pass None to revert to the built-in executor.
-  void set_venue_stack(lrvx::VenueStack* stack)
+  void set_venue_stack(lrvx::VenueStack* stack, bool track_account)
   {
     if (stack == nullptr)
     {
@@ -2648,7 +2228,7 @@ class PyBacktestRunner
     }
     refuseExternalExecutor("set_venue_stack");
     _runner->releaseSimulatedExecutor();
-    _runner->setSimulatedExecutor(&stack->executor(), &stack->clock());
+    _runner->setVenueStack(stack, track_account);
     _lease->holdGil();
   }
 
@@ -2749,11 +2329,10 @@ class PyBacktestRunner
     }
   }
 
-  py::object run_csv(const std::string& path, const std::string& symbol = "")
+  py::object run_csv(const std::string& path, const SymbolArg& symbol = "")
   {
     refuseWithoutDepth("run_csv");
-    std::string sym = symbol.empty() ? inferSymbol(path) : symbol;
-    auto id = resolveSymbol(sym);
+    const auto id = registeredSymbol(*_reg, unnamed(symbol) ? SymbolArg(inferSymbol(path)) : symbol);
     auto bars = loadCsv(path, id);
     return runBars(std::move(bars));
   }
@@ -2767,6 +2346,7 @@ class PyBacktestRunner
           "BacktestRunner.run_tape() called before set_strategy(). "
           "Attach a strategy with set_strategy(MyStrategy()) first.");
     }
+    refuseAccount();
     BacktestResult result = runWithoutGil([&](BacktestRunner& r)
                                           { return r.runTape(path); });
     return withSkippedRecords(statsToDict(std::move(result)));
@@ -2776,7 +2356,7 @@ class PyBacktestRunner
   // run_bars' rules. The trades stay on the C++ side: the reader streams them
   // into the aggregator, and only closed bars reach the strategy.
   py::object run_tape_bars(const std::string& path, double interval_seconds,
-                           const std::string& symbol = "")
+                           const SymbolArg& symbol = "")
   {
     if (!_host)
     {
@@ -2800,10 +2380,11 @@ class PyBacktestRunner
     }
     refuseWithoutDepth("run_tape_bars");
     std::optional<SymbolId> sid;
-    if (!symbol.empty())
+    if (!unnamed(symbol))
     {
-      sid = resolveSymbol(symbol);
+      sid = registeredSymbol(*_reg, symbol);
     }
+    refuseAccount();
     BacktestResult result;
     try
     {
@@ -2816,7 +2397,7 @@ class PyBacktestRunner
       {
         throw lrvx::LrvxError("E_VAL_002",
                               "BacktestRunner.run_tape_bars: the tape has no trade for symbol '" +
-                                  symbol + "' (id " + std::to_string(*sid) +
+                                  _reg->getSymbolInfo(*sid)->symbol + "' (id " + std::to_string(*sid) +
                                   "); the registry id has to be the tape's symbol id");
       }
       throw lrvx::LrvxError("E_VAL_002", std::string(e.what()) + " as symbol=<name>");
@@ -2828,7 +2409,7 @@ class PyBacktestRunner
   // the bars run_tape_bars builds, and the orders it sends are matched by
   // run_tape's rules from the first trade at or after the bar's end.
   py::object run_tape_bars_on_ticks(const std::string& path, double interval_seconds,
-                                    const std::string& symbol = "")
+                                    const SymbolArg& symbol = "")
   {
     if (!_host)
     {
@@ -2849,10 +2430,11 @@ class PyBacktestRunner
               std::to_string(interval_seconds));
     }
     std::optional<SymbolId> sid;
-    if (!symbol.empty())
+    if (!unnamed(symbol))
     {
-      sid = resolveSymbol(symbol);
+      sid = registeredSymbol(*_reg, symbol);
     }
+    refuseAccount();
     BacktestResult result;
     try
     {
@@ -2866,7 +2448,7 @@ class PyBacktestRunner
         throw lrvx::LrvxError("E_VAL_002",
                               "BacktestRunner.run_tape_bars_on_ticks: the tape has no trade for "
                               "symbol '" +
-                                  symbol + "' (id " + std::to_string(*sid) +
+                                  _reg->getSymbolInfo(*sid)->symbol + "' (id " + std::to_string(*sid) +
                                   "); the registry id has to be the tape's symbol id");
       }
       throw lrvx::LrvxError("E_VAL_002", std::string(e.what()) + " as symbol=<name>");
@@ -2889,12 +2471,31 @@ class PyBacktestRunner
     {
       ps.emplace_back(p);
     }
+    refuseAccount();
     BacktestResult result = runWithoutGil([&](BacktestRunner& r)
                                           { return r.runTapes(ps); });
     return withSkippedRecords(statsToDict(std::move(result)));
   }
 
  private:
+  // Before a run on an account it keeps: what the run itself would refuse, and
+  // a capital that is not the account's.
+  void refuseAccount()
+  {
+    const std::optional<lrvx::Volume> equity = _runner->trackedEquity();
+    if (!equity || !_initialCapital || lrvx::Volume::fromDouble(*_initialCapital) == *equity)
+    {
+      return;
+    }
+    char text[320];
+    std::snprintf(text, sizeof text,
+                  "BacktestRunner: initial_capital is %.15g, but the account of the venue stack "
+                  "holds %.15g and a run that keeps the account starts with that. Leave "
+                  "initial_capital out, or pass track_account=False to set_venue_stack().",
+                  *_initialCapital, equity->toDouble());
+    throw std::invalid_argument(text);
+  }
+
   // Runs the engine without the GIL. RunLease decides how long: a run that
   // calls Python too often takes the GIL back and keeps it.
   template <typename Fn>
@@ -2944,25 +2545,32 @@ class PyBacktestRunner
     d["return_pct"] = stats.returnPct;
     d["unrealized_pnl"] = stats.unrealizedPnl;
     d["final_equity"] = stats.finalEquity;
+    d["total_funding"] = stats.totalFunding;
+    d["covered_loss"] = stats.coveredLoss;
+    d["liquidations"] = stats.liquidations;
     _lastResult = std::move(result);
     return d;
   }
 
  public:
-  // ts is nanoseconds by contract, not a magnitude-guessed unit: the same
-  // contract as lrvx_backtest_runner_run_ohlcv's timestamps_ns parameter
-  // (src/capi/lrvx_capi.cpp). This used to run every value through the CSV
-  // reader's
+  // ts is nanoseconds by contract, not a magnitude-guessed unit. This used to
+  // run every value through the CSV reader's
   // seconds/ms/us/ns magnitude guess -- see run_bars's identical fix a few
   // lines below for the exact hazard (a legitimate sub-1e12ns value read as
   // seconds and rescaled by another 1e9, overflowing int64_t).
   py::object run_ohlcv(py::array_t<int64_t, py::array::c_style | py::array::forcecast> ts,
                        py::array_t<double, py::array::c_style | py::array::forcecast> close,
-                       const std::string& symbol = "")
+                       const SymbolArg& symbol = "")
   {
     refuseWithoutDepth("run_ohlcv");
     auto id = resolveRunSymbol(symbol);
     auto n = ts.size();
+    if (close.size() != n)
+    {
+      throw lrvx::LrvxError("E_LEN_001", "run_ohlcv: ts and close must have the same length, got " +
+                                             std::to_string(n) + " and " +
+                                             std::to_string(close.size()));
+    }
     std::vector<OhlcvBacktestReader::Bar> bars;
     bars.reserve(n);
     auto pts = ts.unchecked<1>();
@@ -2984,7 +2592,7 @@ class PyBacktestRunner
       py::array_t<double, py::array::c_style | py::array::forcecast> low,
       py::array_t<double, py::array::c_style | py::array::forcecast> close,
       py::array_t<double, py::array::c_style | py::array::forcecast> volume,
-      const std::string& symbol = "",
+      const SymbolArg& symbol = "",
       uint8_t bar_type = 0,
       uint64_t bar_type_param = 0)
   {
@@ -3037,32 +2645,10 @@ class PyBacktestRunner
       ev.bar.reason = BarCloseReason::Threshold;
       events.push_back(ev);
     }
+    refuseAccount();
     BacktestResult result = runWithoutGil([&](BacktestRunner& r)
                                           { return r.runBars(events); });
-    BacktestStats stats = result.computeStats();
-    py::dict d;
-    d["total_trades"] = stats.totalTrades;
-    d["winning_trades"] = stats.winningTrades;
-    d["losing_trades"] = stats.losingTrades;
-    d["initial_capital"] = stats.initialCapital;
-    d["final_capital"] = stats.finalCapital;
-    d["total_pnl"] = stats.totalPnl;
-    d["total_fees"] = stats.totalFees;
-    d["net_pnl"] = stats.netPnl;
-    d["gross_profit"] = stats.grossProfit;
-    d["gross_loss"] = stats.grossLoss;
-    d["max_drawdown"] = stats.maxDrawdown;
-    d["max_drawdown_pct"] = stats.maxDrawdownPct;
-    d["win_rate"] = stats.winRate;
-    d["profit_factor"] = stats.profitFactor;
-    d["sharpe_ratio"] = stats.sharpeRatio;
-    d["sortino_ratio"] = stats.sortinoRatio;
-    d["calmar_ratio"] = stats.calmarRatio;
-    d["return_pct"] = stats.returnPct;
-    d["unrealized_pnl"] = stats.unrealizedPnl;
-    d["final_equity"] = stats.finalEquity;
-    _lastResult = std::move(result);
-    return d;
+    return statsToDict(std::move(result));
   }
 
  public:
@@ -3142,6 +2728,44 @@ class PyBacktestRunner
     d["fee"] = fee;
     d["entry_time_ns"] = ets;
     d["exit_time_ns"] = xts;
+    return d;
+  }
+
+  py::object funding_payments()
+  {
+    if (!_lastResult.has_value())
+    {
+      throw lrvx::LrvxError(
+          "E_RUN_002",
+          "BacktestRunner.funding_payments() called before any run_* completed.");
+    }
+    const auto& payments = _lastResult->fundingPayments();
+    const size_t n = payments.size();
+    py::array_t<int64_t> ts(n);
+    py::array_t<uint32_t> sym(n);
+    py::array_t<double> rate(n), mark(n), position(n), amount(n);
+    auto a_ts = ts.mutable_unchecked<1>();
+    auto a_sym = sym.mutable_unchecked<1>();
+    auto a_rate = rate.mutable_unchecked<1>();
+    auto a_mark = mark.mutable_unchecked<1>();
+    auto a_position = position.mutable_unchecked<1>();
+    auto a_amount = amount.mutable_unchecked<1>();
+    for (size_t i = 0; i < n; ++i)
+    {
+      a_ts(i) = payments[i].timestampNs.raw();
+      a_sym(i) = static_cast<uint32_t>(payments[i].symbol);
+      a_rate(i) = payments[i].rate;
+      a_mark(i) = payments[i].markPrice;
+      a_position(i) = payments[i].positionSigned;
+      a_amount(i) = payments[i].amount;
+    }
+    py::dict d;
+    d["timestamp_ns"] = ts;
+    d["symbol"] = sym;
+    d["rate"] = rate;
+    d["mark_price"] = mark;
+    d["position_signed"] = position;
+    d["amount"] = amount;
     return d;
   }
 
@@ -3225,13 +2849,15 @@ class PyBacktestRunner
     }
     _sessionTee.runner = _runner.get();
     _sessionTee.callback = std::move(on_signal);
-    // After set_strategy made the runner the bridge's signal handler: the
+    // After set_strategy made the runner the strategy's signal handler: the
     // tee hands every signal to the runner first, then to the callback.
-    _host->bridge->setSignalHandler(&_sessionTee);
+    _host->setSignalHandler(&_sessionTee);
     _sessionOpen = true;
     _sessionUsed = true;
-    _host->bridge->start();
+    _host->start();
   }
+
+  const SymbolRegistry& registry() const { return *_reg; }
 
   void session_trade(uint32_t symbol, double price, double qty, bool is_buy, int64_t ts_ns)
   {
@@ -3252,7 +2878,7 @@ class PyBacktestRunner
     ev.exchangeMsgTsNs = ts;
 
     _runner->executor().onTrade(symbol, ev.trade.price, ev.trade.quantity, is_buy);
-    _host->bridge->onTrade(ev);
+    _host->onTrade(ev);
   }
 
   void session_book_snapshot(uint32_t symbol, const std::vector<std::pair<double, double>>& bids,
@@ -3282,7 +2908,7 @@ class PyBacktestRunner
       ev.update.asks.emplace_back(Price::fromDouble(p), Quantity::fromDouble(q));
     }
     _runner->executor().onBookUpdate(symbol, ev.update.bids, ev.update.asks);
-    _host->bridge->onBookUpdate(ev);
+    _host->onBookUpdate(ev);
   }
 
   // Ends the session: the strategy's on_stop, the signal handler back to the
@@ -3291,8 +2917,8 @@ class PyBacktestRunner
   py::object end_session()
   {
     requireSession("end_session");
-    _host->bridge->stop();
-    _host->bridge->setSignalHandler(_runner.get());
+    _host->stop();
+    _host->setSignalHandler(_runner.get());
     _sessionOpen = false;
     _sessionTee.callback = py::none();
     return statsToDict(_runner->result());
@@ -3333,14 +2959,24 @@ class PyBacktestRunner
   }
 
   // Per-symbol slippage on the built-in simulator, the counterpart of
-  // SimulatedExecutor.set_symbol_slippage. The default model is the
-  // constructor's slippage_model.
+  // SimulatedExecutor.set_symbol_slippage, with the checks of the constructor's
+  // slippage arguments. The default model is the constructor's slippage_model.
   void set_symbol_slippage(uint32_t symbol, const std::string& model, int32_t ticks,
                            double tick_size, double bps, double impact)
   {
-    _runner->executor().setSymbolSlippage(
-        symbol, makePyProfile("BacktestRunner.set_symbol_slippage", model, ticks, tick_size,
-                              bps, impact));
+    const char* const where = "BacktestRunner.set_symbol_slippage";
+    const SlippageModel parsed =
+        makePyProfile(where, model, ticks, tick_size, bps, impact).model;
+    SlippageProfile profile;
+    try
+    {
+      profile = lrvx::checkedSlippageProfile(parsed, ticks, tick_size, bps, impact);
+    }
+    catch (const std::invalid_argument& e)
+    {
+      throw lrvx::LrvxError("E_VAL_002", std::string(where) + ": " + e.what());
+    }
+    _runner->executor().setSymbolSlippage(symbol, profile);
   }
 
  private:
@@ -3357,7 +2993,9 @@ class PyBacktestRunner
       runner->onSignal(sig);
       if (!callback.is_none())
       {
-        callback(pySignalFromCxx(sig));
+        lrvx::guardCallback([&]
+                            { callback(pySignalFromCxx(sig)); },
+                            "on_signal");
       }
     }
   };
@@ -3379,11 +3017,10 @@ class PyBacktestRunner
   SymbolRegistry* _reg;
   std::shared_ptr<lrvx::RunLease> _lease = std::make_shared<lrvx::RunLease>();
   lrvx::Leased<std::unique_ptr<BacktestRunner>> _runner;
-  lrvx::Leased<std::unique_ptr<PyStrategyHost>> _host;
+  lrvx::Leased<HostPtr> _host;
   std::optional<BacktestResult> _lastResult;
   // C++ adapters bridging Python hooks → lrvx::IOrderExecutor /
-  // IOrderExecutionListener used by BacktestRunner directly (without
-  // going through the C ABI).
+  // IOrderExecutionListener used by BacktestRunner.
   std::unique_ptr<lrvx::cxx_adapters::PyExecutorCxxAdapter> _executor_adapter;
   std::vector<std::unique_ptr<lrvx::cxx_adapters::PyExecutionListenerCxxAdapter>>
       _listener_adapters;
@@ -3395,6 +3032,7 @@ class PyBacktestRunner
   std::unique_ptr<lrvx::cxx_adapters::PyOrderValidatorCxxAdapter> _validator_adapter;
   std::unique_ptr<lrvx::cxx_adapters::PyPnLTrackerCxxAdapter> _pnl_adapter;
 
+  std::optional<double> _initialCapital;
   lrvx::RunnerFillSettings _fill;
   // Keeps a Python-defined LatencyModel subclass alive for as long as the
   // runner's config holds the C++ side of it.
@@ -3432,40 +3070,23 @@ class PyBacktestRunner
     }
   }
 
-  // The symbol run_ohlcv and run_bars replay for: the one named, or with no
-  // name the registry's first symbol, as lrvx_backtest_runner_run_ohlcv and
-  // lrvx_backtest_runner_run_bars choose it.
-  uint32_t resolveRunSymbol(const std::string& sym)
+  // Nothing named: the caller's default.
+  static bool unnamed(const SymbolArg& symbol)
   {
-    if (!sym.empty())
+    const auto* name = std::get_if<std::string>(&symbol);
+    return name != nullptr && name->empty();
+  }
+
+  // The symbol run_ohlcv and run_bars replay for: the one given, or without
+  // one the registry's first symbol.
+  uint32_t resolveRunSymbol(const SymbolArg& symbol) const
+  {
+    if (!unnamed(symbol))
     {
-      return resolveSymbol(sym);
+      return registeredSymbol(*_reg, symbol);
     }
     const auto all = _reg->getAllSymbols();
     return all.empty() ? 0 : all.front().id;
-  }
-
-  uint32_t resolveSymbol(const std::string& sym)
-  {
-    auto opt = _reg->getSymbolId("", sym);
-    if (!opt)
-    {
-      // try any exchange
-      auto all = _reg->getAllSymbols();
-      for (const auto& info : all)
-      {
-        if (info.symbol == sym)
-        {
-          return info.id;
-        }
-      }
-      throw lrvx::LrvxError(
-          "E_SYM_001",
-          "Symbol '" + sym +
-              "' is not registered. Add it to the runner's registry with "
-              "SymbolRegistry.add_symbol() before running.");
-    }
-    return *opt;
   }
 
   py::object runBars(std::vector<OhlcvBacktestReader::Bar> bars)
@@ -3478,33 +3099,10 @@ class PyBacktestRunner
           "Attach a strategy with set_strategy(MyStrategy()) first.");
     }
     OhlcvBacktestReader reader(std::move(bars));
+    refuseAccount();
     BacktestResult result = runWithoutGil([&](BacktestRunner& r)
                                           { return r.run(reader); });
-    BacktestStats stats = result.computeStats();
-    // Return a dict — same keys as PyStats.to_dict()
-    py::dict d;
-    d["total_trades"] = stats.totalTrades;
-    d["winning_trades"] = stats.winningTrades;
-    d["losing_trades"] = stats.losingTrades;
-    d["initial_capital"] = stats.initialCapital;
-    d["final_capital"] = stats.finalCapital;
-    d["total_pnl"] = stats.totalPnl;
-    d["total_fees"] = stats.totalFees;
-    d["net_pnl"] = stats.netPnl;
-    d["gross_profit"] = stats.grossProfit;
-    d["gross_loss"] = stats.grossLoss;
-    d["max_drawdown"] = stats.maxDrawdown;
-    d["max_drawdown_pct"] = stats.maxDrawdownPct;
-    d["win_rate"] = stats.winRate;
-    d["profit_factor"] = stats.profitFactor;
-    d["sharpe_ratio"] = stats.sharpeRatio;
-    d["sortino_ratio"] = stats.sortinoRatio;
-    d["calmar_ratio"] = stats.calmarRatio;
-    d["return_pct"] = stats.returnPct;
-    d["unrealized_pnl"] = stats.unrealizedPnl;
-    d["final_equity"] = stats.finalEquity;
-    _lastResult = std::move(result);
-    return d;
+    return statsToDict(std::move(result));
   }
 
   static std::vector<OhlcvBacktestReader::Bar> loadCsv(const std::string& path, uint32_t id)
@@ -3552,6 +3150,13 @@ inline uint32_t symId(const py::object& o)
     return o.attr("id").cast<uint32_t>();
   }
   return o.cast<uint32_t>();
+}
+
+// The same for a call that names a symbol of `registry`: its name works too.
+// It is looked up on every call, so a feed passes the Symbol or the id.
+inline uint32_t symId(const py::object& o, const SymbolRegistry& registry)
+{
+  return py::isinstance<py::str>(o) ? registeredSymbol(registry, o.cast<std::string>()) : symId(o);
 }
 
 // Convert a list of Python values (Symbol or int) to symbol ids.
@@ -3673,6 +3278,26 @@ struct PySymbol
   }
 };
 
+// The tick or the lot of a symbol: finite, inside the range of T, and still above
+// zero after it is stored as one.
+template <typename T>
+T symbolStep(double value, const char* argument, const char* kind)
+{
+  constexpr double kLimit =
+      -static_cast<double>(std::numeric_limits<int64_t>::min()) / T::Scale;
+  if (std::isfinite(value) && value < kLimit)
+  {
+    const T step = T::fromDouble(value);
+    if (step.raw() > 0)
+    {
+      return step;
+    }
+  }
+  std::ostringstream message;
+  message << "add_symbol: " << argument << " must be a positive " << kind << ", got " << value;
+  throw py::value_error(message.str());
+}
+
 PySymbol addPySymbol(SymbolRegistry& reg, const std::string& exchange, const std::string& symbol,
                      std::optional<double> tickSize, std::optional<double> lotSize,
                      const std::string& instrumentType, const std::optional<std::string>& underlying,
@@ -3684,17 +3309,12 @@ PySymbol addPySymbol(SymbolRegistry& reg, const std::string& exchange, const std
   info.symbol = symbol;
   if (tickSize)
   {
-    info.tickSize = Price::fromDouble(*tickSize);
+    info.tickSize = symbolStep<Price>(*tickSize, "tick_size", "price");
     info.tickSizeKnown = true;
   }
   if (lotSize)
   {
-    info.lotSize = Quantity::fromDouble(*lotSize);
-    if (info.lotSize.raw() <= 0)
-    {
-      throw py::value_error("add_symbol: lot_size must be a positive quantity, got " +
-                            std::to_string(*lotSize));
-    }
+    info.lotSize = symbolStep<Quantity>(*lotSize, "lot_size", "quantity");
   }
   info.type = parseInstrumentType(instrumentType);
   info.underlying = underlying;
@@ -3770,10 +3390,18 @@ inline void bindStrategy(py::module_& m)
            { return static_cast<int>(s.id); })
       .def("__index__", [](const PySymbol& s)
            { return static_cast<int>(s.id); })
+      // A symbol equals another one with the same id and an integer with the value
+      // of its id. is_operator gives NotImplemented for anything else, so Python
+      // asks the other object (a numpy array compares its elements) and then
+      // answers False.
       .def("__eq__", [](const PySymbol& a, const PySymbol& b)
-           { return a.id == b.id; })
+           { return a.id == b.id; }, py::is_operator())
+      .def("__eq__", [](const PySymbol& a, std::int64_t id)
+           { return static_cast<std::int64_t>(a.id) == id; }, py::arg().noconvert(), py::is_operator())
+      // The hash of the id as a Python int: a symbol and its id are equal, so
+      // they have to find the same entry of a dictionary.
       .def("__hash__", [](const PySymbol& s)
-           { return std::hash<uint32_t>{}(s.id); });
+           { return py::hash(py::int_(s.id)); });
 
   py::class_<SymbolRegistry>(m, "SymbolRegistry")
       .def(py::init<>())
@@ -3903,9 +3531,9 @@ inline void bindStrategy(py::module_& m)
       .def_readwrite("market_position", &PyOrderEventData::market_position)
       .def_readwrite("distance_to_best_ticks", &PyOrderEventData::distance_to_best_ticks);
 
-  py::class_<PyStrategyBase, PyStrategyTrampoline>(m, "Strategy")
+  py::class_<PyStrategyBase>(m, "Strategy")
       .def(py::init([](py::list symbols)
-                    { return std::make_unique<PyStrategyTrampoline>(symIds(symbols)); }),
+                    { return std::make_unique<PyStrategyBase>(symIds(symbols)); }),
            py::arg("symbols"))
       .def("on_trade", &PyStrategyBase::on_trade, py::arg("ctx"), py::arg("trade"))
       .def("on_book_update", &PyStrategyBase::on_book_update, py::arg("ctx"))
@@ -3957,7 +3585,7 @@ inline void bindStrategy(py::module_& m)
       .def("position", &PyStrategyBase::position, py::arg("symbol") = py::none())
       .def("ctx", &PyStrategyBase::ctx, py::arg("symbol") = py::none())
       .def_property_readonly("symbols", &PyStrategyBase::symbols)
-      // Ergonomic API: string symbols, kwargs, no emit_ prefix
+      // Ergonomic API: symbols by name, number or Symbol; kwargs; no emit_ prefix
       .def("market_buy", &PyStrategyBase::market_buy, py::arg("qty"),
            py::arg("symbol") = py::none())
       .def("market_sell", &PyStrategyBase::market_sell, py::arg("qty"),
@@ -4050,33 +3678,32 @@ inline void bindStrategy(py::module_& m)
 
   // ── Extension-hook base classes (users subclass these) ──────────────
 
-  py::class_<lrvx::PyPnLTracker, lrvx::PyPnLTrackerTrampoline,
+  py::class_<lrvx::PyPnLTracker,
              std::shared_ptr<lrvx::PyPnLTracker>>(m, "PnLTracker")
       .def(py::init<>())
       .def("on_signal", &lrvx::PyPnLTracker::on_signal, py::arg("signal"));
 
-  py::class_<lrvx::PyStorageSink, lrvx::PyStorageSinkTrampoline,
+  py::class_<lrvx::PyStorageSink,
              std::shared_ptr<lrvx::PyStorageSink>>(m, "StorageSink")
       .def(py::init<>())
       .def("store", &lrvx::PyStorageSink::store, py::arg("signal"));
 
-  py::class_<lrvx::PyRiskManager, lrvx::PyRiskManagerTrampoline,
+  py::class_<lrvx::PyRiskManager,
              std::shared_ptr<lrvx::PyRiskManager>>(m, "RiskManager")
       .def(py::init<>())
       .def("allow", &lrvx::PyRiskManager::allow, py::arg("signal"));
 
-  py::class_<lrvx::PyKillSwitch, lrvx::PyKillSwitchTrampoline,
+  py::class_<lrvx::PyKillSwitch,
              std::shared_ptr<lrvx::PyKillSwitch>>(m, "KillSwitch")
       .def(py::init<>())
       .def("check", &lrvx::PyKillSwitch::check, py::arg("signal"));
 
-  py::class_<lrvx::PyOrderValidator, lrvx::PyOrderValidatorTrampoline,
+  py::class_<lrvx::PyOrderValidator,
              std::shared_ptr<lrvx::PyOrderValidator>>(m, "OrderValidator")
       .def(py::init<>())
       .def("validate", &lrvx::PyOrderValidator::validate, py::arg("signal"));
 
   py::class_<lrvx::PyMarketDataRecorderHook,
-             lrvx::PyMarketDataRecorderHookTrampoline,
              std::shared_ptr<lrvx::PyMarketDataRecorderHook>>(
       m, "MarketDataRecorderHook")
       .def(py::init<>())
@@ -4091,26 +3718,6 @@ inline void bindStrategy(py::module_& m)
            py::arg("symbol"), py::arg("bid"), py::arg("ask"), py::arg("ts_ns"))
       .def("on_start", &lrvx::PyMarketDataRecorderHook::on_start)
       .def("on_stop", &lrvx::PyMarketDataRecorderHook::on_stop);
-
-  py::class_<lrvx::PyReplayEvent>(m, "ReplayEvent")
-      .def(py::init<>())
-      .def_readwrite("type", &lrvx::PyReplayEvent::type)
-      .def_readwrite("timestamp_ns", &lrvx::PyReplayEvent::timestamp_ns)
-      .def_readwrite("trade_symbol", &lrvx::PyReplayEvent::trade_symbol)
-      .def_readwrite("trade_is_buy", &lrvx::PyReplayEvent::trade_is_buy)
-      .def_readwrite("trade_price", &lrvx::PyReplayEvent::trade_price)
-      .def_readwrite("trade_quantity", &lrvx::PyReplayEvent::trade_quantity)
-      .def_readwrite("book_symbol", &lrvx::PyReplayEvent::book_symbol)
-      .def_readwrite("bids", &lrvx::PyReplayEvent::bids)
-      .def_readwrite("asks", &lrvx::PyReplayEvent::asks);
-
-  py::class_<lrvx::PyReplaySource, lrvx::PyReplaySourceTrampoline,
-             std::shared_ptr<lrvx::PyReplaySource>>(m, "ReplaySource")
-      .def(py::init<>())
-      .def("on_start", &lrvx::PyReplaySource::on_start)
-      .def("on_stop", &lrvx::PyReplaySource::on_stop)
-      .def("seek_to", &lrvx::PyReplaySource::seek_to, py::arg("ts_ns"))
-      .def("next", &lrvx::PyReplaySource::next);
 
   py::class_<lrvx::PyOrder>(m, "Order")
       .def(py::init<>())
@@ -4157,7 +3764,7 @@ inline void bindStrategy(py::module_& m)
       .def_readwrite("close_position", &lrvx::PyExchangeCapabilities::close_position)
       .def_readwrite("batch_submit", &lrvx::PyExchangeCapabilities::batch_submit);
 
-  py::class_<lrvx::PyExecutor, lrvx::PyExecutorTrampoline,
+  py::class_<lrvx::PyExecutor,
              std::shared_ptr<lrvx::PyExecutor>>(m, "Executor")
       .def(py::init<>())
       .def("submit", &lrvx::PyExecutor::submit, py::arg("order"))
@@ -4171,7 +3778,7 @@ inline void bindStrategy(py::module_& m)
       .def("on_start", &lrvx::PyExecutor::on_start)
       .def("on_stop", &lrvx::PyExecutor::on_stop);
 
-  py::class_<lrvx::PyExecutionListener, lrvx::PyExecutionListenerTrampoline,
+  py::class_<lrvx::PyExecutionListener,
              std::shared_ptr<lrvx::PyExecutionListener>>(m, "ExecutionListener")
       .def(py::init<>())
       .def("on_submitted", &lrvx::PyExecutionListener::on_submitted)
@@ -4198,8 +3805,7 @@ inline void bindStrategy(py::module_& m)
         "1=warn, 2=error. The binding detaches it automatically at "
         "interpreter shutdown.");
 
-  // The sink is a Python callable held by the C API for the whole
-  // process. Detach it while the interpreter is still up, or shutdown
+  // The sink is a Python callable held for the whole process. Detach it while the interpreter is still up, or shutdown
   // releases it afterwards and the process crashes on exit.
   py::module_::import("atexit").attr("register")(
       py::cpp_function(&lrvx::logCallbackTeardown));
@@ -4207,16 +3813,20 @@ inline void bindStrategy(py::module_& m)
   py::class_<PyRunner>(m, "Runner")
       .def(py::init([](SymbolRegistry* reg, py::object on_signal, bool threaded)
                     { return std::make_unique<PyRunner>(reg, std::move(on_signal), threaded); }),
-           py::arg("registry"), py::arg("on_signal"), py::arg("threaded") = false,
+           py::arg("registry").none(false), py::arg("on_signal"), py::arg("threaded") = false,
            py::keep_alive<1, 2>())
-      .def("add_strategy", &PyRunner::add_strategy, py::arg("strategy"),
-           py::keep_alive<1, 2>())
+      .def("add_strategy", &PyRunner::add_strategy, py::arg("strategy").none(false),
+           py::keep_alive<1, 2>(),
+           "Attach a strategy. Before start() or after stop(): LrvxError E_VAL_002 in between.")
       .def("replace_strategy", &PyRunner::replace_strategy,
-           py::arg("index"), py::arg("strategy"), py::keep_alive<1, 3>(),
-           "Atomically swap the strategy instance at `index` for a new "
-           "one. The old strategy's on_stop fires, the bridge's "
-           "internal state survives, the new strategy's on_start fires "
-           "afterwards. WebSocket / gRPC connections are unaffected.")
+           py::arg("index"), py::arg("strategy").none(false), py::keep_alive<1, 3>(),
+           "Swap the strategy at `index` while the runner goes on: on_stop of the old one, then "
+           "on_start of the new one. Subscriptions, orders and positions stay. Market data that "
+           "other threads bring in between is kept, and a thread of the runner hands it to the "
+           "new strategy after its on_start; order events are delivered at once. Before start() "
+           "and after stop() only the object changes and neither is called. LrvxError E_VAL_002 "
+           "when the new strategy has other symbols than the old one, or while another thread is "
+           "replacing the same strategy.")
       .def("start", &PyRunner::start)
       .def("stop", &PyRunner::stop,
            "Stop the runner: wait for the callbacks in progress, then call on_stop, each "
@@ -4242,7 +3852,10 @@ inline void bindStrategy(py::module_& m)
                &PyRunner::set_market_data_recorder),
            py::arg("recorder"), py::keep_alive<1, 2>())
       .def("set_executor", &PyRunner::set_executor, py::arg("executor"),
-           py::keep_alive<1, 2>())
+           py::keep_alive<1, 2>(),
+           "Attach an Executor, or detach it with None. TypeError when it does not define "
+           "submit(order). A signal that needs a method it does not define is not sent, and "
+           "lrvx.last_error() then ends in [unsupported_by_executor].")
       .def("order_closed", &PyRunner::order_closed, py::arg("order_id"),
            "Tell the runner an order has reached a terminal state (filled, cancelled by the "
            "venue, rejected, expired). While an executor or a pre-trade gate is attached the "
@@ -4259,7 +3872,7 @@ inline void bindStrategy(py::module_& m)
                  path, simulator,
                  tape_symbol_id.is_none() ? std::nullopt
                                           : std::optional<uint32_t>(tape_symbol_id.cast<uint32_t>()),
-                 symbol.is_none() ? std::nullopt : std::optional<uint32_t>(symId(symbol)),
+                 symbol.is_none() ? std::nullopt : std::optional<uint32_t>(symId(symbol, r.registry())),
                  std::move(lock), std::move(after_event), std::move(on_start)); }, py::arg("path"), py::arg("simulator"), py::kw_only(), py::arg("tape_symbol_id") = py::none(), py::arg("symbol") = py::none(), py::arg("lock") = py::none(), py::arg("after_event") = py::none(), py::arg("on_start") = py::none(),
            "Replay a `.lrvx` tape into this runner's strategies with `simulator` (a "
            "SimulatedExecutor) standing in for the venue, through the loop BacktestRunner.run_tape "
@@ -4280,7 +3893,7 @@ inline void bindStrategy(py::module_& m)
            "only. Returns a dict: events, trades, books, book_deltas_not_delivered, "
            "skipped_option_quotes, skipped_pool_states.")
       .def("on_order_event", [](PyRunner& r, uint64_t order_id, py::object sym, const std::string& side, const std::string& status, const std::string& order_type, double fill_qty, double fill_price, int64_t ts_ns, const std::string& reject_reason, bool is_maker)
-           { r.on_order_event(order_id, symId(sym), side, status, order_type, fill_qty,
+           { r.on_order_event(order_id, symId(sym, r.registry()), side, status, order_type, fill_qty,
                               fill_price, ts_ns, reject_reason, is_maker); }, py::arg("order_id"), py::arg("symbol"), py::arg("side"), py::arg("status"), py::arg("order_type") = "limit", py::arg("fill_qty") = 0.0, py::arg("fill_price") = 0.0, py::arg("ts_ns") = 0, py::arg("reject_reason") = "", py::arg("is_maker") = false,
            "Report one order event a venue sent (a broker's order update or fill) to the "
            "strategy that issued the order, through the callbacks a backtest uses: "
@@ -4298,7 +3911,7 @@ inline void bindStrategy(py::module_& m)
            "report has been handed to that strategy; before start() and after stop() they run "
            "on the calling thread. ValueError for an unknown side, status or order type.")
       .def("seed_position", [](PyRunner& r, PyStrategyBase* strategy, py::object sym, double position, double avg_entry_price)
-           { r.seed_position(strategy, symId(sym), position, avg_entry_price); }, py::arg("strategy"), py::arg("symbol"), py::arg("position"), py::arg("avg_entry_price") = 0.0,
+           { r.seed_position(strategy, symId(sym, r.registry()), position, avg_entry_price); }, py::arg("strategy"), py::arg("symbol"), py::arg("position"), py::arg("avg_entry_price") = 0.0,
            "Set what `strategy` holds in `symbol` before any fill is reported: the position an "
            "account already has when a host starts or restarts, which no on_order_event will "
            "tell of. `position` is signed (negative for a short) and `avg_entry_price` its "
@@ -4309,54 +3922,55 @@ inline void bindStrategy(py::module_& m)
            "symbol: a position is seeded once. 0 is accepted and changes nothing.")
       .def("drain", &PyRunner::drain,
            "Return once every strategy has been handed everything published so far (trades, "
-           "books, bars, order events) and whatever those callbacks published in turn. A "
-           "threaded runner's barrier; a synchronous runner has nothing queued and returns at "
-           "once, as does a runner that is not started. Stop the feed first: while it publishes "
+           "books, bars, order events, the market data kept during a replace_strategy) and "
+           "whatever those callbacks published in turn. A synchronous runner has nothing queued "
+           "but what a replace_strategy kept, and returns at once otherwise, as does a runner "
+           "that is not started. Stop the feed first: while it publishes "
            "faster than the callbacks run, there is always something left to wait for. Never "
            "call it from a strategy callback.")
       .def("attach_trace_recorder", [](PyRunner& r, py::object recorder)
-           {
-             // Accepts a lrvx.TraceRecorder or None. The TraceRecorder
-             // wraps a `lrvx::run::TraceRecorder*` reachable through its
-             // `_handle()` accessor; we pass the raw pointer through the
-             // C ABI.
-             if (recorder.is_none())
-             {
-               lrvx_runner_attach_trace_recorder(r._runner_handle(), nullptr);
-               return;
-             }
-             // The pybind11 binding constructs a TraceRecorder by value
-             // (defined in run_trace_bindings.h) so we cast to that exact
-             // type and pass its address.
-             auto* trec = recorder.cast<lrvx::run::TraceRecorder*>();
-             lrvx_runner_attach_trace_recorder(r._runner_handle(),
-                                                static_cast<void*>(trec)); }, py::arg("recorder"), py::keep_alive<1, 2>())
+           { r.attach_trace_recorder(recorder.is_none() ? nullptr
+                                                        : recorder.cast<run::TraceRecorder*>()); }, py::arg("recorder"), py::keep_alive<1, 2>())
       .def("set_trace_feed_ts_ns", [](PyRunner& r, int64_t ts)
-           { lrvx_runner_set_trace_feed_ts_ns(r._runner_handle(), ts); }, py::arg("feed_ts_ns"))
+           { r.set_trace_feed_ts_ns(ts); }, py::arg("feed_ts_ns"))
       .def("trace_order_event", [](PyRunner& r, uint64_t order_id, uint64_t parent_signal_id, uint32_t symbol_id, uint8_t event_kind, uint8_t side, uint8_t order_type, double price, double qty, uint32_t flags)
-           { lrvx_runner_trace_order_event(
-                 r._runner_handle(), order_id, parent_signal_id, symbol_id, event_kind, side,
-                 order_type, lrvx::Price::fromDouble(price).raw(),
-                 lrvx::Quantity::fromDouble(qty).raw(), flags); }, py::arg("order_id"), py::arg("parent_signal_id"), py::arg("symbol_id"), py::arg("event_kind"), py::arg("side"), py::arg("order_type"), py::arg("price"), py::arg("qty"), py::arg("flags") = 0u)
+           {
+             run::OrderEventView event;
+             event.order_id = order_id;
+             event.parent_signal_id = parent_signal_id;
+             event.symbol_id = symbol_id;
+             event.event_kind = static_cast<run::OrderEventKind>(event_kind);
+             event.side = side;
+             event.order_type = order_type;
+             event.price_raw = Price::fromDouble(price).raw();
+             event.qty_raw = Quantity::fromDouble(qty).raw();
+             event.flags = flags;
+             r.trace_order_event(event); }, py::arg("order_id"), py::arg("parent_signal_id"), py::arg("symbol_id"), py::arg("event_kind"), py::arg("side"), py::arg("order_type"), py::arg("price"), py::arg("qty"), py::arg("flags") = 0u)
       .def("trace_fill", [](PyRunner& r, uint64_t order_id, uint64_t fill_id, double price, double qty, double fee, uint32_t symbol_id, uint8_t side, uint8_t liquidity)
-           { lrvx_runner_trace_fill(r._runner_handle(), order_id, fill_id,
-                                    lrvx::Price::fromDouble(price).raw(),
-                                    lrvx::Quantity::fromDouble(qty).raw(),
-                                    lrvx::Quantity::fromDouble(fee).raw(), symbol_id, side,
-                                    liquidity); }, py::arg("order_id"), py::arg("fill_id"), py::arg("price"), py::arg("qty"), py::arg("fee"), py::arg("symbol_id"), py::arg("side"), py::arg("liquidity") = 0u)
+           {
+             run::FillView fill;
+             fill.order_id = order_id;
+             fill.fill_id = fill_id;
+             fill.price_raw = Price::fromDouble(price).raw();
+             fill.qty_raw = Quantity::fromDouble(qty).raw();
+             fill.fee_raw = Quantity::fromDouble(fee).raw();
+             fill.symbol_id = symbol_id;
+             fill.side = side;
+             fill.liquidity = static_cast<run::FillLiquidity>(liquidity);
+             r.trace_fill(fill); }, py::arg("order_id"), py::arg("fill_id"), py::arg("price"), py::arg("qty"), py::arg("fee"), py::arg("symbol_id"), py::arg("side"), py::arg("liquidity") = 0u)
       .def("on_trade", [](PyRunner& r, py::object sym, double price, double qty, bool is_buy, int64_t ts_ns)
-           { r.on_trade(symId(sym), price, qty, is_buy, ts_ns); }, py::arg("symbol"), py::arg("price"), py::arg("qty"), py::arg("is_buy"), py::arg("ts_ns") = 0)
+           { r.on_trade(symId(sym, r.registry()), price, qty, is_buy, ts_ns); }, py::arg("symbol"), py::arg("price"), py::arg("qty"), py::arg("is_buy"), py::arg("ts_ns") = 0)
       .def("on_book_snapshot", [](PyRunner& r, py::object sym, const std::vector<double>& bp, const std::vector<double>& bq, const std::vector<double>& ap, const std::vector<double>& aq, int64_t ts_ns)
-           { r.on_book_snapshot(symId(sym), bp, bq, ap, aq, ts_ns); }, py::arg("symbol"), py::arg("bid_prices"), py::arg("bid_qtys"), py::arg("ask_prices"), py::arg("ask_qtys"), py::arg("ts_ns") = 0)
+           { r.on_book_snapshot(symId(sym, r.registry()), bp, bq, ap, aq, ts_ns); }, py::arg("symbol"), py::arg("bid_prices"), py::arg("bid_qtys"), py::arg("ask_prices"), py::arg("ask_qtys"), py::arg("ts_ns") = 0)
       .def("on_book_top", [](PyRunner& r, py::object sym, const std::optional<std::pair<double, double>>& bid, const std::optional<std::pair<double, double>>& ask, int64_t ts_ns)
-           { r.on_book_top(symId(sym), bid, ask, ts_ns); }, py::arg("symbol"), py::arg("bid"), py::arg("ask"), py::arg("ts_ns") = 0, "Inject a touch-only frame. bid / ask are (price, qty) tuples; None means that side of the book is empty")
+           { r.on_book_top(symId(sym, r.registry()), bid, ask, ts_ns); }, py::arg("symbol"), py::arg("bid"), py::arg("ask"), py::arg("ts_ns") = 0, "Inject a touch-only frame. bid / ask are (price, qty) tuples; None means that side of the book is empty")
       .def("on_bar", [](PyRunner& r, py::object sym, double o, double h, double l, double c, double v, double bv, int64_t start_ns, int64_t end_ns, uint8_t bar_type, uint64_t bar_type_param, uint8_t close_reason)
-           { r.on_bar(symId(sym), o, h, l, c, v, bv, start_ns, end_ns,
+           { r.on_bar(symId(sym, r.registry()), o, h, l, c, v, bv, start_ns, end_ns,
                       bar_type, bar_type_param, close_reason); }, py::arg("symbol"), py::arg("open"), py::arg("high"), py::arg("low"), py::arg("close"), py::arg("volume") = 0.0, py::arg("buy_volume") = 0.0, py::arg("start_time_ns") = 0, py::arg("end_time_ns") = 0, py::arg("bar_type") = 0, py::arg("bar_type_param") = 0, py::arg("close_reason") = 0);
 
   py::class_<PyBacktestRunner>(m, "BacktestRunner")
       .def(py::init(
-               [](SymbolRegistry* reg, double fee_rate, double initial_capital,
+               [](SymbolRegistry* reg, double fee_rate, std::optional<double> initial_capital,
                   const std::string& slippage_model, int32_t slippage_ticks,
                   double slippage_tick_size, double slippage_bps, double slippage_impact_coeff,
                   int64_t submit_ack_latency_ns, int64_t submit_ack_jitter_ns,
@@ -4387,13 +4001,14 @@ inline void bindStrategy(py::module_& m)
                          "or None");
                    }
                    fill.latency = latency.cast<std::shared_ptr<lrvx::LatencyModel>>();
+                   lrvx::requirePythonLatencyOverrides(fill.latency);
                  }
                  return std::make_unique<PyBacktestRunner>(reg, fee_rate, initial_capital,
                                                            std::move(fill), latency);
                }),
-           py::arg("registry"),
+           py::arg("registry").none(false),
            py::arg("fee_rate") = 0.0004,
-           py::arg("initial_capital") = 100000.0,
+           py::arg("initial_capital") = py::none(),
            py::kw_only(),
            py::arg("slippage_model") = "none",
            py::arg("slippage_ticks") = 0,
@@ -4409,7 +4024,9 @@ inline void bindStrategy(py::module_& m)
            py::arg("replace_ack_jitter_ns") = 0,
            py::arg("latency") = py::none(),
            py::keep_alive<1, 2>(),
-           "Backtest runner over the built-in SimulatedExecutor. The keyword-only "
+           "Backtest runner over the built-in SimulatedExecutor. initial_capital: 100000 "
+           "when it is left out; a run that keeps the account of a venue stack starts "
+           "with the account's equity and refuses another number. The keyword-only "
            "arguments are BacktestConfig's executor fields under their snake_case "
            "names. slippage_model: none | fixed_ticks (slippage_ticks x "
            "slippage_tick_size) | fixed_bps (slippage_bps) | volume_impact "
@@ -4422,7 +4039,7 @@ inline void bindStrategy(py::module_& m)
            "clock reads the bar's end, so any positive submit deferral moves a fill "
            "to a later bar's open (docs/how-to/backtest-with-latency.md). The "
            "defaults reproduce the instant, slippage-free run.")
-      .def("set_strategy", &PyBacktestRunner::set_strategy, py::arg("strategy"),
+      .def("set_strategy", &PyBacktestRunner::set_strategy, py::arg("strategy").none(false),
            py::keep_alive<1, 2>())
       .def("set_executor", &PyBacktestRunner::set_executor, py::arg("executor"),
            py::keep_alive<1, 2>())
@@ -4433,14 +4050,20 @@ inline void bindStrategy(py::module_& m)
            "Refused: pass the stack via set_venue_stack(stack) instead. The "
            "executor alone does not carry the clock the runner must advance.")
       .def("set_venue_stack", &PyBacktestRunner::set_venue_stack,
-           py::arg("stack").none(true), py::keep_alive<1, 2>(),
+           py::arg("stack").none(true), py::arg("track_account") = true,
+           py::keep_alive<1, 2>(),
            "Run against a VenueStack: the runner feeds the stack executor "
            "market data and harvests its fills, so the run uses the venue's "
            "fill mechanics (queue model, iceberg latency, venue "
            "availability, rate limits) and its fee ladder -- each fill is "
            "billed at the tier the stack's 30-day notional resolves to "
-           "instead of the flat fee_rate. Funding and liquidation are still "
-           "driven by explicit calls rather than the replay loop. Pass None "
+           "instead of the flat fee_rate. The run also keeps the stack's "
+           "account: it starts flat with the account's equity, books every fill "
+           "and fee, pays funding from the stack's schedule and liquidates the "
+           "account when it goes under water, all of it in the stats, the equity "
+           "curve and trades(). Each run starts from what the stack was before "
+           "the last one. track_account=False uses the fills and fees alone and "
+           "leaves account, funding and liquidation to explicit calls. Pass None "
            "to revert to the built-in executor.")
       .def("add_execution_listener", &PyBacktestRunner::add_execution_listener,
            py::arg("listener"), py::keep_alive<1, 2>())
@@ -4524,17 +4147,18 @@ inline void bindStrategy(py::module_& m)
            "on_order_update) as in run_tape. on_signal, when given, receives each Signal after "
            "the runner has routed it. Needs set_strategy and a runner that has not run.")
       .def("session_trade", [](PyBacktestRunner& r, py::object sym, double price, double qty, bool is_buy, int64_t ts_ns)
-           { r.session_trade(symId(sym), price, qty, is_buy, ts_ns); }, py::arg("symbol"), py::arg("price"), py::arg("qty"), py::arg("is_buy"), py::arg("ts_ns") = 0)
+           { r.session_trade(symId(sym, r.registry()), price, qty, is_buy, ts_ns); }, py::arg("symbol"), py::arg("price"), py::arg("qty"), py::arg("is_buy"), py::arg("ts_ns") = 0)
       .def("session_book_snapshot", [](PyBacktestRunner& r, py::object sym, const std::vector<std::pair<double, double>>& bids, const std::vector<std::pair<double, double>>& asks, int64_t ts_ns)
-           { r.session_book_snapshot(symId(sym), bids, asks, ts_ns); }, py::arg("symbol"), py::arg("bid_levels"), py::arg("ask_levels"), py::arg("ts_ns") = 0, "bid_levels / ask_levels: sequences of (price, qty), best first.")
+           { r.session_book_snapshot(symId(sym, r.registry()), bids, asks, ts_ns); }, py::arg("symbol"), py::arg("bid_levels"), py::arg("ask_levels"), py::arg("ts_ns") = 0, "bid_levels / ask_levels: sequences of (price, qty), best first.")
       .def("end_session", &PyBacktestRunner::end_session, "Close the session (strategy on_stop) and return its stats dict.")
       .def_property_readonly("session_open", &PyBacktestRunner::session_open)
       .def("session_fills", &PyBacktestRunner::session_fills, "The built-in simulator's fills, as a numpy structured array.")
       .def("session_fills_list", &PyBacktestRunner::session_fills_list, "The built-in simulator's fills, as a list of dicts.")
       .def("set_symbol_slippage", [](PyBacktestRunner& r, py::object sym, const std::string& model, int32_t ticks, double tick_size, double bps, double impact)
-           { r.set_symbol_slippage(symId(sym), model, ticks, tick_size, bps, impact); }, py::arg("symbol"), py::arg("model"), py::arg("ticks") = 0, py::arg("tick_size") = 0.0, py::arg("bps") = 0.0, py::arg("impact") = 0.0,
+           { r.set_symbol_slippage(symId(sym, r.registry()), model, ticks, tick_size, bps, impact); }, py::arg("symbol"), py::arg("model"), py::arg("ticks") = 0, py::arg("tick_size") = 0.0, py::arg("bps") = 0.0, py::arg("impact") = 0.0,
            "Per-symbol slippage on the built-in simulator; the constructor's slippage_model "
-           "is the default for every other symbol.")
+           "is the default for every other symbol. A model without its own parameter, or with "
+           "one it does not read, raises LrvxError E_VAL_002, as in the constructor.")
       .def("equity_curve", &PyBacktestRunner::equity_curve,
            "Return the equity curve from the most recent run as a dict of "
            "numpy arrays (timestamp_ns, equity, drawdown_pct).")
@@ -4542,6 +4166,12 @@ inline void bindStrategy(py::module_& m)
            "Return closed trades from the most recent run as a dict of numpy "
            "arrays (symbol, side, entry_price, exit_price, quantity, pnl, "
            "fee, entry_time_ns, exit_time_ns).")
+      .def("funding_payments", &PyBacktestRunner::funding_payments,
+           "Funding the most recent run paid or received on the account of its venue "
+           "stack, as a dict of numpy arrays aligned by row (timestamp_ns of the "
+           "settlement, symbol, rate, mark_price, position_signed, amount: negative "
+           "is paid). Their sum is the stats' total_funding. Empty without such an "
+           "account.")
       .def("open_positions", &PyBacktestRunner::open_positions,
            "Positions the most recent run had not closed when it ended, as a\n"
            "dict of numpy arrays aligned by row (symbol, side 0 long / 1 short,\n"

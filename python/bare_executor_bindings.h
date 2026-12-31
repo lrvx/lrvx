@@ -33,10 +33,11 @@
 #include "lrvx/backtest/rate_limit_policy.h"
 #include "lrvx/backtest/simulated_executor.h"
 #include "lrvx/backtest/venue_availability.h"
-#include "lrvx/capi/order_status_names.hpp"
 #include "lrvx/common.h"
 #include "lrvx/execution/order.h"
+#include "lrvx/execution/order_status_names.h"
 #include "order_type_bindings.h"
+#include "rate_limit_bindings.h"
 
 #include <cstdint>
 #include <string>
@@ -219,7 +220,7 @@ inline void bindBareExecutor(py::module_& m)
                     d["order_id"] = ev.order.id;
                     d["symbol"] = ev.order.symbol;
                     d["status"] =
-                        lrvx::capi::orderEventStatusName(static_cast<uint8_t>(ev.status));
+                        lrvx::orderEventStatusName(static_cast<uint8_t>(ev.status));
                     d["reason"] = ev.rejectReason;
                     d["timestamp_ns"] = ev.exchangeTsNs.raw();
                     out.append(d);
@@ -249,15 +250,21 @@ inline void bindBareExecutor(py::module_& m)
           "set_rate_limit_policy",
           [](lrvx::SimulatedExecutor& self, const lrvx::RateLimitPolicy& p)
           { self.setRateLimitPolicy(p); },
+          "Attach a rate limit. The executor works with a copy of the policy: "
+          "what is left of the limit is in `rate_limit_policy`.",
           py::arg("policy"))
+      .def_property_readonly(
+          "rate_limit_policy", &lrvx::rateLimitPolicyOf,
+          "The policy the executor charges its orders to, `None` without a "
+          "rate limit.")
       .def(
           "clear_rate_limit_policy",
           [](lrvx::SimulatedExecutor& self)
           { self.clearRateLimitPolicy(); })
       .def(
           "set_venue_availability",
-          [](lrvx::SimulatedExecutor& self, lrvx::VenueAvailability* va)
-          { self.setVenueAvailability(va); },
+          py::overload_cast<std::shared_ptr<lrvx::VenueAvailability>>(
+              &lrvx::SimulatedExecutor::setVenueAvailability),
           py::arg("venue_availability"));
 }
 

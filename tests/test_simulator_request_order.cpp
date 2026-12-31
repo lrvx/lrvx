@@ -1640,6 +1640,47 @@ TEST(SimulatorRequestOrder, AReplacedTrailingStopTrailsFromWhereItWas)
   }
 }
 
+// orderAsRequested(1) is about order 1. A replacement that goes on under
+// another id ends it, and one that asks for the id of order 1 is another order.
+TEST(SimulatorRequestOrder, AReplacementUnderAnotherIdDoesNotDescribeEitherOrder)
+{
+  for (const bool outage : {false, true})
+  {
+    SCOPED_TRACE(outage ? "held in an outage" : "on its way");
+    Simulator sim;
+    sim.at(1).book(100.0, 101.0);
+    sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+    sim.exec.submitOrder(limit(3, Side::BUY, 3.0, 93.0));
+    if (outage)
+    {
+      sim.exec.setVenueAvailability(&sim.venue);
+      sim.venue.scheduleOutage(10, 10, OnOutage::HOLD);
+      sim.at(11);
+    }
+    else
+    {
+      sim.exec.setReplaceAckLatency(10, 0);
+    }
+    const auto expectOwn = [&](OrderId id, double qty, double price)
+    {
+      const std::optional<Order> now = sim.exec.orderAsRequested(id);
+      ASSERT_TRUE(now);
+      EXPECT_EQ(now->id, id);
+      EXPECT_DOUBLE_EQ(now->quantity.toDouble(), qty);
+      EXPECT_DOUBLE_EQ(now->price.toDouble(), price);
+    };
+    sim.exec.replaceOrder(1, limit(2, Side::BUY, 5.0, 90.0));
+    expectOwn(1, 1.0, 95.0);
+    EXPECT_FALSE(sim.exec.orderAsRequested(2));
+    sim.exec.replaceOrder(3, limit(1, Side::BUY, 7.0, 89.0));
+    expectOwn(1, 1.0, 95.0);
+    expectOwn(3, 3.0, 93.0);
+    // One that keeps the id does.
+    sim.exec.replaceOrder(3, limit(3, Side::BUY, 4.0, 92.0));
+    expectOwn(3, 4.0, 92.0);
+  }
+}
+
 // === The end of an order ===
 
 namespace
@@ -2157,7 +2198,7 @@ std::vector<OtherLegPlace> otherLegPlaces()
            }
          };
          s.exec.submitOCO({waits, crossing}); },
-       concat({{"SUBMITTED 1", "ACCEPTED 1"}, bothCancelled})},
+       {"SUBMITTED 1", "ACCEPTED 1", "CANCELED 2", "CANCELED 1"}},
   };
 
   for (const OutageType type : {OutageType::Total, OutageType::SubmitOnlyDown})
@@ -2314,7 +2355,11 @@ TEST(SimulatorRequestOrder, ALegCancelledWhileThePairTravelsTakesTheOther)
       sim.exec.submitOCO({limit(1, Side::BUY, 1.0, 90.0), limit(2, Side::SELL, 1.0, 110.0)});
       sim.at(10).book(100.0, 101.0);
       sim.at(20).book(100.0, 101.0);
-      EXPECT_EQ(idsWith(sim, OrderEventStatus::CANCELED), (std::vector<OrderId>{1, 2}));
+      // The second leg goes out after SUBMITTED of the first: cancel-all takes
+      // it back before that, and the first follows it.
+      const bool unsent = all && status == OrderEventStatus::SUBMITTED;
+      EXPECT_EQ(idsWith(sim, OrderEventStatus::CANCELED),
+                (unsent ? std::vector<OrderId>{2, 1} : std::vector<OrderId>{1, 2}));
       EXPECT_FALSE(sim.listed(1));
       EXPECT_FALSE(sim.listed(2));
       sim.at(30).book(120.0, 121.0);

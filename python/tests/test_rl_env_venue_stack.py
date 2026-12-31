@@ -831,8 +831,8 @@ class _BuyOnce(lrvx.Strategy):
 
 class BacktestOnTheStackTests(unittest.TestCase):
     def test_an_env_after_a_backtest_on_the_same_stack(self) -> None:
-        stack = make_stack()
         for strategy in (None, _BuyOnce):
+            stack = make_stack()
             backtest(stack, strategy)
             gc.collect()
             env = make_env([100.0] * 4, stack=stack, max_position=1.0)

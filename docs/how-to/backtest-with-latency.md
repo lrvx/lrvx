@@ -34,6 +34,29 @@ print(s.feed_ns, s.order_ns, s.fill_ns)
 
 Pass `seed` for reproducible runs. `reset(seed)` replays the same sequence.
 
+## Define your own model
+
+Subclass `LatencyModel` and implement all three snake-case methods. The runner
+checks these methods when it is constructed. Negative values are treated as
+zero, just like the built-in stochastic models.
+
+```python
+import lrvx
+
+class FixedOrderDelay(lrvx.LatencyModel):
+    def feed_delay(self) -> int:
+        return 0
+
+    def order_delay(self) -> int:
+        return 5_000_000  # 5 ms
+
+    def fill_delay(self) -> int:
+        return 0
+
+registry = lrvx.SymbolRegistry()
+bt = lrvx.BacktestRunner(registry, latency=FixedOrderDelay())
+```
+
 ## Order latency the engine applies for you
 
 Attach a model to the runner and the executor holds each order out of matching
@@ -84,11 +107,14 @@ override each other. The branch is on the sampled value, not on whether a
 model is attached: a `ConstantLatency(0, 0, 0)` reproduces the instant
 baseline to the nanosecond.
 
-The market is free to move inside the window, which is the point -- the order
-fills against whatever book is standing when it arrives, not the one the
-strategy saw. A stochastic model keeps drawing from where it left off across
-a re-run; call `model.reset(seed)` before the second run to replay the same
-sequence.
+The market is free to move inside the window, which is the point: the order
+does not fill against the book the strategy saw. It comes in with the first
+record stamped at or after its arrival, and if that record is a book, it meets
+the new one: see
+[When an order arrives](../explanation/replay.md#when-an-order-arrives).
+
+A stochastic model keeps drawing from where it left off across a re-run; call
+`model.reset(seed)` before the second run to replay the same sequence.
 
 ## Latency on bar replay
 

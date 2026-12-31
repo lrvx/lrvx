@@ -120,7 +120,11 @@ BookLevel levelAt(int64_t price, int64_t qty)
 
 void replaceSide(std::vector<BookLevel>& side, std::span<const BookLevel> levels, bool bids)
 {
-  side.clear();
+  if (side.size() < levels.size())
+  {
+    side.resize(levels.size());
+  }
+  size_t count = 0;
   bool inOrder = true;
   for (const BookLevel& level : levels)
   {
@@ -128,10 +132,11 @@ void replaceSide(std::vector<BookLevel>& side, std::span<const BookLevel> levels
     {
       continue;
     }
-    inOrder = inOrder &&
-              (side.empty() || comesBefore(bids, side.back().price_raw, level.price_raw));
-    side.push_back(levelAt(level.price_raw, level.qty_raw));
+    inOrder =
+        inOrder && (count == 0 || comesBefore(bids, side[count - 1].price_raw, level.price_raw));
+    side[count++] = levelAt(level.price_raw, level.qty_raw);
   }
+  side.resize(count);
   if (inOrder)
   {
     return;

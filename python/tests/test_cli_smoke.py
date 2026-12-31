@@ -12,10 +12,12 @@ AttributeError / NameError from mis-wired plumbing.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -287,3 +289,110 @@ def test_archive_without_a_public_archive_is_not_offered() -> None:
     assert "invalid choice: 'deribit'" in r.stderr
     for name in ("binance", "bybit", "okx", "bitget"):
         assert name in r.stderr.split("invalid choice", 1)[1]
+
+
+# ── A bad file is one line on stderr, not a traceback ──────────────
+
+
+def _assert_one_line(argv: list[str], cwd: Path, code: int, *parts: str) -> None:
+    r = _run(argv, cwd=str(cwd))
+    assert r.returncode == code, r.stderr
+    lines = r.stderr.splitlines()
+    assert len(lines) == 1, r.stderr
+    verb = " ".join(argv[:1] if argv[0] in ("report", "new") else argv[:2])
+    assert lines[0].startswith(f"lrvx {verb}: "), lines[0]
+    for part in parts:
+        assert part in lines[0], lines[0]
+
+
+def _tar(path: Path, members: dict[str, bytes]) -> None:
+    with tarfile.open(path, "w") as tf:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+
+
+def test_report_into_a_missing_directory(tmp_path: Path) -> None:
+    (tmp_path / "stats.json").write_text("{}")
+    _assert_one_line(["report", "stats.json", "-o", "missing_dir/report.html"],
+                     tmp_path, 1, str(Path("missing_dir") / "report.html"))
+    assert not (tmp_path / "missing_dir").exists()
+
+
+@pytest.mark.parametrize(("stats", "equity", "trades", "bad"), [
+    ({}, {"equity": ["a", "b"]}, None, "equity.json"),
+    ({}, {"equity": [1.0, 2.0]}, {"pnl": [1.0]}, "trades.json"),
+    ({"initial_capital": "x"}, {"equity": [1.0, 2.0]}, None, "stats.json"),
+])
+def test_report_names_the_file_with_wrong_values(tmp_path: Path, stats, equity,
+                                                 trades, bad) -> None:
+    argv = ["report", "stats.json", "-o", "report.html"]
+    (tmp_path / "stats.json").write_text(json.dumps(stats))
+    for name, data in (("equity", equity), ("trades", trades)):
+        if data is not None:
+            (tmp_path / f"{name}.json").write_text(json.dumps(data))
+            argv += [f"--{name}", f"{name}.json"]
+    _assert_one_line(argv, tmp_path, 1, bad)
+    assert not (tmp_path / "report.html").exists()
+
+
+def test_bundle_pack_without_its_strategy(tape: Path, tmp_path: Path) -> None:
+    _assert_one_line(["bundle", "pack", "--strategy", "missing.py", "--tape", str(tape),
+                      "--output", "bundle.tar"], tmp_path, 1, "missing.py")
+
+
+def test_bundle_pack_without_its_tape(strategy_file: Path, tmp_path: Path) -> None:
+    _assert_one_line(["bundle", "pack", "--strategy", str(strategy_file),
+                      "--tape", "missing.lrvx", "--output", "bundle.tar"],
+                     tmp_path, 1, "missing.lrvx")
+
+
+def test_bundle_pack_of_a_file_without_a_strategy(tape: Path, tmp_path: Path) -> None:
+    (tmp_path / "empty.py").write_text("x = 1\n")
+    _assert_one_line(["bundle", "pack", "--strategy", "empty.py", "--tape", str(tape),
+                      "--output", "bundle.tar"], tmp_path, 2, "empty.py")
+
+
+@pytest.mark.parametrize("verb", ["validate", "replay"])
+def test_bundle_verbs_refuse_what_is_not_a_bundle(verb: str, tmp_path: Path) -> None:
+    (tmp_path / "broken.tar").write_text("not a bundle")
+    _tar(tmp_path / "other.tar", {"readme.txt": b"hello"})
+    _tar(tmp_path / "badjson.tar", {"manifest.json": b"{"})
+    _tar(tmp_path / "future.tar", {"manifest.json": b'{"bundle_format_version": 99}'})
+    for name in ("broken.tar", "other.tar", "badjson.tar", "future.tar", "missing.tar"):
+        _assert_one_line(["bundle", verb, name], tmp_path, 1, name)
+
+
+@pytest.mark.parametrize("error", ["ValueError", "FileNotFoundError", "RuntimeError"])
+def test_bundle_pack_keeps_the_traceback_of_the_strategy(tape: Path, tmp_path: Path,
+                                                         error: str) -> None:
+    source = tmp_path / "failing.py"
+    source.write_text("import lrvx\n\n\nclass Failing(lrvx.Strategy):\n"
+                      "    def __init__(self, symbols):\n"
+                      f"        raise {error}('my own mistake')\n")
+    r = _run(["bundle", "pack", "--strategy", str(source), "--tape", str(tape),
+              "--output", str(tmp_path / "bundle.tar")])
+    assert r.returncode == 1
+    assert "Traceback" in r.stderr
+    assert "failing.py" in r.stderr
+    assert f"{error}: my own mistake" in r.stderr
+
+
+@pytest.mark.parametrize("verb", ["inspect", "replay"])
+def test_tape_verbs_refuse_a_file(verb: str, tmp_path: Path) -> None:
+    (tmp_path / "file.lrvx").write_text("not a directory")
+    _assert_one_line(["tape", verb, "file.lrvx"], tmp_path, 1, "file.lrvx")
+
+
+@pytest.mark.parametrize("exchange", ["binance", "bybit", "okx", "bitget"])
+def test_archive_verbs_name_a_csv_they_cannot_read(exchange: str, tmp_path: Path) -> None:
+    (tmp_path / "folder.csv").mkdir()
+    for name in ("missing.csv", "folder.csv"):
+        _assert_one_line(["archive", exchange, "--csv", name, "--out", "out.lrvx",
+                          "--symbol", "BTCUSDT"], tmp_path, 1, f": {name}")
+
+
+def test_new_over_a_file(tmp_path: Path) -> None:
+    (tmp_path / "taken").write_text("a file")
+    _assert_one_line(["new", "taken"], tmp_path, 1, "taken")

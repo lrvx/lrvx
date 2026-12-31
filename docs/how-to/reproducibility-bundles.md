@@ -42,6 +42,12 @@ lrvx bundle pack \
 
 Pack runs the strategy through the supplied tape with the given config, captures the fill sequence as `expected_output.json`, and writes the bundle. The tarball is reproducible-friendly: same inputs produce a manifest with the same SHAs.
 
+### The run is a backtest
+
+Pack and replay give the tape's trades to the strategy in a `BacktestRunner` session, so the fills in the bundle are the fills `BacktestRunner` makes on the same trades with the same slippage and tick. The strategy hears its own fills and order updates: `on_fill` and `on_order_update` are called, `position()` and `ctx.position` hold what it has, and an order's time in force, `post_only`, reduce-only and close-position flags count.
+
+The manifest of a bundle packed this way has `backtest_session: true`. A bundle without the key was packed by a run that told the strategy nothing about its orders: `position()` was always 0, so a strategy that buys when it is flat bought on every trade. Its replay runs it the same way, so it validates as it did, but its fills are not those of a backtest. Pack it again to get them.
+
 ### Slippage
 
 `--slippage-model` picks the simulator's slippage, and each model takes its size from its own option:
@@ -79,7 +85,7 @@ Replay plus a strict comparison against the recorded `expected_output.json`. Exi
 
 ## What's compared
 
-The validator checks `trade_count`, `fill_count`, the per-fill `(symbol, side, price, quantity)` tuples in order, and `total_filled_quantity`, plus `cancel_count` and `modify_count` for a bundle that replays cancels and modifies (see [Cancels and modifies](#cancels-and-modifies)). The JSON summary carries no order ids; for a bundle packed now they are compared in the trace (below).
+The validator checks `trade_count`, `fill_count`, the per-fill `(symbol, side, price, quantity)` tuples in order, and `total_filled_quantity`, plus `cancel_count`, `modify_count` and `reject_count` (see [Cancels, modifies and refused orders](#cancels-modifies-and-refused-orders)). An older bundle is compared on the counts its `expected_output.json` has. The JSON summary carries no order ids; for a bundle packed now they are compared in the trace (below).
 
 It also recomputes `strategy_sha256` and `tape_sha256` from what was actually extracted and re-hashes the running engine's version, then compares all three against the values the manifest recorded at pack time. This catches a bundle whose strategy file or tape changed after packing, even if `expected_output.json` was re-recorded to match the new content. It is not a substitute for signing: the manifest lives unsigned in the same archive it describes, so a party who edits the strategy can recompute these hashes too. What it does catch is accidental drift and an engine-version mismatch, which is the common case this format exists for.
 
@@ -87,7 +93,7 @@ When the bundle ships an `expected.lrvxrun/` trace, the validator also compares 
 
 | Bundle | Expected trace holds | Compared | `lrvxrun_compared` |
 |--------|----------------------|----------|--------------------|
-| Manifest has `lrvxrun_records_comparable: true` (every bundle packed now) | one signal and one submit order event per order the strategy sent, the cancel and modify records of a bundle with `cancels_and_modifies_routed` (see [Cancels and modifies](#cancels-and-modifies)), one fill per fill | the three counts below, and every record in order, field by field, except `run_ts_ns`: `lrvxrun_signals`, `lrvxrun_order_events`, `lrvxrun_fills` | `signal, order event and fill records` |
+| Manifest has `lrvxrun_records_comparable: true` (every bundle packed now) | one signal per signal the strategy sent, the order events (see [Cancels, modifies and refused orders](#cancels-modifies-and-refused-orders)), one fill per fill | the three counts below, and every record in order, field by field, except `run_ts_ns`: `lrvxrun_signals`, `lrvxrun_order_events`, `lrvxrun_fills` | `signal, order event and fill records` |
 | Manifest has `lrvxrun_signals_recorded: true` but not `lrvxrun_records_comparable` | the same three record kinds | `lrvxrun_signal_count`, `lrvxrun_order_count`, `lrvxrun_fill_count` | `signals, order events, fills` |
 | No `lrvxrun_signals_recorded`, and the trace has at least one signal or order event | the same three record kinds | the same three counts | `signals, order events, fills` |
 | No `lrvxrun_signals_recorded`, and the trace has no signal and no order event | fills only | `lrvxrun_fill_count` | `fills` |
@@ -97,7 +103,7 @@ The third row is a bundle packed while pack lost its signals: the runner's order
 
 Pack now writes the signal with its whole 64-bit id (`signal_id64` on the record is the order id, and the order event's and the fill's `order_id` equal it), and a signal or order event that cannot be written fails the pack or the replay with a `RuntimeError` naming the trace and the writer's error. Nothing about the trace is skipped quietly.
 
-Each record of the trace pack writes carries the fields the [`.lrvxrun` spec](../spec/lrvxrun.md) gives it. `feed_ts_ns` is the tape event the record belongs to: for a signal and its order event the trade the strategy was handling, for a fill the simulator's time of the fill. `run_ts_ns` is the wall clock at the moment the record was produced, so a fill sorts between the order that caused it and whatever the strategy did next. `fill_id` numbers the run's fills 1, 2, 3, ... (the simulator issues no fill ids of its own), so two fills of one order are two ids. Before this, every fill was written after the run had ended, with one `run_ts_ns` for all of them, `feed_ts_ns` 0, and the order's id in `fill_id`.
+Each record of the trace pack writes carries the fields the [`.lrvxrun` spec](../spec/lrvxrun.md) gives it. `feed_ts_ns` is the tape event the record belongs to: for a signal and its order event the trade the strategy was handling, for a fill the simulator's time of the fill. `run_ts_ns` is the wall clock at the moment the record was produced, so a fill sorts between the order that caused it and whatever the strategy did next. `fill_id` numbers the run's fills 1, 2, 3, ... (the simulator issues no fill ids of its own), so two fills of one order are two ids. `liquidity` says whether the simulator filled the order as maker or taker; without `backtest_session` in the manifest it is taker on every fill. Before this, every fill was written after the run had ended, with one `run_ts_ns` for all of them, `feed_ts_ns` 0, and the order's id in `fill_id`.
 
 ### Triggers of conditional orders
 
@@ -146,22 +152,34 @@ class MyStrategy(lrvx.Strategy):
 
 Strategy state should reset every run (no global side effects, no clock dependencies, no random-without-seed). If your strategy uses `random`, seed it from the trade timestamp or pin a seed in the strategy code.
 
-## Cancels and modifies
+## Cancels, modifies and refused orders
 
-A strategy's `cancel_order`, `cancel_all_orders` and `modify_order` reach the simulator in a bundle the same way they do in `BacktestRunner`: a cancel goes to `SimulatedExecutor.cancel_order`, a cancel-all to `cancel_all` for the bundle's symbol, and a modify to `modify_order`. For a modify, the new price becomes the trigger of a `stop_market`, `tp_market` or `trailing_stop` order and the limit of any other order, and the new quantity is what is left to work. An off-tick modify, or one naming an order that is no longer working, is refused and leaves the order as it was. A cancelled order no longer fills, and a modified one fills at its new price and size, at pack and at every replay.
+A strategy's `cancel_order`, `cancel_all_orders` and `modify_order` act in a bundle as they do in any backtest. For a modify, the new price becomes the trigger of a `stop_market`, `tp_market` or `trailing_stop` order and the limit of any other order, and the new quantity is what is left to work. An off-tick modify, or one naming an order that is no longer working, is refused and leaves the order as it was. A cancelled order no longer fills, and a modified one fills at its new price and size, at pack and at every replay.
 
-Each one is recorded in the trace beside the run's submits:
+The trace has a signal for each call, named `cancel`, `cancel_all` or `modify`, whose `signal_id64` is the order's id (0 for a cancel-all), and an order event for each thing the simulator did to an order, in the order it did them:
 
-- a signal named `cancel`, `cancel_all` or `modify`, whose `signal_id64` is the order's id (0 for a cancel-all);
-- an order event with the order's id for each order the signal acted on: `CANCEL` for each order the simulator still held when a cancel or cancel-all came, with the order's side, type, price and quantity as last sent; `MODIFY` with the new price and quantity when the simulator took the replacement. A cancel of an order that has already filled or been cancelled, and a refused modify, write the signal and no order event.
+| Event | When |
+|---|---|
+| `SUBMIT` | the simulator took the order |
+| `REJECT` | it refused the order, with its reason in `reason`. An order refused before it was taken, such as one priced off the tick, has a `REJECT` and no `SUBMIT` |
+| `CANCEL` | the order was taken off: by the strategy, or by the simulator itself, as what is left of an `ioc` order is |
+| `MODIFY` | the simulator took the new price and quantity |
+| `EXPIRE` | the order's time ran out |
 
-`expected_output.json` counts them as `cancel_count` (orders cancelled, by a cancel or a cancel-all) and `modify_count` (replacements the simulator took), and validate compares both, along with the records.
+A `MODIFY` has the price the modify moved: the trigger of a `stop_market`, `tp_market` or `trailing_stop`, the limit of any other order. A cancel of an order that has already filled or been cancelled, and a refused modify, write the signal and no order event.
 
-The manifest of a bundle packed this way has `cancels_and_modifies_routed: true`. A bundle packed before that has no such key: it was packed with its cancels and modifies dropped, so its fills and trace show none of them. Its replay drops them again, so it validates exactly as it did, on the comparison its other markers give it.
+`expected_output.json` counts the events as `cancel_count` (every `CANCEL`), `modify_count` and `reject_count`, and validate compares the three, along with the records.
+
+Older bundles replay as they were packed:
+
+- without `backtest_session` in the manifest, the trace has a `SUBMIT` for every order sent, refused or not, there is no `REJECT`, `EXPIRE` or `reject_count`, and `cancel_count` counts the strategy's cancels only;
+- without `cancels_and_modifies_routed` too, the strategy's cancels and modifies were dropped when it was packed, and its replay drops them again.
 
 ## What's not handled
 
-- OCO signals and the DEX liquidity signals (`provide_liquidity`, `withdraw_liquidity`). Pack sends the order types `market`, `limit`, `stop_market`, `stop_limit`, `tp_market`, `tp_limit` and `trailing_stop`, and cancels, cancel-alls and modifies (see [Cancels and modifies](#cancels-and-modifies)), to the simulator; any other signal is dropped.
+- Order book events of the tape. The run gets the tape's trades only, so there is no spread, no queue and no depth in it.
+- Fees, order latency and a lot size. A bundle has no setting for them: the run charges no fee, orders arrive at once, and quantities are not checked against a step.
+- The DEX liquidity signals (`provide_liquidity`, `withdraw_liquidity`). They are in the trace, and the simulator does nothing with them, as in a backtest.
 - Multi-strategy ensembles. Pack supports one strategy per bundle.
 - Network or exchange-stub bundles. The tape is the only input source.
 
@@ -172,5 +190,5 @@ The manifest of a bundle packed this way has `cancels_and_modifies_routed: true`
 ## See also
 
 * [Record and replay tapes](tape-record.md). Bundles consume the same `.lrvx` format.
-* [Paper trading](paper-trading.md). The same `SimulatedExecutor` powers paper mode and bundle replay.
+* [Paper trading](paper-trading.md). Paper mode and bundle replay run the same backtest session.
 * [Backtest with realistic fills](backtest-realistic-fills.md). The slippage / queue knobs flow into bundles unchanged.

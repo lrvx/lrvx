@@ -124,7 +124,7 @@ bool OrderTracker::onFilled(OrderId id, Quantity fill)
     return false;
   }
 
-  state.filled = Quantity::fromRaw(state.filled.raw() + fill.raw());
+  state.filled += fill;
   state.lastUpdate = now();
 
   if (state.filled.raw() >= state.localOrder.quantity.raw())

@@ -23,7 +23,7 @@ lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on eve
 | `affinity-tests` | Ubuntu 24.04 | GCC 14 | Release | CPU affinity tests (weekly) |
 | `venue-deep-fuzz` | Ubuntu 24.04 | GCC 14 | Release | The venue fuzz tests with many more commands (weekly) |
 
-A second workflow, `.github/workflows/build-matrix.yml`, configures and builds on ubuntu-24.04 in six flag combinations: `minimal-core`, `tests-only`, `python-only`, `capi-only`, `connectors-bybit-only` and `production-typical`. An option that is off by default would otherwise break without anyone seeing it. `build-matrix.yml` checks the options one by one, `ci.yml` checks the platforms.
+A second workflow, `.github/workflows/build-matrix.yml`, configures and builds on ubuntu-24.04 in five flag combinations: `minimal-core`, `tests-only`, `python-only`, `connectors-bybit-only` and `production-typical`. An option that is off by default would otherwise break without anyone seeing it. `build-matrix.yml` checks the options one by one, `ci.yml` checks the platforms.
 
 ## Build Configuration
 

@@ -21,6 +21,12 @@ class Fake(lrvx.Executor):
     def submit(self, order):
         self.submitted.append(order.id)
 
+    def cancel(self, order_id):
+        pass
+
+    def cancel_all(self, symbol):
+        pass
+
 
 class Deny:
     def __init__(self):
@@ -224,7 +230,7 @@ def test_a_backtest_reduce_only_order_and_a_cancel_are_not_gated():
     strat = _backtest(
         [lambda s: s.market_buy(1.0), lambda s: s.close_position(),
          lambda s: s.cancel_order(12345)],
-        {1: ("risk", "validator")})
+        {1: ("kill", "validator", "risk")})
 
     assert strat.ids[1] != 0, "there was a position to close"
     assert strat.errors == ["", "", ""]

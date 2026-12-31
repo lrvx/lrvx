@@ -2,7 +2,7 @@
 """Replay-equivalence CI gate.
 
 Builds a deterministic tape and runs every frozen scenario under
-``tests/replay-equivalence/scenarios/`` through a single SimulatedExecutor
+``tests/replay-equivalence/scenarios/`` through a backtest session
 pass, comparing each captured output field-by-field against the scenario's
 frozen ``expected_output.json``. Scenarios cover the plain market path plus
 the conditional-order mechanics (stop-loss, take-profit, trailing stop).
@@ -82,7 +82,7 @@ def _diff_dicts(actual, expected, path: str = "") -> list[str]:
 def run(*, regen: bool = False) -> int:
     _ensure_python_path()
 
-    from lrvx.bundle import _run_strategy_against_tape  # type: ignore
+    from lrvx.bundle import _run_in_backtest_session  # type: ignore
     from build_tape import build_tape  # type: ignore
 
     scenarios = sorted(
@@ -101,7 +101,7 @@ def run(*, regen: bool = False) -> int:
         build_tape(tape_dir)
 
         for scen in scenarios:
-            actual = _run_strategy_against_tape(scen / "strategy.py", tape_dir)
+            actual = _run_in_backtest_session(scen / "strategy.py", tape_dir)
             expected_path = scen / "expected_output.json"
 
             if regen:

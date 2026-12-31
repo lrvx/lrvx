@@ -117,6 +117,7 @@ class Strategy : public IStrategy
       SymbolContext& c = contextFor(sym);
       c = SymbolContext(info->tickSize);
       c.symbolId = sym;
+      c.symbolName = info->symbol;
       slotFor(sym).venueTickSeen = revision;
       _symbolInfos.push_back(*info);
     }
@@ -171,7 +172,7 @@ class Strategy : public IStrategy
   void setOrderTracker(OrderTracker* tracker) noexcept { _orderTracker = tracker; }
   void setPositionManager(IPositionManager* pm) noexcept override { _positionManager = pm; }
 
-  void onTrade(const TradeEvent& ev) final
+  void onTrade(const TradeEvent& ev) override
   {
     SymbolId sym = ev.trade.symbol;
     if (!isSubscribed(sym))
@@ -189,7 +190,7 @@ class Strategy : public IStrategy
     onSymbolTrade(c, ev);
   }
 
-  void onBookUpdate(const BookUpdateEvent& ev) final
+  void onBookUpdate(const BookUpdateEvent& ev) override
   {
     SymbolId sym = ev.update.symbol;
     if (!isSubscribed(sym))
@@ -240,7 +241,7 @@ class Strategy : public IStrategy
     }
   }
 
-  void onBar(const BarEvent& ev) final
+  void onBar(const BarEvent& ev) override
   {
     SymbolId sym = ev.symbol;
     if (!isSubscribed(sym))
@@ -1002,11 +1003,16 @@ class Strategy : public IStrategy
     return _otherOverflowSlots[sym];
   }
 
+ protected:
+  // What the hooks of a symbol run under. A thread may take it again, so a
+  // strategy whose hooks need a lock that the calling thread may hold can wait
+  // for this one first, on its own terms.
   SymbolLock& lockFor(SymbolId sym) const noexcept
   {
     return sym < kSlots ? (*_slots)[sym].lock : _overflowLock;
   }
 
+ private:
   SymbolContext& contextFor(SymbolId sym) const { return slotFor(sym).context.get(); }
 
   // Caller holds the lock the slot belongs to. A symbol without a context has

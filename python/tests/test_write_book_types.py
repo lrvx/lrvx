@@ -115,6 +115,139 @@ class WriteBookUpdateType(unittest.TestCase):
             w.close()
         self.assertEqual(_types(self.root / "dst"), [])
 
+    def _refused(self, name: str, headers, levels, message: str) -> None:
+        w = _writer(self.root / name)
+        try:
+            with self.assertRaisesRegex(ValueError, message):
+                w.write_books(headers, levels)
+        finally:
+            w.close()
+        self.assertEqual(list((self.root / name).glob("*.lrvx")), [])
+
+    def test_write_books_refuses_levels_out_of_range_and_writes_nothing(self):
+        """The bad row is the last one, after three that could be written.
+
+        No subtests: without the check the first cases are read from beyond the
+        array, and the large offsets end the process.
+        """
+        self._write_mixed(self.root / "src")
+        headers, levels = lrvx.DataReader(str(self.root / "src")).read_book_updates()
+        self.assertEqual(len(levels), 8)
+        self.assertEqual(int(headers["level_offset"][-1]), 6)
+        for field, value, end in (("level_offset", 7, 9), ("bid_count", 2, 9),
+                                  ("ask_count", 65535, 6 + 1 + 65535),
+                                  ("level_offset", 2**31 - 1, 2**31 + 1),
+                                  ("level_offset", 2**31, 2**31 + 2),
+                                  ("level_offset", 2**32 - 1, 2**32 + 1)):
+            bad = headers.copy()
+            bad[field][-1] = value
+            self._refused(f"{field}-{value}", bad, levels,
+                          rf"headers\[3\] takes its levels up to {end}, and levels has 8")
+        self._refused("short", headers, levels[:-1], r"up to 8, and levels has 7")
+        self._refused("none", headers, levels[:0], r"headers\[0\] .* levels has 0")
+
+
+class LevelArraysAreChecked(unittest.TestCase):
+    """numpy fills every field of a record from one plain value, so (n, 2) prices and
+    quantities used to be written as 2n levels of raw prices. They are refused now."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="lrvx-wbt-")
+        self.path = Path(self._tmp.name) / "t"
+        self.writer = _writer(self.path)
+
+    def tearDown(self):
+        self.writer.close()
+        self._tmp.cleanup()
+
+    def _book(self, bids, asks=None):
+        return self.writer.write_book(_BASE, _BASE, 0, 7, True, bids, asks)
+
+    def _levels(self):
+        self.writer.close()
+        headers, levels = lrvx.DataReader(str(self.path)).read_book_updates()
+        return ([(int(h["bid_count"]), int(h["ask_count"])) for h in headers],
+                [(int(v["price_raw"]), int(v["qty_raw"])) for v in levels])
+
+    def test_arrays_without_the_fields_are_refused_and_write_nothing(self):
+        swapped = np.array([(1, 2, 0)], dtype=[("qty_raw", "i8"), ("price_raw", "i8"),
+                                               ("side", "u1")])
+        two_fields = np.array([(1, 2)], dtype=[("price_raw", "i8"), ("qty_raw", "i8")])
+        wrong = {
+            "float pairs": np.array([[100.0, 1.0], [99.0, 2.0]]),
+            "int pairs": np.array([[100, 1], [99, 2]], dtype=np.int64),
+            "prices": np.array([100.0, 99.0]),
+            "other order": swapped,
+            "two fields": two_fields,
+            "list of pairs": [(100.0, 1.0), (99.0, 2.0)],
+            "list of lists": [[100, 1, 0]],
+            "list of numbers": [100, 99],
+            "tuple of two": (100, 1),
+            "tuple of tuples": ((100, 1, 0), (99, 2, 0), (98, 3, 0)),
+            "text": [("price", 1, 0)],
+            "number": 100.0,
+        }
+        for name, levels in wrong.items():
+            for side in ("bids", "asks"):
+                with self.subTest(levels=name, side=side):
+                    args = {"bids": _level(99.0), "asks": _level(101.0), side: levels}
+                    with self.assertRaises(TypeError) as caught:
+                        self._book(**args)
+                    message = str(caught.exception)
+                    self.assertIn(f"write_book: {side} is ", message)
+                    self.assertIn("('price_raw', 'qty_raw', 'side')", message)
+        with self.assertRaisesRegex(TypeError, "array of dtype float64"):
+            self._book(wrong["prices"])
+        self.assertEqual(self._levels(), ([], []))
+
+    def test_what_worked_before_still_does(self):
+        packed = [("price_raw", "i8"), ("qty_raw", "i8"), ("side", "u1")]
+        raw = [(100, 1, 0), (99, 2, 0)]
+        pairs = [(100, 1), (99, 2)]
+        both = np.array(raw, dtype=packed)
+        good = {
+            "packed": both,
+            "padded": both.astype(np.dtype(packed, align=True)),
+            "int32": both.astype([("price_raw", "i4"), ("qty_raw", "i4"), ("side", "u1")]),
+            "strided": np.array([raw[0], (0, 0, 0), raw[1]], dtype=packed)[::2],
+            "list of tuples": raw,
+            "list of records": list(both),
+        }
+        for i, (name, levels) in enumerate(good.items()):
+            with self.subTest(levels=name):
+                self.assertTrue(self.writer.write_book(_BASE + i, _BASE + i, i, 7, True, levels,
+                                                       None))
+        n = len(good)
+        self.assertTrue(self.writer.write_book(_BASE + n, _BASE + n, n, 7, True, raw[0], both[1]))
+        counts, levels = self._levels()
+        self.assertEqual(counts, [(2, 0)] * n + [(1, 1)])
+        self.assertEqual(levels, pairs * (n + 1))
+
+    def test_no_levels(self):
+        for empty in (None, [], (), np.array([]), np.empty((0, 2)), np.empty(0, dtype=_LEVEL)):
+            self.assertTrue(self._book(_level(99.0), empty))
+        self.assertEqual(self._levels()[0], [(1, 0)] * 6)
+
+    def test_write_books_checks_headers_and_levels(self):
+        self._book(_level(99.0), _level(101.0))
+        self.writer.flush()
+        self.writer.close()
+        headers, levels = lrvx.DataReader(str(self.path)).read_book_updates()
+        out = self.path.parent / "out"
+        writer = _writer(out)
+        try:
+            plain = np.column_stack([levels["price_raw"], levels["qty_raw"]])
+            with self.assertRaisesRegex(TypeError, "write_books: levels is an array of dtype int64"):
+                writer.write_books(headers, plain)
+            with self.assertRaisesRegex(TypeError, "write_books: headers is an array of dtype"):
+                writer.write_books(levels, levels)
+            with self.assertRaisesRegex(TypeError, "'level_offset', 'event_type'"):
+                writer.write_books(np.zeros(3, dtype=np.int64), levels)
+            self.assertEqual(writer.write_books(headers[:0], levels[:0]), 0)
+        finally:
+            writer.close()
+        self.assertEqual(_types(out), [])
+
 
 class MergedViewKeepsTops(unittest.TestCase):
     def test_materialized_merge_writes_tops(self):

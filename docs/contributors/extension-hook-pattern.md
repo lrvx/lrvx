@@ -6,7 +6,7 @@ If you're consuming a hook (writing a `RiskManager` in Python, say), see [Python
 
 ## What a hook is
 
-A hook is a Python class that the user subclasses and the engine calls at a specific point. The Python module has nine:
+A hook is a Python class that the user subclasses and the engine calls at a specific point. The Python module has eight:
 
 | Hook                      | What it does                                                  |
 |---------------------------|---------------------------------------------------------------|
@@ -18,164 +18,103 @@ A hook is a Python class that the user subclasses and the engine calls at a spec
 | `MarketDataRecorderHook`  | Receives every trade/book update fed in                       |
 | `Executor`                | Replaces SimulatedExecutor with a real broker / paper-trading |
 | `ExecutionListener`       | Observes order lifecycle (fills / rejects / etc.)             |
-| `ReplaySource`            | Custom event source. No runner in the Python module takes one |
 
 Plus `set_log_callback` (single function, not a class).
 
-## Two paths to the engine
+## Two runners, two shapes
 
-| Runner | How the hook reaches it |
+| Runner | What it takes |
 |---|---|
-| `lrvx.Runner` | Through the [internal C layer](architecture-overview.md#the-internal-c-layer): a struct of C function pointers that the runner calls |
-| `lrvx.BacktestRunner` | Through a C++ adapter that implements the engine's own interface, such as `lrvx::IRiskManager` |
+| `lrvx.Runner` | A function of a `lrvx::Signal`. The hooks belong to `lrvx::SignalPath`, which the synchronous runner and the live engine behind `threaded=True` share |
+| `lrvx.BacktestRunner` | An object that implements the engine's own interface, such as `lrvx::IRiskManager` |
 
-A hook that should work in both needs both. The pieces are:
+`Executor` and the market data recorder are objects on both sides: `lrvx::IOrderExecutor` and `lrvx::IMarketDataRecorder`.
+
+The pieces of a hook are:
 
 ```
-1. Callback struct        include/lrvx/capi/lrvx_capi.h
-2. C++ implementation     src/capi/lrvx_capi.cpp
-3. Python class + bridge  python/hook_bindings.h
-4. C++ adapter            python/hook_bindings.h, namespace cxx_adapters
-5. Setters and class      python/strategy_bindings.h
+1. The place that fires it    include/lrvx/live/signal_path.h, src/live/signal_path.cpp
+2. Python class               python/hook_bindings.h
+3. Adapter for BacktestRunner python/hook_bindings.h, namespace cxx_adapters
+4. Setters and class          python/strategy_bindings.h
 ```
 
 In the snippets below `Xxx` stands for the name of the new hook.
 
-## Step 1: callback struct
+## Step 1: fire it in the core
 
-In [`include/lrvx/capi/lrvx_capi.h`](../../include/lrvx/capi/lrvx_capi.h):
-
-```cpp
-typedef void* LrvxXxxHandle;
-
-typedef void (*LrvxXxxOnEventFn)(void* user_data, const LrvxSignal* sig);
-
-typedef struct {
-  LrvxXxxOnEventFn on_event;
-  void* user_data;
-} LrvxXxxCallbacks;
-
-LrvxXxxHandle lrvx_xxx_create(LrvxXxxCallbacks callbacks);
-void lrvx_xxx_destroy(LrvxXxxHandle xxx);
-void lrvx_runner_set_xxx(LrvxRunnerHandle runner, LrvxXxxHandle xxx);
-void lrvx_live_engine_set_xxx(LrvxLiveEngineHandle engine, LrvxXxxHandle xxx);
-```
-
-`lrvx.Runner` is the synchronous runner by default and the live engine with `threaded=True`, so a hook needs both setters.
-
-## Step 2: C++ implementation
-
-In [`src/capi/lrvx_capi.cpp`](../../src/capi/lrvx_capi.cpp), create and destroy go through
-[`TrackerRegistry`](../../src/capi/tracker_ownership.h), not `new`/`delete` directly:
+For everything that looks at a signal the place is `SignalPath`: a pre-trade gate is asked in `passesGates()`, an observer is called at the end of `send()`, and the order goes to the executor in between. A new observer is a slot, a setter and a call:
 
 ```cpp
-struct LrvxXxxImpl {
-  LrvxXxxCallbacks cb;
-};
-
-LrvxXxxHandle lrvx_xxx_create(LrvxXxxCallbacks callbacks) {
-  LRVX_CAPI_ENTER_NOHANDLE;
-  return static_cast<LrvxXxxHandle>(
-      TrackerRegistry<LrvxXxxImpl>::create(LrvxXxxImpl{callbacks}));
-  LRVX_CAPI_LEAVE;
-}
-
-void lrvx_xxx_destroy(LrvxXxxHandle xxx) {
-  LRVX_CAPI_ENTER_DESTROY(xxx);
-  TrackerRegistry<LrvxXxxImpl>::destroy(static_cast<LrvxXxxImpl*>(xxx));
-  LRVX_CAPI_LEAVE_VOID;
-}
-```
-
-The `LRVX_CAPI_ENTER_*` / `LRVX_CAPI_LEAVE*` macros catch every exception and reject a null handle. Every function of this layer uses them.
-
-Then **wire the hook into the place that fires it**, a class of the core. For everything that looks at a signal that is `lrvx::SignalPath` (`include/lrvx/live/signal_path.h`), which `Runner` and `LiveEngine` share: a pre-trade gate like RiskManager is asked in `passesGates()`, a post-emission observer like PnLTracker is called at the end of `send()`, and emitted orders go to the executor in between. The setter of the C layer wraps the callbacks in the function or interface that class takes; see `toGate`, `toObserver` and `CapiMarketDataRecorder` in `lrvx_capi.cpp`.
-
-### Ownership: why a bare atomic pointer is not enough
-
-A hook fired from `SignalPath::send()` is reachable from the live engine's consumer threads.
-`lrvx_xxx_destroy()` can run on a completely different thread, at any moment, including the moment a
-consumer thread is in the middle of calling into the hook. Detaching first
-(`lrvx_runner_set_xxx(runner, NULL)`) only stops *future* dispatches from picking the hook up; it does
-nothing for one already in flight.
-
-So both sides hold a strong reference. `TrackerRegistry<T>` (`tracker_ownership.h`) keeps the one that
-`create()` made and `destroy()` drops, and `lrvx::Attached<T>` (`include/lrvx/live/attached.h`) keeps
-the one that fires:
-
-```cpp
+// signal_path.h
+void setXxx(Observer observer);
 Attached<Observer> _xxx;
 
-void SignalPath::send(...) {
-  // get() returns a strong reference that keeps the object alive for the
-  // rest of this scope, no matter what destroy() does concurrently.
-  if (const auto xxx = _xxx.get()) {
-    (*xxx)(signal);
-  }
+// signal_path.cpp
+void SignalPath::setXxx(Observer observer)
+{
+  _xxx.exchange(slotValue(std::move(observer)));
+}
+
+void SignalPath::send(const Signal& signal, const Observer& onSignal)
+{
+  ...
+  notify(_xxx, signal);
 }
 ```
 
-A hook with a lifecycle (`start` / `stop`) goes into an `AttachedSubsystem<T>`: attached to a running
-host it is started at once, and replacing it stops the previous one.
+A C++ strategy can use the hook from here on: `runner.signals().setXxx(...)`. Test it in `tests/test_signal_path.cpp`.
 
-## Step 3: Python class and bridge
+### Ownership: why a bare pointer is not enough
+
+`send()` runs on the consumer threads of the live engine, and a setter can run on any other thread at any moment, including the moment a consumer is inside the hook. So the slot is a `lrvx::Attached<T>` (`include/lrvx/live/attached.h`), and whoever fires the hook takes a strong reference first:
+
+```cpp
+// get() keeps the object alive for the rest of this scope, no matter who
+// swaps it out meanwhile.
+if (const auto xxx = _xxx.get())
+{
+  (*xxx)(signal);
+}
+```
+
+A hook with a lifecycle (`start` / `stop`) goes into an `AttachedSubsystem<T>`: attached to a running host it is started at once, and replacing it stops the previous one.
+
+## Step 2: Python class
 
 In [`python/hook_bindings.h`](../../python/hook_bindings.h):
 
 ```cpp
-class PyXxx {
+class PyXxx
+{
  public:
-  virtual ~PyXxx() = default;
-  virtual void on_event(const PySignal& /*sig*/) {}
-};
-
-class PyXxxTrampoline : public PyXxx {
- public:
-  using PyXxx::PyXxx;
-  void on_event(const PySignal& sig) override {
-    PYBIND11_OVERRIDE(void, PyXxx, on_event, sig);
-  }
-};
-
-// The bridge: takes the GIL, contains a Python exception.
-inline void xxxOnEventBridge(void* ud, const LrvxSignal* sig) {
-  auto* py = static_cast<PyXxx*>(ud);
-  invokeUnderGil([&] { py->on_event(pySignalFromC(sig)); });
-}
-
-// RAII over the handle.
-class PyXxxOwner {
-  std::shared_ptr<PyXxx> _delegate;
-  LrvxXxxHandle _handle{nullptr};
- public:
-  explicit PyXxxOwner(std::shared_ptr<PyXxx> d) : _delegate(std::move(d)) {
-    LrvxXxxCallbacks cb{};
-    cb.on_event = xxxOnEventBridge;
-    cb.user_data = _delegate.get();
-    _handle = lrvx_xxx_create(cb);
-  }
-  ~PyXxxOwner() { if (_handle) lrvx_xxx_destroy(_handle); }
-  LrvxXxxHandle handle() const noexcept { return _handle; }
+  void on_event(const PySignal& /*signal*/) {}
 };
 ```
 
-### Important rules
+Its methods are what `super()` gets to: they do nothing, or give the default answer of a gate. The engine never calls them. It calls the method of the Python object by name, with `callHook` from [`python/handler_call.h`](../../python/handler_call.h). There is no trampoline class: `PYBIND11_OVERRIDE` takes a call that arrives while the same method runs for one through `super()`, and an event caused inside the hook would be lost.
 
-1. **Acquire the GIL.** Use the `invokeUnderGil` helper. Live engine callbacks fire from C++ consumer threads where the GIL is *not* held.
-2. **Never let a Python exception out of the bridge.** The helper catches it and sends its text to the engine log. Letting an exception unwind through a C frame is undefined behaviour.
-3. **A gate that did not answer denies.** Start with `uint8_t result = kGateDenied;` and set it inside the lambda, as `riskAllowBridge` does. A callable that raised then drops the signal.
-4. **Hold a `shared_ptr` to the user object.** The handle does not own it, and the user's Python object must outlive the handle. `std::shared_ptr<PyXxx>` is also the holder type in the pybind11 class registration.
+`observerOf()` and `gateOf()` in the same header turn a hook into the function `SignalPath` takes. They take the GIL, contain what Python raises and hold the hook, so an observer or a gate of a live runner needs nothing more.
 
-## Step 4: adapter for BacktestRunner
+### Rules for a call into Python
 
-`BacktestRunner` is a C++ class and takes the engine's interfaces. In `namespace cxx_adapters` of the same header, derive from the interface and call the Python object under the same helper:
+1. **Take the GIL.** Use the `invokeUnderGil` helper. The live engine calls from C++ threads, where the GIL is *not* held.
+2. **Never let a Python exception out.** The helper catches it and sends its text to the engine log. An exception that unwinds into the engine leaves an event half delivered, and on one of the engine's threads it ends the process.
+3. **A gate that did not answer denies.** Start with `bool allowed = false;` and set it inside the lambda, as `gateOf` does. A callable that raised then drops the signal.
+4. **Hold a `shared_ptr` to the hook.** `std::shared_ptr<PyXxx>` is also the holder type in the pybind11 class registration. It does not keep the Python half of the object alive; `py::keep_alive<1, 2>()` on the setter does.
+
+## Step 3: adapter for BacktestRunner
+
+`BacktestRunner` takes the engine's interfaces. In `namespace cxx_adapters`, derive from the interface and call the Python object under the same helper:
 
 ```cpp
-class PyXxxCxxAdapter : public lrvx::IXxx {
+class PyXxxCxxAdapter : public lrvx::IXxx
+{
  public:
   explicit PyXxxCxxAdapter(std::shared_ptr<PyXxx> delegate) : _delegate(std::move(delegate)) {}
-  void onEvent(const lrvx::Order& order) override {
-    invokeUnderGil([&] { _delegate->on_event(pySignalFromOrder(order)); });
+  void onEvent(const lrvx::Order& order) override
+  {
+    invokeUnderGil([&] { callHook(_delegate, "on_event", pySignalFromOrder(order)); });
   }
 
  private:
@@ -183,17 +122,25 @@ class PyXxxCxxAdapter : public lrvx::IXxx {
 };
 ```
 
-## Step 5: setters and registration
+## Step 4: setters and registration
 
 In [`python/strategy_bindings.h`](../../python/strategy_bindings.h):
 
-- `set_xxx` on `PyStrategyRunner` and `PyLiveEngine`. Each owns a `PyXxxOwner` and passes its handle to the setter from step 1. `None` detaches.
-- `set_xxx` on `PyRunner`, which forwards to whichever of the two is in use.
-- `set_xxx` on `PyBacktestRunner`, which owns the adapter from step 4.
+- `set_xxx` on `PyRunner`, for both kinds of live runner:
+
+```cpp
+void set_xxx(std::shared_ptr<PyXxx> hook)
+{
+  signals().setXxx(cxx_adapters::observerOf(std::move(hook), "on_event", "Xxx.on_event"));
+}
+```
+
+- `set_xxx` on `PyBacktestRunner`, which owns the adapter from step 3.
+- The setters are registered with `py::keep_alive<1, 2>()`. `None` detaches.
 - The class itself, in the registration block:
 
 ```cpp
-py::class_<lrvx::PyXxx, lrvx::PyXxxTrampoline, std::shared_ptr<lrvx::PyXxx>>(m, "Xxx")
+py::class_<lrvx::PyXxx, std::shared_ptr<lrvx::PyXxx>>(m, "Xxx")
     .def(py::init<>())
     .def("on_event", &lrvx::PyXxx::on_event, py::arg("signal"));
 ```
@@ -214,10 +161,10 @@ Follow the existing cases in [`python/tests/test_hooks.py`](../../python/tests/t
 
 ## Checklist
 
-- [ ] Callback struct, create, destroy and setters in `lrvx_capi.h`
-- [ ] C++ implementation wired into the right firing point, held by `Attached` / `AttachedSubsystem`
-- [ ] Python class, trampoline, bridge and owner in `hook_bindings.h`
-- [ ] C++ adapter, if `BacktestRunner` takes the hook
-- [ ] Setters and class registration in `strategy_bindings.h`
+- [ ] Slot, setter and call in the core, held by `Attached` / `AttachedSubsystem`
+- [ ] A C++ test next to the ones of `SignalPath`
+- [ ] Python class in `hook_bindings.h`
+- [ ] Adapter, if `BacktestRunner` takes the hook
+- [ ] Setters with `py::keep_alive<1, 2>()` and class registration in `strategy_bindings.h`
 - [ ] Tests in `python/tests/`
 - [ ] `scripts/gen_pyi_stubs.py` run, stubs committed; then the generators from the [docs sync chain](ci-pipeline.md#the-docs-sync-chain)

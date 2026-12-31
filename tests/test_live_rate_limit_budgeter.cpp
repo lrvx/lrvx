@@ -86,7 +86,7 @@ TEST(LiveRateLimitBudgeter, PerStrategyQuotaIsolatesGreedyStrategy)
   EXPECT_EQ(b.tryAcquire(1, Action::Submit, 12), Decision::ALLOW);
   EXPECT_EQ(b.tryAcquire(1, Action::Submit, 13), Decision::REJECT_STRATEGY);
 
-  // Другая стратегия живёт на общем бюджете свободно.
+  // Another strategy trades freely on the shared budget.
   EXPECT_EQ(b.tryAcquire(2, Action::Submit, 14), Decision::ALLOW);
 
   // Cancels bypass the strategy quota by default.
