@@ -33,12 +33,15 @@
  *    the counterparty's PossDup replay closes it. The acceptor does the same,
  *    for the same reason: applying an execution report out of order tells the
  *    strategy a fill happened that has not happened yet, and the peer has to
- *    resend regardless.
+ *    resend regardless. Their 35=2 is the exception: it is served from above
+ *    the hole, or two sides that each lost a message would wait for each other.
  *  - Unknown MsgType: an in-sequence message whose 35 is outside what a client
  *    session speaks (admin 0/1/2/3/4/5/A/j, application 8/9) is answered --
  *    35=j when it is an application type we decline, 35=3 when the session
  *    layer could not make sense of it. Never a silent swallow.
- *  - Logout (35=5) carries its reason in 58, in both directions.
+ *  - Logout (35=5) carries its reason in 58, in both directions. Between ours
+ *    and the answer to it the inbound side still works: the counterparty sent
+ *    those reports before it read the Logout.
  *
  * Restart: the two sequence counters (our next outbound 34, the next inbound
  * 34 we expect) persist through FixInitiatorSidecar with the same durability
@@ -64,6 +67,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -91,7 +96,7 @@ struct FixInitiatorConfig
   std::optional<bool> cancelOnDisconnect{};
   // No Logon reply within this and the session is over: an acceptor that
   // accepts the TCP connection and never answers is indistinguishable from a
-  // hang otherwise.
+  // hang otherwise. The answer to our Logout is waited for as long.
   int64_t logonTimeoutNs{10'000'000'000};
   // How many application messages stay replayable for a counterparty's
   // ResendRequest. Older ones gap-fill.
@@ -205,12 +210,14 @@ enum class SessionDownReason : uint8_t
 {
   Connecting,       // Logon sent, no reply yet
   Refused,          // never reached a working session: the Logon could not be
-                    // sent, the reply never came within logonTimeoutNs, or a
-                    // pre-Logon reply made no sense
+                    // sent, the reply never came within logonTimeoutNs, the
+                    // connection closed before it, or a pre-Logon reply made
+                    // no sense
   LogonRejected,    // the counterparty answered Logon with an explicit
                     // Logout; text carries their reason (tag 58)
   Lost,             // the session was up and is now down: Logout exchanged,
-                    // ours or theirs, or a sequence fault after Logon
+                    // ours or theirs, the connection closed, or a sequence
+                    // fault after Logon
   HeartbeatMissed,  // our TestRequest went unanswered past the grace window
 };
 
@@ -243,7 +250,7 @@ class FixInitiator
 
   explicit FixInitiator(FixInitiatorConfig cfg = {}) : cfg_(std::move(cfg))
   {
-    hbNs_ = static_cast<int64_t>(cfg_.heartBtIntSec) * 1'000'000'000LL;
+    hbNs_ = proposedHeartBtNs();
   }
 
   void setSend(SendFn fn) { send_ = std::move(fn); }
@@ -277,7 +284,7 @@ class FixInitiator
   }
 
   const FixInitiatorConfig& config() const noexcept { return cfg_; }
-  bool loggedOn() const noexcept { return loggedOn_; }
+  bool loggedOn() const noexcept { return stage_.load(std::memory_order_acquire) == Stage::Up; }
   uint32_t negotiatedHeartBtIntSec() const noexcept
   {
     return static_cast<uint32_t>(hbNs_ / 1'000'000'000LL);
@@ -288,13 +295,13 @@ class FixInitiator
   bool connect(int64_t nowNs)
   {
     std::lock_guard<std::mutex> lk(m_);
-    loggedOn_ = false;
     logoutSent_ = false;
     testReqPending_ = false;
     gapPending_ = false;
     lastInNs_ = nowNs;
     lastOutNs_ = nowNs;
     logonSentNs_ = nowNs;
+    hbNs_ = proposedHeartBtNs();  // what the last session agreed on ended with it
     if (cfg_.resetSeqNumOnLogon)
     {
       // 141=Y restarts BOTH directions at 1, so the retained log of the old
@@ -319,12 +326,18 @@ class FixInitiator
     // a dead socket; one that went out just has no reply yet.
     setSessionDown(sent ? SessionDownReason::Connecting : SessionDownReason::Refused,
                    sent ? std::string{} : std::string{"Logon could not be sent"}, nowNs);
+    if (sent)
+    {
+      stage_ = Stage::LogonSent;
+    }
     return sent;
   }
 
   // ---- application sends ----
-  // Each allocates the next outbound 34, encodes, retains the bare body for a
-  // future resend, and writes. False = not logged on, or the write failed.
+  // Each allocates the next outbound 34, encodes, writes, and retains the bare
+  // body for a future resend. False = not sent, and it never will be: not
+  // logged on, an order type FIX 4.4 has no value for, or the write failed. A
+  // failed write keeps its 34, which a ResendRequest gets back as a GapFill.
   bool submit(const NewOrderRequest& o, int64_t nowNs) { return sendApp(ClientCodec::encode(o), nowNs); }
   bool cancel(const CancelRequest& c, int64_t nowNs) { return sendApp(ClientCodec::encode(c), nowNs); }
   bool replace(const CancelReplaceRequest& r, int64_t nowNs)
@@ -332,11 +345,32 @@ class FixInitiator
     return sendApp(ClientCodec::encode(r), nowNs);
   }
 
-  // Close the session with a reason the counterparty can read in tag 58.
+  // Close the session with a reason the counterparty can read in tag 58. Keep
+  // feeding onFrame() until it answers Disconnect: what the counterparty sent
+  // before it read the Logout is still delivered. False = nothing was sent; with
+  // no session to close the reason it went down for stands.
   bool logout(const std::string& reason, int64_t nowNs)
   {
     std::lock_guard<std::mutex> lk(m_);
+    if (stage_ == Stage::Down)
+    {
+      return false;
+    }
     return logoutLocked(reason, nowNs);
+  }
+
+  // The transport is gone, with or without a Logout. A reason the session
+  // already went down for stands.
+  void disconnected(const std::string& reason, int64_t nowNs)
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    const Stage was = stage_;
+    if (was == Stage::Up || was == Stage::LogonSent)
+    {
+      setSessionDown(was == Stage::Up ? SessionDownReason::Lost : SessionDownReason::Refused,
+                     reason, nowNs);
+    }
+    stage_ = Stage::Down;
   }
 
   // One complete inbound FIX message.
@@ -363,7 +397,7 @@ class FixInitiator
   bool onTick(int64_t nowNs)
   {
     std::lock_guard<std::mutex> lk(m_);
-    if (!loggedOn_)
+    if (stage_ == Stage::LogonSent)
     {
       if (nowNs - logonSentNs_ < cfg_.logonTimeoutNs)
       {
@@ -371,6 +405,14 @@ class FixInitiator
       }
       setSessionDown(SessionDownReason::Refused, "Logon reply timed out", nowNs);
       return false;
+    }
+    if (stage_ != Stage::Up)
+    {
+      return stage_ == Stage::LogoutSent && nowNs - logoutSentNs_ < cfg_.logonTimeoutNs;
+    }
+    if (hbNs_ == 0)
+    {
+      return true;  // HeartBtInt 0: this session has no heartbeats to send or miss
     }
     if (nowNs - lastOutNs_ >= hbNs_)
     {
@@ -395,12 +437,28 @@ class FixInitiator
   }
 
  private:
+  enum class Stage : uint8_t
+  {
+    Down,
+    LogonSent,
+    Up,
+    LogoutSent,  // ours is out: nothing new is sent, inbound still counts
+  };
+
+  // How often an open hole is asked for again when HeartBtInt is 0.
+  static constexpr int64_t kResendRetryNs = 30'000'000'000;
+
   struct Logged
   {
     uint64_t seq;
     std::string bare;  // the bare encoding, header injected fresh at each send
     int64_t tsNs;      // first transmission, for OrigSendingTime (122)
   };
+
+  int64_t proposedHeartBtNs() const
+  {
+    return static_cast<int64_t>(cfg_.heartBtIntSec) * 1'000'000'000LL;
+  }
 
   Verdict onFrameLocked(const std::string& msg, int64_t nowNs, InboundReport& report,
                         bool& haveReport)
@@ -413,9 +471,13 @@ class FixInitiator
       // either, and the gap machinery recovers the hole it leaves.
       return Verdict::Handled;
     }
+    if (stage_ == Stage::Down)
+    {
+      return Verdict::Disconnect;
+    }
     Fields f = parseFields(msg);
     const std::string type = fieldStr(f, 35);
-    if (!loggedOn_)
+    if (stage_ == Stage::LogonSent)
     {
       if (type == "5")
       {
@@ -458,11 +520,16 @@ class FixInitiator
     if (seq > seq_.expectedIn)
     {
       // The hole. Ask for a replay and drop everything above it; a TestRequest
-      // is still answered so liveness survives an open gap.
+      // is still answered so liveness survives an open gap, and a ResendRequest
+      // is still served because their hole may be what keeps ours open.
       requestResend(nowNs);
       if (type == "1")
       {
         heartbeatReply(f, nowNs);
+      }
+      else if (type == "2")
+      {
+        serveResend(f, nowNs);
       }
       return Verdict::Handled;
     }
@@ -486,11 +553,12 @@ class FixInitiator
     }
     if (type == "5")
     {
-      if (!logoutSent_)
+      if (logoutSent_)
       {
-        logoutSent_ = true;
-        sendAdminLocked("5", {}, nowNs);  // confirming Logout
+        return Verdict::Disconnect;  // the answer to ours, which gave the reason
       }
+      logoutSent_ = true;
+      sendAdminLocked("5", {}, nowNs);  // confirming Logout
       // The session was up: this is a session loss, not a Logon-time refusal.
       setSessionDown(SessionDownReason::Lost, fieldStr(f, 58), nowNs);
       return Verdict::Disconnect;
@@ -535,19 +603,17 @@ class FixInitiator
   Verdict onLogonReply(Fields& f, int64_t nowNs)
   {
     // The acceptor's HeartBtInt governs: it answers with the interval it will
-    // actually keep, which may not be the one we proposed.
+    // actually keep, which may not be the one we proposed. 0 is an answer too:
+    // no heartbeats in either direction.
     const std::string hbStr = fieldStr(f, 108);
-    if (!hbStr.empty())
+    if (!hbStr.empty() && hbStr.find_first_not_of("0123456789") == std::string::npos)
     {
-      const long hb = std::atol(hbStr.c_str());
-      if (hb > 0)
-      {
-        hbNs_ = static_cast<int64_t>(hb) * 1'000'000'000LL;
-      }
+      const uint64_t hb = std::min<uint64_t>(std::strtoull(hbStr.c_str(), nullptr, 10), INT32_MAX);
+      hbNs_ = static_cast<int64_t>(hb) * 1'000'000'000LL;
     }
     const uint64_t seq = fieldU64(f, 34);
     const bool theyReset = fieldStr(f, 141) == "Y";
-    loggedOn_ = true;
+    stage_ = Stage::Up;
     if (theyReset)
     {
       // They restarted their outbound direction. Take their 34 as the truth
@@ -663,7 +729,7 @@ class FixInitiator
 
   void requestResend(int64_t nowNs)
   {
-    if (gapPending_ && nowNs - lastGapReqNs_ < hbNs_)
+    if (gapPending_ && nowNs - lastGapReqNs_ < (hbNs_ > 0 ? hbNs_ : kResendRetryNs))
     {
       return;  // at most one 35=2 per HeartBtInt while the hole stays open
     }
@@ -690,11 +756,17 @@ class FixInitiator
       return true;
     }
     logoutSent_ = true;
-    // A session that never reached loggedOn_ was never up to lose: whatever
-    // sent us here before that point is a Refused-class failure to raise the
-    // session, not a Lost one. Once up, our own Logout is as much a loss of
-    // the session as one the counterparty sends.
-    setSessionDown(loggedOn_ ? SessionDownReason::Lost : SessionDownReason::Refused, reason, nowNs);
+    // A session that never came up has nothing to lose: whatever sent us here
+    // before that point is a Refused-class failure to raise the session, not a
+    // Lost one. Once up, our own Logout is as much a loss of the session as one
+    // the counterparty sends.
+    const bool wasUp = stage_ == Stage::Up;
+    setSessionDown(wasUp ? SessionDownReason::Lost : SessionDownReason::Refused, reason, nowNs);
+    if (wasUp)
+    {
+      stage_ = Stage::LogoutSent;
+      logoutSentNs_ = nowNs;
+    }
     return sendAdminLocked("5", {{58, reason}}, nowNs);
   }
 
@@ -718,20 +790,26 @@ class FixInitiator
   bool sendApp(const std::string& bare, int64_t nowNs)
   {
     std::lock_guard<std::mutex> lk(m_);
-    if (!loggedOn_ || !send_ || bare.empty())
+    if (stage_ != Stage::Up || !send_ || bare.empty())
     {
       return false;
     }
     const uint64_t s = seq_.nextOut++;
     noteSeq();
     lastOutNs_ = nowNs;
+    if (!send_(ClientCodec::reframe(bare, s, cfg_.senderCompId, cfg_.targetCompId,
+                                    sendingTime(nowNs))))
+    {
+      // Not logged: the caller is told it was not sent, so a replay after a
+      // reconnect must not put it on the market.
+      return false;
+    }
     log_.push_back(Logged{s, bare, nowNs});
     while (log_.size() > cfg_.resendLogCapacity)
     {
       log_.pop_front();
     }
-    return send_(ClientCodec::reframe(bare, s, cfg_.senderCompId, cfg_.targetCompId,
-                                      sendingTime(nowNs)));
+    return true;
   }
 
   void noteSeq()
@@ -745,13 +823,11 @@ class FixInitiator
   void setSessionDown(SessionDownReason reason, const std::string& text, int64_t nowNs)
   {
     // Every path that reports why the session is down is, definitionally, a
-    // path where the session is no longer up. Clearing loggedOn_ here --
-    // instead of at each of the four call sites (EOF/write failure via
-    // logout(), HeartbeatMissed, counterparty Logout) -- is what keeps a
-    // future fifth path from repeating the same miss: a caller judging
-    // reachability by loggedOn() would otherwise keep sending into a socket
-    // this object already knows is gone.
-    loggedOn_ = false;
+    // path where the session is no longer up. Leaving Stage::Up here, instead
+    // of at each call site, is what keeps a future path from repeating the same
+    // miss: a caller judging reachability by loggedOn() would otherwise keep
+    // sending into a socket this object already knows is gone.
+    stage_ = Stage::Down;
     sessionDown_ = SessionDown{reason, nowNs, text};
   }
 
@@ -781,9 +857,10 @@ class FixInitiator
   int64_t lastInNs_{0};
   int64_t lastOutNs_{0};
   int64_t logonSentNs_{0};
+  int64_t logoutSentNs_{0};
   int64_t testReqNs_{0};
   int64_t lastGapReqNs_{0};
-  bool loggedOn_{false};
+  std::atomic<Stage> stage_{Stage::Down};  // written under m_, read without it by loggedOn()
   bool logoutSent_{false};
   bool testReqPending_{false};
   bool gapPending_{false};

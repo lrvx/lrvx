@@ -13,9 +13,13 @@ Smart order routing across multiple exchanges.
     `lrvx::IRoutableExecutor`:
 
     ```cpp
-    virtual void submit(SymbolId, Side, Price, Quantity, OrderId) = 0;
-    virtual void cancel(OrderId) = 0;
+    virtual bool submit(SymbolId, Side, Price, Quantity, OrderId) = 0;
+    virtual bool cancel(OrderId) = 0;
     ```
+
+    Both return `false` when the action did not leave and never will. An
+    executor that cannot tell returns `true`: after a `false` the router may
+    give the same order to another exchange.
 
     `execution/abstract_executor.h` declares the full executor interface,
     `lrvx::IOrderExecutor` (`submitOrder`, `cancelOrder`, `cancelAllOrders`,
@@ -49,7 +53,8 @@ enum class FailoverPolicy : uint8_t {
 enum class RoutingError : uint8_t {
   Success = 0,
   NoExecutor,
-  ExchangeDisabled
+  ExchangeDisabled,
+  NotSent  // the executor answered false: the action never left
 };
 
 // The router's own narrow order sink. Deliberately NOT the
@@ -63,9 +68,11 @@ public:
 
   // Price and Quantity, not two int64_t raws: a swapped pair on the order
   // path is unrecoverable, so it is a compile error instead.
-  virtual void submit(SymbolId symbol, Side side, Price price,
+  // False = the order did not leave and never will.
+  virtual bool submit(SymbolId symbol, Side side, Price price,
                       Quantity quantity, OrderId orderId) = 0;
-  virtual void cancel(OrderId orderId) = 0;
+  // False = no cancel left, and the order may still be working.
+  virtual bool cancel(OrderId orderId) = 0;
 };
 
 template <size_t MaxExchanges = 4>
@@ -151,11 +158,18 @@ router.routeTo(exchangeId, symbol, side, price, quantity, orderId);
 
 ### Reject (Default)
 
-Returns `RoutingError::NoExecutor` or `RoutingError::ExchangeDisabled` if the target exchange is unavailable.
+Returns `RoutingError::NoExecutor` or `RoutingError::ExchangeDisabled` if the target exchange is unavailable, and
+`RoutingError::NotSent` if its executor could not send the order.
 
 ### FailoverToBest
 
-If the target exchange is unavailable, routes to the best available exchange.
+If the target exchange is unavailable, routes to the best available exchange. If its executor could not send the
+order, for example because a FIX session is down, the other enabled exchanges are tried in index order, each once.
+`NotSent` means that none of them sent it.
+
+A refusal of one executor is not the end of the order. `RateLimitedExecutor` calls its `onReject` when its budget is
+spent, and the router may then send the same order to another exchange. Do not mark the order as rejected in that
+callback: what became of it is in the answer of `route()`.
 
 ```cpp
 router.setFailoverPolicy(FailoverPolicy::FailoverToBest);
@@ -197,6 +211,8 @@ if (err == RoutingError::Success) {
   std::cout << "No executor available\n";
 } else if (err == RoutingError::ExchangeDisabled) {
   std::cout << "Exchange disabled\n";
+} else if (err == RoutingError::NotSent) {
+  std::cout << "Not sent: the order is not at any exchange\n";
 }
 ```
 
@@ -219,6 +235,7 @@ All routing methods return `RoutingError`:
 | `Success` | Order successfully routed |
 | `NoExecutor` | No executor registered for selected exchange |
 | `ExchangeDisabled` | Exchange is disabled via `setEnabled(false)` |
+| `NotSent` | The executor could not send the order, or the cancel. A cancel that was not sent leaves the order working |
 
 ## Performance
 

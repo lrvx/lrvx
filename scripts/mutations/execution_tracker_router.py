@@ -615,8 +615,8 @@ MUTATIONS: list[Mutation] = [
         build="build",
         test="OrderRouterTypedTest.RouteCarriesPriceAndQuantityRawUnchanged",
         edits=[Edit(
-            old="    targetExecutor->submit(symbol, side, price, quantity, orderId);\n    return RoutingError::Success;\n  }\n\n  RoutingError routeTo(",
-            new="    targetExecutor->submit(symbol, side, Price::fromRaw(quantity.raw()), Quantity::fromRaw(price.raw()), orderId);\n    return RoutingError::Success;\n  }\n\n  RoutingError routeTo(",
+            old="    bool sent = targetExecutor->submit(symbol, side, price, quantity, orderId);\n",
+            new="    bool sent = targetExecutor->submit(symbol, side, Price::fromRaw(quantity.raw()), Quantity::fromRaw(price.raw()), orderId);\n",
         )],
     ),
     Mutation(
@@ -627,8 +627,8 @@ MUTATIONS: list[Mutation] = [
         build="build",
         test="OrderRouterTypedTest.RouteToCarriesPriceAndQuantityRawUnchanged",
         edits=[Edit(
-            old="    targetExecutor->submit(symbol, side, price, quantity, orderId);\n    return RoutingError::Success;\n  }\n\n  RoutingError cancelOn(",
-            new="    targetExecutor->submit(symbol, side, Price::fromRaw(quantity.raw()), Quantity::fromRaw(price.raw()), orderId);\n    return RoutingError::Success;\n  }\n\n  RoutingError cancelOn(",
+            old="    return targetExecutor->submit(symbol, side, price, quantity, orderId) ? RoutingError::Success\n",
+            new="    return targetExecutor->submit(symbol, side, Price::fromRaw(quantity.raw()), Quantity::fromRaw(price.raw()), orderId) ? RoutingError::Success\n",
         )],
     ),
 ]
