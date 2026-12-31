@@ -990,7 +990,11 @@ def _misread_by_cryptocom(market: Market, order: Trigger,
     level = next((_number(params[name]) for name in ("stopPrice", "triggerPrice", "ref_price")
                   if _has(params, name)), None)
     if level is None:
-        return None
+        # The other two words say which it is themselves, and ccxt reads this one first.
+        stop = _has(params, "stopLossPrice")
+        if order.take_profit:
+            return _NOT_A_TAKE_PROFIT if stop else None
+        return _NOT_A_STOP if _has(params, "takeProfitPrice") and not stop else None
     # ccxt tells the two apart by the limit price, which a market order does not have.
     below = order.price is not None and order.price < level
     if (below == (order.side == "buy")) == order.take_profit:
@@ -1022,15 +1026,18 @@ def _misread_by_interactive_brokers(market: Market, order: Trigger,
 
 def _misread_by_dydx(market: Market, order: Trigger,
                      params: Mapping[str, Any]) -> Optional[str]:
-    if not _has(params, "stopPrice", "triggerPrice"):
-        return None
-    if order.take_profit:
-        return _NOT_A_TAKE_PROFIT
+    stop = _has(params, *_STOPS)
+    if not stop and not _has(params, "takeProfitPrice"):
+        return _LEVEL_IS_NOT_READ
+    if stop == order.take_profit:
+        return _NOT_A_TAKE_PROFIT if stop else _NOT_A_STOP
     return _LIMIT_FOR_MARKET if order.price is None else None
 
 
 def _misread_by_bullish(market: Market, order: Trigger,
                         params: Mapping[str, Any]) -> Optional[str]:
+    if _is_not_read(params, "stopPrice", "triggerPrice"):
+        return _LEVEL_IS_NOT_READ
     if not _has(params, "triggerPrice") or _has(params, "type"):
         return None
     if order.take_profit:
