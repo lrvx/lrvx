@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <vector>
 
@@ -350,14 +351,14 @@ TYPED_TEST(SelfTradeSweep, ThePublicBookFollowsADecrement)
       v.eng.openContinuous();
     }
 
-    MarketDataPublisher<> md([](const MdMessage&) {}, px(0.01), SYM);
+    auto md = std::make_unique<MarketDataPublisher<>>([](const MdMessage&) {}, px(0.01), SYM);
     for (const auto& e : v.ev)
     {
-      md.onEvent(e, 0);
+      md->onEvent(e, 0);
     }
     EXPECT_EQ(v.eng.book().find(1)->leaves, qty(7));
-    EXPECT_EQ(md.book().askAtPrice(px(100)), qty(7)) << (auction ? "auction" : "continuous");
-    EXPECT_EQ(md.book().bidAtPrice(px(100)), qty(0)) << (auction ? "auction" : "continuous");
+    EXPECT_EQ(md->book().askAtPrice(px(100)), qty(7)) << (auction ? "auction" : "continuous");
+    EXPECT_EQ(md->book().bidAtPrice(px(100)), qty(0)) << (auction ? "auction" : "continuous");
   }
 }
 
