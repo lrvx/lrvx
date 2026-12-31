@@ -2269,7 +2269,7 @@ const SimulatedExecutor::PendingReplace* SimulatedExecutor::findComing(OrderId o
   // The one accepted last is applied first.
   for (const PendingReplace* accepted : _acceptedReplaces | std::views::reverse)
   {
-    if (accepted->newOrder.id == orderId && accepted->orderId != orderId)
+    if (accepted->newOrder.id == orderId)
     {
       return accepted;
     }
@@ -2277,7 +2277,7 @@ const SimulatedExecutor::PendingReplace* SimulatedExecutor::findComing(OrderId o
   const PendingReplace* first = nullptr;
   for (const PendingReplace& replace : _pendingReplaces)
   {
-    if (replace.newOrder.id == orderId && replace.orderId != orderId &&
+    if (replace.newOrder.id == orderId &&
         (first == nullptr || replace.ackAtNs < first->ackAtNs))
     {
       first = &replace;
