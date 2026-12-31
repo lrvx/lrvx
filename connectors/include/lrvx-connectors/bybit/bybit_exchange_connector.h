@@ -172,13 +172,6 @@ class BybitExchangeConnector : public IExchangeConnector
   // stop() and built again by the next start().
   std::unique_ptr<IWebSocketClient> makePublicClient() const;
 
-  // Advances the per-order fill watermark to the venue's cumulative filled
-  // quantity and writes the increment into ev.fillQty. Returns false when a
-  // fill status brings no new quantity -- the same execution already reached
-  // the bus from the other private topic, and republishing it would double the
-  // position.
-  bool applyFillWatermark(OrderEvent& ev, Quantity cumulative);
-
   BybitConfig _config;
 
   BookUpdateBus* _bookUpdateBus;

@@ -56,6 +56,84 @@ std::optional<uint64_t> parseOrderLinkId(Value& d)
   }
   return util::parseUint64(sv.value_unsafe());
 }
+
+// The private topics send updatedTime and execTime as strings of milliseconds
+// ("1672364262457"), where the public ones send numbers. A time that cannot be
+// read leaves the event without one: the fill it stamps still has to arrive.
+template <typename Value>
+UnixNanos privateFrameTime(Value& d, std::string_view key)
+{
+  auto field = d[key];
+  if (field.error())
+  {
+    return {};
+  }
+  std::string_view text;
+  if (!field.get_string().get(text))
+  {
+    return msToUnixNs(util::parseInt64(text).value_or(0));
+  }
+  int64_t ms = 0;
+  return field.get_int64().get(ms) ? UnixNanos{} : msToUnixNs(ms);
+}
+
+template <typename Value>
+std::optional<Quantity> optionalQty(Value& d, std::string_view key)
+{
+  std::string_view text;
+  return d[key].get_string().get(text) ? std::nullopt : util::parseQty(text);
+}
+
+// The one kind of order whose size can be in the quote currency.
+template <typename Value>
+bool isSpotMarketOrder(Value& d)
+{
+  std::string_view category;
+  std::string_view type;
+  return !d["category"].get_string().get(category) && category == "spot" &&
+         !d["orderType"].get_string().get(type) && type == "Market";
+}
+
+// orderStatus of the order topic. Nullopt for a status this connector does not
+// know, which says nothing about whether the order still works.
+std::optional<OrderEventStatus> orderStatusFrom(std::string_view status)
+{
+  if (status == "New" || status == "Created")
+  {
+    return OrderEventStatus::SUBMITTED;
+  }
+  if (status == "PartiallyFilled")
+  {
+    return OrderEventStatus::PARTIALLY_FILLED;
+  }
+  if (status == "Filled")
+  {
+    return OrderEventStatus::FILLED;
+  }
+  // PartiallyFilledCanceled is spot's name for a cancel after a partial fill,
+  // Deactivated the end of a conditional order cancelled before its trigger.
+  if (status == "Cancelled" || status == "PartiallyFilledCanceled" || status == "Deactivated")
+  {
+    return OrderEventStatus::CANCELED;
+  }
+  if (status == "Rejected")
+  {
+    return OrderEventStatus::REJECTED;
+  }
+  if (status == "Expired")
+  {
+    return OrderEventStatus::EXPIRED;
+  }
+  if (status == "Untriggered")
+  {
+    return OrderEventStatus::PENDING_TRIGGER;
+  }
+  if (status == "Triggered")
+  {
+    return OrderEventStatus::TRIGGERED;
+  }
+  return std::nullopt;
+}
 }  // namespace
 
 // "30AUG24" -> 2024-08-30T00:00:00Z. Digits and the three-letter month are
@@ -827,23 +905,6 @@ void BybitExchangeConnector::handleMessage(std::string_view payload)
   }
 }
 
-bool BybitExchangeConnector::applyFillWatermark(OrderEvent& ev, Quantity cumulative)
-{
-  ev.fillQty = _reportedFill.advance(ev.order.id, cumulative);
-
-  const bool terminal =
-      (ev.status == OrderEventStatus::FILLED || ev.status == OrderEventStatus::CANCELED ||
-       ev.status == OrderEventStatus::REJECTED || ev.status == OrderEventStatus::EXPIRED);
-  if (terminal)
-  {
-    _reportedFill.complete(ev.order.id);
-  }
-
-  const bool isFill =
-      (ev.status == OrderEventStatus::PARTIALLY_FILLED || ev.status == OrderEventStatus::FILLED);
-  return !isFill || !ev.fillQty.isZero();
-}
-
 void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
 {
   static thread_local simdjson::ondemand::parser parser;
@@ -945,41 +1006,31 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           continue;
         }
         ev.order.price = *priceOpt;
-        ev.order.quantity = *qtyOpt;
+        // A spot market buy is given in the quote currency unless its marketUnit
+        // says otherwise, and the field can come back empty. Such a size is no
+        // quantity of the order; zero is "not known".
+        std::string_view marketUnit;
+        const bool hasUnit = d["marketUnit"].get_string().get(marketUnit) == simdjson::SUCCESS &&
+                             !marketUnit.empty();
+        const bool isInQuote = isSpotMarketOrder(d) &&
+                               (hasUnit ? marketUnit != "baseCoin" : ev.order.side == Side::BUY);
+        if (!isInQuote)
+        {
+          ev.order.quantity = *qtyOpt;
+        }
         ev.order.filledQuantity = Quantity::fromDouble(*filledOpt);
 
-        ev.exchangeTsNs = msToUnixNs(d["updatedTime"].get_int64().value());
-        ev.publishNs = nowMonoNanos();
+        ev.exchangeTsNs = privateFrameTime(d, "updatedTime");
 
-        std::string_view status = d["orderStatus"].get_string().value();
-        if (status == "New")
+        std::string_view statusText = d["orderStatus"].get_string().value();
+        const auto status = orderStatusFrom(statusText);
+        if (!status)
         {
-          ev.status = OrderEventStatus::SUBMITTED;
+          _logger->warn("[Bybit] Unknown orderStatus " + std::string(statusText) + ", order " +
+                        std::to_string(ev.order.id));
+          continue;
         }
-        else if (status == "PartiallyFilled")
-        {
-          ev.status = OrderEventStatus::PARTIALLY_FILLED;
-        }
-        else if (status == "Filled")
-        {
-          ev.status = OrderEventStatus::FILLED;
-        }
-        else if (status == "Cancelled")
-        {
-          ev.status = OrderEventStatus::CANCELED;
-        }
-        else if (status == "Rejected")
-        {
-          ev.status = OrderEventStatus::REJECTED;
-        }
-        else if (status == "Expired")
-        {
-          ev.status = OrderEventStatus::EXPIRED;
-        }
-        else
-        {
-          ev.status = OrderEventStatus::SUBMITTED;
-        }
+        ev.status = *status;
 
         // An increment the venue has not priced must not be published as a
         // fill. Price has no unset state, so a listener cannot tell "no price
@@ -992,12 +1043,18 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         // to ACCEPTED so nothing moves a position.
         const bool isFillStatus = (ev.status == OrderEventStatus::PARTIALLY_FILLED ||
                                    ev.status == OrderEventStatus::FILLED);
+        const bool isEnd =
+            (ev.status == OrderEventStatus::CANCELED || ev.status == OrderEventStatus::REJECTED ||
+             ev.status == OrderEventStatus::EXPIRED);
         const bool advancesFill =
             ev.order.filledQuantity.raw() > _reportedFill.reported(ev.order.id).raw();
         if (isFillStatus && advancesFill && !avgPriceReported)
         {
+          if (ev.status == OrderEventStatus::FILLED)
+          {
+            _reportedFill.expectTotal(ev.order.id, ev.order.filledQuantity);
+          }
           ev.status = OrderEventStatus::ACCEPTED;
-          ev.fillQty = Quantity{};
           ev.publishNs = nowMonoNanos();
           _orderBus->publish(std::move(ev));
           continue;
@@ -1006,9 +1063,49 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         // cumExecQty is cumulative, so the increment (and whether this frame
         // reports an execution the execution topic has already published) comes
         // from the watermark; see _reportedFill.
-        if (!applyFillWatermark(ev, ev.order.filledQuantity))
+        if (isFillStatus || (isEnd && advancesFill && avgPriceReported))
+        {
+          const auto fill =
+              _reportedFill.advanceToAverage(ev.order.id, ev.order.filledQuantity, ev.fillPrice);
+          if (isFillStatus)
+          {
+            ev.fillQty = fill.quantity;
+            if (!fill.quantity.isZero())
+            {
+              ev.fillPrice = fill.price;
+            }
+          }
+          else
+          {
+            // The frame that ends the order can be the first to report its last
+            // execution. The fill goes out before the end: what reads the bus
+            // stops counting an order that is over, and the execution frame
+            // still to come adds nothing.
+            OrderEvent last = ev;
+            last.status = OrderEventStatus::PARTIALLY_FILLED;
+            last.fillQty = fill.quantity;
+            last.fillPrice = fill.price;
+            last.publishNs = nowMonoNanos();
+            _orderBus->publish(std::move(last));
+          }
+        }
+        // A Filled with nothing new in it is a repeat, unless nothing has said yet
+        // that the order is over: the executions cannot always tell, and an order
+        // amended down to what it has filled trades no more. It goes out with a
+        // fill of zero then.
+        const bool endsHere =
+            (isEnd || ev.status == OrderEventStatus::FILLED) && _reportedFill.complete(ev.order.id);
+        if (isFillStatus && ev.fillQty.isZero() && !endsHere)
         {
           continue;
+        }
+        // The venue ends a post-only order that would have taken with the status
+        // Cancelled, so the reason belongs to every end and not to Rejected alone.
+        std::string_view reason;
+        if (isEnd && d["rejectReason"].get_string().get(reason) == simdjson::SUCCESS &&
+            reason != "EC_NoError")
+        {
+          ev.rejectReason = reason;
         }
 
         ev.publishNs = nowMonoNanos();
@@ -1059,82 +1156,65 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           }
         }
 
-        // orderQty/leavesQty are the documented Bybit V5 execution-topic
-        // fields for the order's real size and remaining size. execQty is this
-        // single fill's size, not the order's, and writing it into
-        // order.quantity/filledQuantity used to fabricate an order size equal
-        // to whatever fraction happened to fill. When the two are absent,
-        // order.quantity/filledQuantity are left unset (0) rather than
-        // silently wrong, same as any other unparseable-but-optional field
-        // here.
-        bool haveCumulative = false;
-        if (auto oq = d["orderQty"]; !oq.error())
-        {
-          if (auto orderQtyOpt = util::parseQty(oq.get_string().value()))
-          {
-            ev.order.quantity = *orderQtyOpt;
-            if (auto lq = d["leavesQty"]; !lq.error())
-            {
-              if (auto leavesOpt = util::parseQty(lq.get_string().value()))
-              {
-                ev.order.filledQuantity =
-                    (orderQtyOpt->raw() > leavesOpt->raw())
-                        ? Quantity::fromRaw(orderQtyOpt->raw() - leavesOpt->raw())
-                        : Quantity{};
-                haveCumulative = true;
-              }
-            }
-          }
-        }
-
-        if (auto et = d["execTime"]; !et.error())
-        {
-          ev.exchangeTsNs = msToUnixNs(et.get_int64().value());
-        }
-        else if (auto ts = d["ts"]; !ts.error())
-        {
-          ev.exchangeTsNs = msToUnixNs(ts.get_int64().value());
-        }
+        ev.exchangeTsNs = privateFrameTime(d, "execTime");
 
         const bool isTrade = (d["execType"].get_string().value() == "Trade");
-        const bool fullyFilled = isTrade && ev.order.filledQuantity.raw() > 0 &&
-                                 ev.order.filledQuantity.raw() >= ev.order.quantity.raw();
-        ev.status = !isTrade      ? OrderEventStatus::SUBMITTED
-                    : fullyFilled ? OrderEventStatus::FILLED
-                                  : OrderEventStatus::PARTIALLY_FILLED;
-
-        // Same rule as the order topic: a fill with no usable price is held,
-        // not published. execPrice is the execution topic's only price source
-        // and the venue always sends it, so a zero here is a malformed frame
-        // rather than "not priced yet" -- and there is no third channel to
-        // hold the increment for, so it stays held until a well-formed frame
-        // reports the same cumulative total.
-        if (isTrade && priceOpt->raw() <= 0)
+        ev.status = isTrade ? OrderEventStatus::PARTIALLY_FILLED : OrderEventStatus::SUBMITTED;
+        const auto orderQty = optionalQty(d, "orderQty");
+        if (orderQty && !isSpotMarketOrder(d))
         {
-          _logger->warn("[Bybit] Execution without a usable execPrice; not published as a fill");
-          ev.status = OrderEventStatus::ACCEPTED;
-          ev.fillQty = Quantity{};
-          ev.publishNs = nowMonoNanos();
-          _orderBus->publish(std::move(ev));
-          continue;
+          ev.order.quantity = *orderQty;
         }
 
-        // The watermark is cumulative, so an execution frame has to be
-        // expressed as a cumulative total too. orderQty - leavesQty is that
-        // total straight from the venue, and Bybit V5 sends both on every
-        // execution frame. The fallback below covers a frame that arrives
-        // without them: treating execQty as an increment on what has already
-        // been published keeps a repeat of that same frame from booking twice,
-        // but it cannot tell whether the order topic has already reported this
-        // execution, so cross-topic de-duplication is only as good as those two
-        // fields.
-        const Quantity cumulative =
-            haveCumulative
-                ? ev.order.filledQuantity
-                : Quantity::fromRaw(_reportedFill.reported(ev.order.id).raw() + qtyOpt->raw());
-        if (!applyFillWatermark(ev, cumulative))
+        // What has traded is the sum of the executions, not orderQty - leavesQty:
+        // for a spot market order given in the quote currency those two are not
+        // in the unit of execQty (Bybit does not say which one they are in, and
+        // the topic has no marketUnit), and nothing says what leavesQty is for
+        // an order cancelled with a part unfilled. An execution that never came
+        // is made up for by the order topic. Where the two agree, the size is in
+        // base and nothing left means that the order is full.
+        if (isTrade)
         {
-          continue;
+          std::string_view execId;
+          if (d["execId"].get_string().get(execId) != simdjson::SUCCESS)
+          {
+            execId = {};
+          }
+          const Quantity traded = _reportedFill.addExecution(ev.order.id, execId, *qtyOpt);
+
+          // Same rule as the order topic: a fill with no usable price is held,
+          // not published. The venue always sends execPrice, so a zero is a
+          // malformed frame. It counts in the sum, so what is held goes out with
+          // the next execution that has a price.
+          if (priceOpt->raw() <= 0)
+          {
+            _logger->warn("[Bybit] Execution without a usable execPrice; not published as a fill");
+            ev.status = OrderEventStatus::ACCEPTED;
+            ev.fillQty = Quantity{};
+            ev.publishNs = nowMonoNanos();
+            _orderBus->publish(std::move(ev));
+            continue;
+          }
+
+          const auto leavesQty = optionalQty(d, "leavesQty");
+          const bool totalsAgree = orderQty && leavesQty && *orderQty - *leavesQty == traded;
+          if (totalsAgree)
+          {
+            ev.order.quantity = *orderQty;
+          }
+          ev.order.filledQuantity = traded;
+          ev.fillQty = _reportedFill.advance(ev.order.id, traded, ev.fillPrice);
+          const bool isFull = (totalsAgree && leavesQty->isZero()) ||
+                              _reportedFill.reachedExpectedTotal(ev.order.id);
+          if (isFull)
+          {
+            ev.status = OrderEventStatus::FILLED;
+          }
+          const bool endsHere = isFull && _reportedFill.complete(ev.order.id);
+          if (ev.fillQty.isZero() && !endsHere)
+          {
+            continue;
+          }
         }
 
         ev.publishNs = nowMonoNanos();
