@@ -185,9 +185,9 @@ class LadderBook
       return false;
     }
     Node& node = nodes_[static_cast<size_t>(n)];
+    levelRef(node.side, node.level).totalQty -= node.order.leaves + node.order.hidden - newTotal;
     if (newTotal < node.order.leaves)
     {
-      levelRef(node.side, node.level).totalQty -= (node.order.leaves - newTotal);
       node.order.leaves = newTotal;
       node.order.hidden = Quantity{};
     }

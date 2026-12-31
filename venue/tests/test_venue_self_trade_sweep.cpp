@@ -360,3 +360,32 @@ TYPED_TEST(SelfTradeSweep, ThePublicBookFollowsADecrement)
     EXPECT_EQ(md.book().bidAtPrice(px(100)), qty(0)) << (auction ? "auction" : "continuous");
   }
 }
+
+// The opening price is the one most of the book can trade at, so it is only as
+// good as the depth it is worked out from: 10 of the iceberg are left at 100,
+// and the 20 bid at 102 need the 15 at 101 as well.
+TYPED_TEST(SelfTradeSweep, AnAuctionOpensOnWhatADecrementLeft)
+{
+  Venue<TypeParam> v;
+  NewOrder ice = limit(1, Side::SELL, 100, 100, OWN);
+  ice.visibleQuantity = qty(1);
+  v.eng.submit(ice);
+  NewOrder trim = limit(2, Side::BUY, 100, 90, OWN);
+  trim.stp = STPMode::Decrement;
+  v.eng.submit(trim);
+  v.eng.beginPreOpen();
+  v.eng.submit(limit(3, Side::BUY, 102, 20, 2));
+  v.eng.submit(limit(4, Side::SELL, 101, 15, 3));
+  v.eng.openContinuous();
+
+  EXPECT_EQ(v.traded(1), qty(10));
+  EXPECT_EQ(v.traded(3), qty(20));
+  EXPECT_EQ(v.traded(4), qty(10));
+  for (const auto& e : v.ev)
+  {
+    if (const auto* t = std::get_if<Trade>(&e))
+    {
+      EXPECT_EQ(t->price, px(101)) << "maker " << t->makerId;
+    }
+  }
+}

@@ -12,6 +12,9 @@
 
 #include <gtest/gtest.h>
 
+#include <utility>
+#include <vector>
+
 using namespace lrvx;
 
 namespace
@@ -108,4 +111,41 @@ TEST(MatchingBook, IcebergHiddenReserveIsRealDepth)
   // availableWithin counts hidden reserve as real crossing liquidity (10, not 2).
   EXPECT_EQ(m.availableWithin(Side::BUY, px(100), false).raw(), qty(10).raw());
   EXPECT_EQ(l.availableWithin(Side::BUY, px(100), false).raw(), qty(10).raw());
+}
+
+// An iceberg trimmed in place, first inside its reserve and then below its
+// peak: the level is as deep as the orders on it.
+TEST(MatchingBook, ALevelLosesWhatATrimmedIcebergLoses)
+{
+  MatchingBook m;
+  LadderBook l(ladderCfg());
+  const RestingOrder ice{.id = 1, .accountId = 1, .price = px(100), .leaves = qty(2), .side = Side::SELL, .hidden = qty(8), .peak = qty(2)};
+  const RestingOrder other = ord(2, Side::SELL, 100, 3);
+  for (const RestingOrder& o : {ice, other})
+  {
+    (void)m.addResting(Side::SELL, o);
+    (void)l.addResting(Side::SELL, o);
+  }
+  const auto expectDepth = [&](double depth)
+  {
+    const std::vector<std::pair<Price, Quantity>> want{{px(100), qty(depth)}};
+    std::vector<std::pair<Price, Quantity>> got;
+    m.levels(Side::SELL, got);
+    EXPECT_EQ(got, want) << "reference, " << depth;
+    l.levels(Side::SELL, got);
+    EXPECT_EQ(got, want) << "ladder, " << depth;
+    expectAgree(m, l);
+  };
+  expectDepth(13);
+
+  for (const double left : {6.0, 2.0, 1.0})
+  {
+    EXPECT_TRUE(m.reduceTotal(1, qty(left)));
+    EXPECT_TRUE(l.reduceTotal(1, qty(left)));
+    expectDepth(left + 3);
+  }
+
+  m.cancel(1);
+  l.cancel(1);
+  expectDepth(3);
 }
