@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -250,6 +251,7 @@ class Matcher
     bool takerCanceledBySTP = false;
     bool takerRiskBlocked = false;
     CancelReason takerRiskReason = CancelReason::ReduceOnlyNotReducing;
+    std::optional<OrderId> lastHeld;  // the maker the previous pass took a hold from
 
     while (!leaves.isZero())
     {
@@ -330,9 +332,15 @@ class Matcher
 
       // Last look: the maker holds this fill pending its decision. Reserve the
       // hit size out of the book and hand it to the engine; no trade yet.
+      //
+      // A hold moves no position, so the limit that cut the bite short would cut
+      // the next one to the same size, down to one unit at a time. The first hold
+      // on a maker is what the limit allows now; if the same maker is up again,
+      // the second is all of the rest, and the accept measures it once more.
       if (m->lastLook && onLastLook_)
       {
-        const Quantity heldQty = allowed;
+        const Quantity heldQty = (lastHeld == m->id) ? want : allowed;
+        lastHeld = m->id;
         onLastLook_(*m, heldQty, order, priorCumQty + out.filled);
         book.fillBest(restingSide, heldQty);
         leaves -= heldQty;
@@ -471,6 +479,7 @@ class Matcher
     // the whole level before it allocates any of it.
     Price levelPrice{};
     int64_t levelBehind = 0;
+    bool levelReached = false;  // the plan was still short when it came to this level
 
     auto measure = [&](const RestingOrder& m)
     {
@@ -478,6 +487,7 @@ class Matcher
       {
         levelPrice = m.price;
         levelBehind = 0;
+        levelReached = planned < wantRaw;
       }
       if (skipStp(m))
       {
@@ -496,7 +506,10 @@ class Matcher
       {
         return false;
       }
-      const bool covered = (planned >= wantRaw);
+      // Price-time stops at the maker that covers the order. Pro-rata trades
+      // with the whole level that does.
+      const bool reached =
+          (policy_ == MatchPolicy::ProRata) ? levelReached : (planned < wantRaw);
       const Quantity total = m.leaves + m.hidden;
       PlannedBite bite;
       bite.maker = m.id;
@@ -513,7 +526,7 @@ class Matcher
         bite.reason = lim.reason;
         riskConstrained = riskConstrained || (bite.allowedRaw < total.raw());
       }
-      if (bite.allowedRaw > 0 && !covered)
+      if (bite.allowedRaw > 0 && reached)
       {
         // Past the point where the plan covers the order the aggressor stops
         // moving: it will not take more than it asked for. Adding simulated
@@ -782,6 +795,10 @@ class Matcher
     // Per-participant allocable size: the resting quantity, cut to what the
     // fill-time risk limit allows that maker right now (0 = excluded).
     static thread_local std::vector<int64_t> allocable;
+    // What the makers of one account take on together, against the limit that
+    // each of them was measured by.
+    static thread_local std::vector<int64_t> makerRoom;
+    static thread_local std::unordered_map<uint64_t, int64_t> accountTakes;
     bool takerCanceledBySTP = false;
     bool takerRiskBlocked = false;
     CancelReason takerRiskReason = CancelReason::ReduceOnlyNotReducing;
@@ -838,14 +855,18 @@ class Matcher
       // Fill-time risk (perp reduce-only / position cap) cuts each participant
       // to what it may still trade; a participant left with nothing is excluded
       // and counted, and pulled below once it is all the level has left. The
-      // aggressor's own limit bounds the LEVEL total below -- one bound over the
-      // whole level is exactly right, since every fill in it moves the taker's
-      // position the same way. It is asked about all the aggressor still wants:
-      // asked about one participant's size it would answer with that size, and
-      // the smallest order on the level would become the bound.
-      int64_t tot = 0;
+      // aggressor's own limit bounds what it takes from the level's other
+      // accounts together, since each of those fills moves its position the same
+      // way; a print against an order of its own moves none. The limits are asked
+      // about all the aggressor still wants: asked about one participant's size
+      // they would answer with that size, and the smallest order on the level
+      // would become the bound.
+      const auto own = [&](size_t i)
+      { return level[i].accountId == order.accountId; };
       int64_t takerRoom = leaves.raw();
+      bool makerLimited = false;
       allocable.assign(level.size(), 0);
+      makerRoom.assign(level.size(), 0);
       for (size_t i = 0; i < level.size(); ++i)
       {
         if (level[i].lastLook)
@@ -869,8 +890,10 @@ class Matcher
         }
         else if (onFillLimit_)
         {
-          const FillLimit lim =
-              onFillLimit_(level[i], order, Quantity::fromRaw(std::max(sz, leaves.raw())));
+          const Quantity asked = Quantity::fromRaw(std::max(sz, leaves.raw()));
+          const FillLimit lim = onFillLimit_(level[i], order, asked);
+          makerLimited = makerLimited || lim.makerQty < asked;
+          makerRoom[i] = lim.makerQty.raw();
           sz = std::min(sz, lim.makerQty.raw());
           if (lim.takerQty.raw() < takerRoom)
           {
@@ -884,8 +907,30 @@ class Matcher
           }
         }
         allocable[i] = sz;
-        tot += sz;
       }
+      if (makerLimited)
+      {
+        // Every order was measured against the position as it stands. Orders of
+        // one account move the same position, so each gets what the ones queued
+        // before it leave.
+        accountTakes.clear();
+        for (size_t i = 0; i < level.size(); ++i)
+        {
+          if (allocable[i] > 0 && !own(i))
+          {
+            int64_t& takes = accountTakes[level[i].accountId];
+            allocable[i] = std::min(allocable[i], std::max<int64_t>(0, makerRoom[i] - takes));
+            takes += allocable[i];
+          }
+        }
+      }
+      int64_t totOwn = 0;
+      int64_t totOthers = 0;
+      for (size_t i = 0; i < level.size(); ++i)
+      {
+        (own(i) ? totOwn : totOthers) += allocable[i];
+      }
+      const int64_t tot = totOwn + totOthers;
       if (tot == 0)
       {
         if (pullBlockedMakers(order, level, book, sink))
@@ -899,33 +944,54 @@ class Matcher
         takerRiskBlocked = true;  // the aggressor is the blocked leg: stop the sweep
         break;
       }
-      const int64_t want = std::min<int64_t>(takerRoom, tot);
+      const int64_t want = std::min<int64_t>(leaves.raw(), tot);
 
       alloc.assign(level.size(), 0);  // reuses capacity across levels/aggressors
-      int64_t assigned = 0;
-      for (size_t i = 0; i < level.size(); ++i)
+      int64_t othersRoom = takerRoom;
+      // `give` in proportion to size over the participants that take part, whose
+      // sizes add up to `of`; what the rounding leaves goes in queue order.
+      const auto share = [&](int64_t give, int64_t of, auto&& takesPart)
       {
-        if (allocable[i] <= 0)
+        int64_t left = give;
+        const auto add = [&](size_t i, int64_t raw)
         {
-          continue;  // excluded participant keeps alloc 0
+          alloc[i] += raw;
+          left -= raw;
+          othersRoom -= own(i) ? 0 : raw;
+        };
+        for (size_t i = 0; i < level.size(); ++i)
+        {
+          if (allocable[i] > 0 && takesPart(i))
+          {
+            add(i, static_cast<int64_t>(static_cast<__int128>(give) * allocable[i] / of));
+          }
         }
-        alloc[i] = static_cast<int64_t>(static_cast<__int128>(want) * allocable[i] / tot);
-        assigned += alloc[i];
+        for (size_t i = 0; i < level.size() && left > 0; ++i)
+        {
+          if (allocable[i] > 0 && takesPart(i))
+          {
+            const int64_t room = allocable[i] - alloc[i];
+            add(i, std::min({room, left, own(i) ? room : othersRoom}));
+          }
+        }
+      };
+      if (static_cast<__int128>(want) * totOthers > static_cast<__int128>(takerRoom) * tot)
+      {
+        // The aggressor's limit runs out inside this level. The others get all
+        // that is left of it, its own orders the same fraction of their size, and
+        // the next pass finds the aggressor blocked.
+        share(takerRoom, totOthers, [&](size_t i)
+              { return !own(i); });
+        if (totOwn > 0)
+        {
+          share(static_cast<int64_t>(static_cast<__int128>(takerRoom) * totOwn / totOthers), totOwn,
+                own);
+        }
       }
-      int64_t leftover = want - assigned;  // deterministic FIFO remainder
-      for (size_t i = 0; i < level.size() && leftover > 0; ++i)
+      else
       {
-        if (allocable[i] <= 0)
-        {
-          continue;
-        }
-        const int64_t room = allocable[i] - alloc[i];
-        if (room > 0)
-        {
-          const int64_t add = std::min(room, leftover);
-          alloc[i] += add;
-          leftover -= add;
-        }
+        share(want, tot, [](size_t)
+              { return true; });
       }
 
       for (size_t i = 0; i < level.size(); ++i)

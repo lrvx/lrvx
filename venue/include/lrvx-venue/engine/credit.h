@@ -714,8 +714,10 @@ class Credit
                           int64_t takerPosQtyRaw, Side takerSide, bool takerReduceOnly,
                           Quantity want, const SymbolConfig& cfg) const
   {
+    // Two different accounts, neither with a cap of its own.
     return pairFillLimit(makerPosQtyRaw, makerSide, makerReduceOnly, takerPosQtyRaw, takerSide,
-                         takerReduceOnly, want, cfg, /*makerAccount=*/0, /*takerAccount=*/0);
+                         takerReduceOnly, want, cfg, /*makerAccount=*/0,
+                         /*takerAccount=*/~uint64_t{0});
   }
   FillLimit pairFillLimit(int64_t makerPosQtyRaw, Side makerSide, bool makerReduceOnly,
                           int64_t takerPosQtyRaw, Side takerSide, bool takerReduceOnly,
@@ -732,6 +734,14 @@ class Credit
                                               makerReason, cfg, positionCapRaw(makerAccount, cfg));
     const int64_t takerAllowed = legFillLimit(takerPosQtyRaw, takerSide, takerReduceOnly, want.raw(),
                                               takerReason, cfg, positionCapRaw(takerAccount, cfg));
+    // An account on both sides of a print has the same position after it as
+    // before. A limit that lets any of the quantity through therefore lets all
+    // of it through; answering with the room that is left would give the same
+    // answer again after every print, and cut the trade into slices of it.
+    if (makerAccount == takerAccount && makerAllowed > 0 && takerAllowed > 0)
+    {
+      return out;
+    }
     out.makerQty = Quantity::fromRaw(makerAllowed);
     out.takerQty = Quantity::fromRaw(takerAllowed);
     out.takerReason = takerReason;
