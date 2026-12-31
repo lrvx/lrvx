@@ -174,6 +174,81 @@ AdaptiveFeeVariables referenceAt(int32_t tick)
   return v;
 }
 
+// An exact output pays the same fee per step as an exact input. The numbers are
+// from a transcription of the program's swap in Python, with exact integers.
+TEST(AdaptiveFeeWhirlpoolTest, ExactOutputMatchesReference)
+{
+  const i256 net(D("100000000000000"), false);
+  const std::vector<ClTick> listed = {{whirlpool_tick::sqrtPriceFromTick(-5000), net},
+                                      {whirlpool_tick::sqrtPriceFromTick(-200), net},
+                                      {whirlpool_tick::sqrtPriceFromTick(300), -net},
+                                      {whirlpool_tick::sqrtPriceFromTick(5000), -net}};
+  struct Case
+  {
+    bool ticks;
+    std::size_t in;
+    // For 4e13 out, then the pool after it.
+    const char* first;
+    const char* sqrtPrice;
+    const char* liquidity;
+    // What the next swap costs for 1e12 out, onward and back, and what it gives
+    // for 1e12 in.
+    const char* onward;
+    const char* back;
+    const char* out;
+  };
+  const Case cases[] = {
+      {false, 1, "44209839769450", "20050808775771894629", "500000000000000", "1239236664232",
+       "884874365790", "807287165192"},
+      {false, 0, "44283984131953", "16971004547812243356", "500000000000000", "1243474127165",
+       "887789283098", "804540934860"},
+      {true, 1, "45151111201003", "20411971309229712769", "400000000000000", "1312187077647",
+       "872365735787", "762999011744"},
+      {true, 0, "45382501732345", "16647954426169952484", "400000000000000", "1323722541129",
+       "874271802053", "755957441519"},
+  };
+  const u256 amount = D("40000000000000");
+  const u256 next = D("1000000000000");
+  for (const Case& c : cases)
+  {
+    // The first swap renews an old reference, and the next ones count from it.
+    for (const bool isOld : {false, true})
+    {
+      SCOPED_TRACE(testing::Message() << (c.ticks ? "listed ticks" : "no ticks") << ", token "
+                                      << c.in << (isOld ? ", an old reference" : ""));
+      const std::size_t in = c.in;
+      AdaptiveFeeWhirlpoolCurve pool(D(SP), D(L), STATIC,
+                                     c.ticks ? listed : std::vector<ClTick>{}, 0, TS,
+                                     constants(1500), isOld ? AdaptiveFeeVariables{} : referenceAt(0));
+      EXPECT_EQ(pool.amountInForOutput(in, 1 - in, amount).toDec(), c.first);
+      EXPECT_EQ(pool.sqrtPrice().toDec(), SP);  // a quote leaves the pool as it is
+      // Through the base class too: that is how a caller holds a pool of any kind.
+      ConcentratedLiquidityCurve& base = pool;
+      EXPECT_EQ(base.amountInForOutput(in, 1 - in, amount).toDec(), c.first);
+      EXPECT_EQ(base.applySwapForOutput(in, 1 - in, amount).toDec(), c.first);
+      EXPECT_EQ(pool.sqrtPrice().toDec(), c.sqrtPrice);
+      EXPECT_EQ(pool.liquidity().toDec(), c.liquidity);
+      EXPECT_EQ(pool.amountInForOutput(in, 1 - in, next).toDec(), c.onward);
+      EXPECT_EQ(pool.amountInForOutput(1 - in, in, next).toDec(), c.back);
+      EXPECT_EQ(pool.amountOut(in, 1 - in, next).toDec(), c.out);
+    }
+  }
+}
+
+TEST(AdaptiveFeeWhirlpoolTest, ExactOutputWithControlZeroEqualsStaticWhirlpool)
+{
+  for (const std::size_t in : {0u, 1u})
+  {
+    OrcaWhirlpoolCurve plain(D(SP), D(L), STATIC, {});
+    AdaptiveFeeWhirlpoolCurve adaptive(D(SP), D(L), STATIC, {}, 0, TS, constants(0),
+                                       AdaptiveFeeVariables{});
+    const u256 out = D("40000000000000");
+    EXPECT_EQ(adaptive.applySwapForOutput(in, 1 - in, out).toDec(),
+              plain.applySwapForOutput(in, 1 - in, out).toDec());
+    EXPECT_EQ(adaptive.sqrtPrice().toDec(), plain.sqrtPrice().toDec());
+  }
+}
+
 TEST(AdaptiveFeeWhirlpoolTest, SecondSwapCountsFromTheTickOfTheNewPrice)
 {
   AdaptiveFeeVariables v;
@@ -191,9 +266,22 @@ TEST(AdaptiveFeeWhirlpoolTest, SecondSwapCountsFromTheTickOfTheNewPrice)
 
 TEST(AdaptiveFeeWhirlpoolTest, SecondSwapEqualsAPoolBuiltWhereTheFirstEnded)
 {
+  struct Swap
+  {
+    bool exactOut;
+    std::size_t in;
+    u256 on(AdaptiveFeeWhirlpoolCurve& pool, const u256& amount) const
+    {
+      return exactOut ? pool.applySwapForOutput(in, 1 - in, amount)
+                      : pool.applySwap(in, 1 - in, amount);
+    }
+  };
+  const Swap swaps[] = {{false, 0}, {false, 1}, {true, 0}, {true, 1}};
   const u256 liquidity = D(L);
-  const u256 firstIn = D("20000000000000");
-  const u256 secondIn = D("15000000000000");
+  // The second one is the larger: back it goes over the tick that the first one has
+  // crossed, and onward it would cross that tick again if it started a group behind.
+  const u256 firstAmount = D("20000000000000");
+  const u256 secondAmount = D("30000000000000");
   for (const int32_t start : {-20000, -700, -64, -10, 0, 10, 64, 700, 20000})
   {
     const i256 net(D("100000000000000"), false);
@@ -204,23 +292,25 @@ TEST(AdaptiveFeeWhirlpoolTest, SecondSwapEqualsAPoolBuiltWhereTheFirstEnded)
         {whirlpool_tick::sqrtPriceFromTick(start + 5000), -net}};
     for (const std::vector<ClTick>& ticks : {std::vector<ClTick>{}, listed})
     {
-      for (const std::size_t first : {0u, 1u})
+      for (const Swap& first : swaps)
       {
-        for (const std::size_t second : {0u, 1u})
+        const AdaptiveFeeVariables v = referenceAt(start);
+        AdaptiveFeeWhirlpoolCurve moved(whirlpool_tick::sqrtPriceFromTick(start), liquidity, STATIC,
+                                        ticks, start, TS, constants(1500), v);
+        first.on(moved, firstAmount);
+        const int32_t tick = tickAt(moved.sqrtPrice());
+        ASSERT_NE(WhirlpoolFeeRateManager::floorDiv(tick, 64),
+                  WhirlpoolFeeRateManager::floorDiv(start, 64));
+        for (const Swap& second : swaps)
         {
-          SCOPED_TRACE(testing::Message() << "tick " << start << ", " << ticks.size()
-                                          << " listed, token " << first << " then " << second);
-          const AdaptiveFeeVariables v = referenceAt(start);
-          AdaptiveFeeWhirlpoolCurve pool(whirlpool_tick::sqrtPriceFromTick(start), liquidity,
-                                         STATIC, ticks, start, TS, constants(1500), v);
-          pool.applySwap(first, 1 - first, firstIn);
-          const int32_t tick = tickAt(pool.sqrtPrice());
-          ASSERT_NE(WhirlpoolFeeRateManager::floorDiv(tick, 64),
-                    WhirlpoolFeeRateManager::floorDiv(start, 64));
+          SCOPED_TRACE(testing::Message()
+                       << "tick " << start << ", " << ticks.size() << " listed, token " << first.in
+                       << (first.exactOut ? " for an exact output" : "") << " then " << second.in
+                       << (second.exactOut ? " for an exact output" : ""));
+          AdaptiveFeeWhirlpoolCurve pool = moved;
           AdaptiveFeeWhirlpoolCurve built(pool.sqrtPrice(), pool.liquidity(), STATIC, ticks, tick,
                                           TS, constants(1500), v);
-          EXPECT_EQ(pool.applySwap(second, 1 - second, secondIn).toDec(),
-                    built.applySwap(second, 1 - second, secondIn).toDec());
+          EXPECT_EQ(second.on(pool, secondAmount).toDec(), second.on(built, secondAmount).toDec());
           EXPECT_EQ(pool.sqrtPrice().toDec(), built.sqrtPrice().toDec());
           EXPECT_EQ(pool.liquidity().toDec(), built.liquidity().toDec());
         }

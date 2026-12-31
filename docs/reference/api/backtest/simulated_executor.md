@@ -556,6 +556,9 @@ keeps the configuration: slippage, queue model, latency distributions, rate limi
 event callback and the attached `VenueAvailability`. Seeded generators go back to their configured
 seeds, so a repeated run repeats. `BacktestRunner` calls it at the start of every run.
 
+An order event callback may call `reset()` and go on with the next run right away. The feed call or
+request that the callback came from ends there: nothing more of it reaches the new run.
+
 ## Order events
 
 | Event | When |
