@@ -446,7 +446,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   }
   if (o.ocoGroup > 0)
   {
-    oco_.link(o.id, o.ocoGroup);  // link before matching so a taker fill triggers OCO too
+    oco_.link(o.id, o.accountId, o.ocoGroup);  // link before matching so a taker fill triggers OCO too
   }
   // Any early exit before the order commits (parks as a stop, or passes every
   // gate and reaches matching/resting) must unlink it from its OCO group --
