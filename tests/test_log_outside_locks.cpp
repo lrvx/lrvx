@@ -96,6 +96,7 @@ Order orderOf(OrderId id)
 TEST(LogOutsideLocks, OrderTracker)
 {
   constexpr OrderId kUnknown = 9;
+  constexpr TimePoint kBeforeAnyOrder{};
   const Quantity one = Quantity::fromDouble(1.0);
   OrderTracker tracker(2);
   ASSERT_TRUE(tracker.onSubmitted(orderOf(1), "ex-1"));
@@ -123,6 +124,10 @@ TEST(LogOutsideLocks, OrderTracker)
        { return tracker.onRejected(kUnknown, "no funds"); }},
       {"exchange order id", [&]
        { return tracker.onExchangeOrderId(kUnknown, "ex-9"); }},
+      {"rejected, about an earlier order", [&]
+       { return tracker.onRejected(1, "no funds", kBeforeAnyOrder); }},
+      {"exchange order id, about an earlier order", [&]
+       { return tracker.onExchangeOrderId(1, "ex-1", kBeforeAnyOrder); }},
   };
 
   for (const auto& [name, call] : refused)

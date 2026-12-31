@@ -18,6 +18,7 @@
 #include <lrvx/connector/abstract_exchange_connector.h>
 #include <lrvx/engine/symbol_registry.h>
 #include <lrvx/execution/bus/order_execution_bus.h>
+#include <lrvx/execution/order_tracker.h>
 #include <lrvx/log/abstract_logger.h>
 #include <lrvx/net/abstract_websocket_client.h>
 
@@ -111,6 +112,12 @@ class BitgetExchangeConnector : public IExchangeConnector
 
   std::string exchangeId() const override { return "bitget"; }
 
+  // The tracker the order executor was built with, set before start(). The
+  // private stream reports fills and the ends of orders to it. Without this the
+  // tracker holds every order as live, and once it is full the executor rejects
+  // new ones. Not owned.
+  void setOrderTracker(OrderTracker* tracker) { _orderTracker = tracker; }
+
   SymbolId resolveSymbolId(std::string_view symbol);
 
   // Reads every configured symbol's instrument info (see the config's
@@ -180,6 +187,14 @@ class BitgetExchangeConnector : public IExchangeConnector
   void subscribePrivateOrders();
   void pingLoop();
 
+  // Tells the tracker, if there is one, what the private stream has said.
+  void tellTracker(const OrderEvent& ev, std::string_view exchangeOrderId,
+                   std::optional<OrderId> clientId);
+
+  // Tells the tracker of the event, then publishes it.
+  void publishPrivate(OrderEvent ev, std::string_view exchangeOrderId,
+                      std::optional<OrderId> clientId);
+
   BitgetConfig _config;
 
   BookUpdateBus* _bookUpdateBus;
@@ -243,6 +258,7 @@ class BitgetExchangeConnector : public IExchangeConnector
 
   pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY> _bookPool;
   OrderExecutionBus* _orderBus = nullptr;
+  OrderTracker* _orderTracker = nullptr;
 };
 
 }  // namespace lrvx
