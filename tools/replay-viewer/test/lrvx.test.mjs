@@ -48,3 +48,16 @@ test('parseLrvxDirectory loads a 300,000-event segment', async () => {
   assert.equal(events[0].type, 'trade');
   assert.equal(events[n - 1].type, 'trade');
 });
+
+test('parseLrvxDirectory loads a 300,000-event segment listed in manifest.json', async () => {
+  const n = 300_000;
+  const manifest = new File(
+    [JSON.stringify({ segments: [{ name: 'tape.bin', type: 'segment' }] })],
+    'manifest.json',
+  );
+  const segment = new File([buildTradeSegment(n)], 'tape.bin');
+  const { events } = await parseLrvxDirectory([manifest, segment]);
+  assert.equal(events.length, n);
+  assert.equal(events[0].type, 'trade');
+  assert.equal(events[n - 1].type, 'trade');
+});
