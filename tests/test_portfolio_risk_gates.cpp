@@ -20,8 +20,11 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -378,5 +381,323 @@ TEST(PortfolioRiskGate, CheckOrderRejectsNonFiniteNotional)
     ASSERT_TRUE(invalid.has_value());
     EXPECT_EQ(invalid->rule, "invalid_order");
     EXPECT_NE(invalid->detail.find("notional"), std::string::npos);
+  }
+}
+
+// A strategy that reports only its gross exposure is read as long of that size.
+// A sell of N against a gross of G leaves |G - N|, so it reduces risk below 2G
+// and adds N - 2G from there on.
+namespace
+{
+
+StrategyAccount grossAndNet(double grossValue, double net)
+{
+  StrategyAccount a;
+  a.gross_exposure = grossValue;
+  a.net_exposure = net;
+  return a;
+}
+
+RiskRules grossCap(double cap)
+{
+  RiskRules rules;
+  rules.max_gross_exposure = cap;
+  return rules;
+}
+
+void expectBreach(const std::optional<Breach>& breach, const std::string& rule, double value, double limit)
+{
+  ASSERT_TRUE(breach.has_value());
+  EXPECT_EQ(breach->rule, rule);
+  EXPECT_DOUBLE_EQ(breach->value, value);
+  EXPECT_DOUBLE_EQ(breach->limit, limit);
+}
+
+}  // namespace
+
+TEST(PortfolioRiskSellAgainstGross, PassesTheGrossCapUpToWhatItLeaves)
+{
+  PortfolioRiskAggregator agg(grossCap(10'000.0));
+  agg.update("s", gross(9'000.0), field_mask::GROSS_EXPOSURE);
+
+  // Closing in parts, closing whole, a smaller short, the same size short, a
+  // larger short below the cap and one exactly at it.
+  for (const double notional : {1.0, 4'500.0, 9'000.0, 12'000.0, 17'999.0, 18'000.0, 18'500.0, 19'000.0})
+  {
+    EXPECT_FALSE(agg.checkOrder("s", notional, "sell").has_value()) << notional;
+  }
+}
+
+TEST(PortfolioRiskSellAgainstGross, IsRefusedOnceTheShortItLeavesIsOverTheGrossCap)
+{
+  PortfolioRiskAggregator agg(grossCap(10'000.0));
+  agg.update("s", gross(9'000.0), field_mask::GROSS_EXPOSURE);
+
+  expectBreach(agg.checkOrder("s", 19'001.0, "sell"), "max_gross_exposure", 10'001.0, 10'000.0);
+  expectBreach(agg.checkOrder("s", 19'500.0, "sell"), "max_gross_exposure", 10'500.0, 10'000.0);
+  expectBreach(agg.checkOrder("s", 5'000'000.0, "sell"), "max_gross_exposure", 4'991'000.0, 10'000.0);
+  expectBreach(agg.checkOrder("s", 19'500.0, "SeLl"), "max_gross_exposure", 10'500.0, 10'000.0);
+}
+
+TEST(PortfolioRiskSellAgainstGross, SmallPositionMayTurnIntoALargerShortUnderTheCap)
+{
+  PortfolioRiskAggregator agg(grossCap(10'000.0));
+  agg.update("s", gross(3'000.0), field_mask::GROSS_EXPOSURE);
+
+  EXPECT_FALSE(agg.checkOrder("s", 6'000.0, "sell").has_value());
+  EXPECT_FALSE(agg.checkOrder("s", 8'000.0, "sell").has_value());
+  EXPECT_FALSE(agg.checkOrder("s", 13'000.0, "sell").has_value());
+  expectBreach(agg.checkOrder("s", 13'001.0, "sell"), "max_gross_exposure", 10'001.0, 10'000.0);
+}
+
+TEST(PortfolioRiskSellAgainstGross, OtherStrategiesCountTowardsTheGrossCap)
+{
+  PortfolioRiskAggregator agg(grossCap(10'000.0));
+  agg.update("s", gross(3'000.0), field_mask::GROSS_EXPOSURE);
+  agg.update("other", gross(4'000.0), field_mask::GROSS_EXPOSURE);
+  agg.update("third", gross(1'500.0), field_mask::GROSS_EXPOSURE);
+
+  // 8500 used: 1500 are left for what the sell adds beyond 6000.
+  EXPECT_FALSE(agg.checkOrder("s", 5'999.0, "sell").has_value());
+  EXPECT_FALSE(agg.checkOrder("s", 7'500.0, "sell").has_value());
+  expectBreach(agg.checkOrder("s", 7'600.0, "sell"), "max_gross_exposure", 10'100.0, 10'000.0);
+
+  // The position of the strategy itself decides, not the total.
+  EXPECT_FALSE(agg.checkOrder("third", 4'500.0, "sell").has_value());
+  expectBreach(agg.checkOrder("third", 5'000.0, "sell"), "max_gross_exposure", 10'500.0, 10'000.0);
+}
+
+TEST(PortfolioRiskSellAgainstGross, ANetReportedByAnotherStrategyDoesNotMatter)
+{
+  PortfolioRiskAggregator agg(grossCap(10'000.0));
+  agg.update("s", gross(3'000.0), field_mask::GROSS_EXPOSURE);
+  agg.update("other", grossAndNet(4'000.0, -4'000.0), field_mask::GROSS_EXPOSURE | field_mask::NET_EXPOSURE);
+
+  EXPECT_FALSE(agg.checkOrder("s", 9'000.0, "sell").has_value());
+  expectBreach(agg.checkOrder("s", 9'500.0, "sell"), "max_gross_exposure", 10'500.0, 10'000.0);
+}
+
+TEST(PortfolioRiskSellAgainstGross, ConcentrationIsTheShareTheSellLeaves)
+{
+  RiskRules rules;
+  rules.max_concentration_pct = 0.60;
+  PortfolioRiskAggregator agg(rules);
+  agg.update("s", gross(3'000.0), field_mask::GROSS_EXPOSURE);
+  agg.update("other", gross(4'000.0), field_mask::GROSS_EXPOSURE);
+  ASSERT_FALSE(agg.snapshot().kill_switch_active);
+
+  // A short of 6000 next to the other 4000 is exactly the cap.
+  EXPECT_FALSE(agg.checkOrder("s", 5'999.0, "sell").has_value());
+  EXPECT_FALSE(agg.checkOrder("s", 6'000.0, "sell").has_value());
+  EXPECT_FALSE(agg.checkOrder("s", 9'000.0, "sell").has_value());
+  expectBreach(agg.checkOrder("s", 12'000.0, "sell"), "max_concentration_pct", 9'000.0 / 13'000.0, 0.60);
+}
+
+TEST(PortfolioRiskSellAgainstGross, ConcentrationNeedsASecondStrategyWithExposure)
+{
+  RiskRules rules;
+  rules.max_concentration_pct = 0.40;
+  PortfolioRiskAggregator agg(rules);
+  agg.update("s", gross(3'000.0), field_mask::GROSS_EXPOSURE);
+  EXPECT_FALSE(agg.checkOrder("s", 50'000.0, "sell").has_value());
+
+  agg.update("flat", gross(0.0), field_mask::GROSS_EXPOSURE);
+  EXPECT_FALSE(agg.checkOrder("s", 50'000.0, "sell").has_value());
+}
+
+TEST(PortfolioRiskSellAgainstGross, TheGrossCapAnswersBeforeConcentration)
+{
+  RiskRules rules = grossCap(10'000.0);
+  rules.max_concentration_pct = 0.55;
+  PortfolioRiskAggregator agg(rules);
+  agg.update("s", gross(3'000.0), field_mask::GROSS_EXPOSURE);
+  agg.update("other", gross(3'500.0), field_mask::GROSS_EXPOSURE);
+  ASSERT_FALSE(agg.snapshot().kill_switch_active);
+
+  expectBreach(agg.checkOrder("s", 9'000.0, "sell"), "max_concentration_pct", 6'000.0 / 9'500.0, 0.55);
+  expectBreach(agg.checkOrder("s", 10'000.0, "sell"), "max_gross_exposure", 10'500.0, 10'000.0);
+}
+
+// The kill switch was reset by hand and the loss is still there: only orders
+// that reduce risk go through.
+TEST(PortfolioRiskSellAgainstGross, ABrokenDailyLossStopsASellFromTwiceThePosition)
+{
+  RiskRules rules;
+  rules.max_daily_loss = 1'000.0;
+  PortfolioRiskAggregator agg(rules, 100'000.0);
+  StrategyAccount losing = gross(9'000.0);
+  losing.realized_pnl = -1'500.0;
+  agg.update("s", losing, field_mask::REALIZED_PNL | field_mask::GROSS_EXPOSURE);
+  agg.resetKillSwitch();
+  ASSERT_FALSE(agg.snapshot().kill_switch_active);
+
+  for (const double notional : {1'000.0, 9'000.0, 17'999.0, 17'999.99})
+  {
+    EXPECT_FALSE(agg.checkOrder("s", notional, "sell").has_value()) << notional;
+  }
+  for (const double notional : {18'000.0, 18'000.01, 50'000.0})
+  {
+    SCOPED_TRACE(notional);
+    expectBreach(agg.checkOrder("s", notional, "sell"), "max_daily_loss", -1'500.0, -1'000.0);
+  }
+  for (const char* side : {"buy", "sell"})
+  {
+    SCOPED_TRACE(side);
+    expectBreach(agg.checkOrder("s", 0.0, side), "max_daily_loss", -1'500.0, -1'000.0);
+  }
+}
+
+TEST(PortfolioRiskSellAgainstGross, ABrokenDrawdownStopsASellFromTwiceThePosition)
+{
+  RiskRules rules;
+  rules.max_drawdown_pct = 0.10;
+  PortfolioRiskAggregator agg(rules, 100'000.0);
+  StrategyAccount losing = gross(9'000.0);
+  losing.realized_pnl = -25'000.0;
+  agg.update("s", losing, field_mask::REALIZED_PNL | field_mask::GROSS_EXPOSURE);
+  agg.resetKillSwitch();
+  ASSERT_FALSE(agg.snapshot().kill_switch_active);
+
+  EXPECT_FALSE(agg.checkOrder("s", 9'000.0, "sell").has_value());
+  EXPECT_FALSE(agg.checkOrder("s", 17'999.0, "sell").has_value());
+  expectBreach(agg.checkOrder("s", 18'000.0, "sell"), "max_drawdown_pct", 0.25, 0.10);
+  expectBreach(agg.checkOrder("s", 50'000.0, "sell"), "max_drawdown_pct", 0.25, 0.10);
+}
+
+// At exactly twice the position the exposure stays the same, and a cap that is
+// already exceeded refuses that too.
+TEST(PortfolioRiskSellAgainstGross, AnExceededGrossCapStopsASellFromTwiceThePosition)
+{
+  PortfolioRiskAggregator agg(grossCap(10'000.0));
+  agg.update("s", gross(9'000.0), field_mask::GROSS_EXPOSURE);
+  agg.update("other", gross(3'000.0), field_mask::GROSS_EXPOSURE);
+  agg.resetKillSwitch();
+
+  EXPECT_FALSE(agg.checkOrder("s", 9'000.0, "sell").has_value());
+  EXPECT_FALSE(agg.checkOrder("s", 17'999.0, "sell").has_value());
+  expectBreach(agg.checkOrder("s", 18'000.0, "sell"), "max_gross_exposure", 12'000.0, 10'000.0);
+  expectBreach(agg.checkOrder("s", 18'500.0, "sell"), "max_gross_exposure", 12'500.0, 10'000.0);
+}
+
+TEST(PortfolioRiskSellAgainstGross, AnExceededConcentrationStopsASellFromTwiceThePosition)
+{
+  RiskRules rules;
+  rules.max_concentration_pct = 0.60;
+  PortfolioRiskAggregator agg(rules);
+  agg.update("s", gross(8'000.0), field_mask::GROSS_EXPOSURE);
+  agg.update("other", gross(2'000.0), field_mask::GROSS_EXPOSURE);
+  agg.resetKillSwitch();
+
+  EXPECT_FALSE(agg.checkOrder("s", 8'000.0, "sell").has_value());
+  EXPECT_FALSE(agg.checkOrder("s", 15'999.0, "sell").has_value());
+  expectBreach(agg.checkOrder("s", 16'000.0, "sell"), "max_concentration_pct", 0.80, 0.60);
+}
+
+TEST(PortfolioRiskSellAgainstGross, ANegativeNotionalIsReadByItsAbsoluteValue)
+{
+  PortfolioRiskAggregator agg(grossCap(10'000.0));
+  agg.update("s", gross(9'000.0), field_mask::GROSS_EXPOSURE);
+
+  for (const double notional : {-9'000.0, -17'999.0, -18'000.0, -19'000.0})
+  {
+    EXPECT_FALSE(agg.checkOrder("s", notional, "sell").has_value()) << notional;
+  }
+  expectBreach(agg.checkOrder("s", -19'500.0, "sell"), "max_gross_exposure", 10'500.0, 10'000.0);
+  expectBreach(agg.checkOrder("s", -2'000.0, "buy"), "max_gross_exposure", 11'000.0, 10'000.0);
+}
+
+TEST(PortfolioRiskSellAgainstGross, ReduceAndBuyDoNotDependOnTheSizeOfThePosition)
+{
+  PortfolioRiskAggregator agg(grossCap(10'000.0));
+  agg.update("s", gross(9'000.0), field_mask::GROSS_EXPOSURE);
+
+  EXPECT_FALSE(agg.checkOrder("s", 18'000.0, "reduce").has_value());
+  EXPECT_FALSE(agg.checkOrder("s", 5'000'000.0, "reduce").has_value());
+  EXPECT_FALSE(agg.checkOrder("s", 1'000.0, "buy").has_value());
+  expectBreach(agg.checkOrder("s", 1'001.0, "buy"), "max_gross_exposure", 10'001.0, 10'000.0);
+  expectBreach(agg.checkOrder("s", 18'000.0, "buy"), "max_gross_exposure", 27'000.0, 10'000.0);
+}
+
+TEST(PortfolioRiskSellAgainstGross, WithoutAPositionTheWholeSellIsAdded)
+{
+  PortfolioRiskAggregator agg(grossCap(10'000.0));
+  agg.update("other", gross(1'000.0), field_mask::GROSS_EXPOSURE);
+  agg.update("flat", gross(0.0), field_mask::GROSS_EXPOSURE);
+  agg.update("closed", gross(5'000.0), field_mask::GROSS_EXPOSURE);
+  agg.remove("closed");
+
+  for (const std::string name : {"unknown", "flat", "closed"})
+  {
+    SCOPED_TRACE(name);
+    EXPECT_FALSE(agg.checkOrder(name, 9'000.0, "sell").has_value());
+    expectBreach(agg.checkOrder(name, 9'500.0, "sell"), "max_gross_exposure", 10'500.0, 10'000.0);
+  }
+}
+
+TEST(PortfolioRiskSellAgainstGross, TheKillSwitchRefusesEverySize)
+{
+  PortfolioRiskAggregator agg(grossCap(10'000.0));
+  agg.update("s", gross(11'000.0), field_mask::GROSS_EXPOSURE);
+  ASSERT_TRUE(agg.snapshot().kill_switch_active);
+
+  for (const std::string side : {"sell", "buy", "reduce"})
+  {
+    for (const double notional : {1'000.0, 11'000.0, 22'000.0, 50'000.0})
+    {
+      const auto breach = agg.checkOrder("s", notional, side);
+      ASSERT_TRUE(breach.has_value()) << side << " " << notional;
+      EXPECT_EQ(breach->rule, "kill_switch_active") << side << " " << notional;
+    }
+  }
+}
+
+// With a reported net the whole order is added when it does not bring the net
+// closer to zero. 0 stands for an allowed order, a value below 1 for the share
+// of the concentration rule, any other for the total of the gross rule.
+TEST(PortfolioRiskSellAgainstGross, AReportedNetIsReadInsteadOfTheGross)
+{
+  const std::array<double, 6> notionals{1'000.0, 4'000.0, 7'999.0, 8'000.0, 8'500.0, 5'000'000.0};
+  const double fiveOfSix = 5'000.0 / 6'000.0;
+  const double eightOfNine = 8'000.0 / 9'000.0;
+  const struct
+  {
+    double net;
+    const char* side;
+    std::array<double, 6> values;
+  } table[] = {
+      {4'000.0, "sell", {0.0, 0.0, 0.0, 13'000.0, 13'500.0, 5'005'000.0}},
+      {4'000.0, "buy", {fiveOfSix, eightOfNine, 12'999.0, 13'000.0, 13'500.0, 5'005'000.0}},
+      {-4'000.0, "sell", {fiveOfSix, eightOfNine, 12'999.0, 13'000.0, 13'500.0, 5'005'000.0}},
+      {-4'000.0, "buy", {0.0, 0.0, 0.0, 13'000.0, 13'500.0, 5'005'000.0}},
+      {0.0, "sell", {fiveOfSix, eightOfNine, 12'999.0, 13'000.0, 13'500.0, 5'005'000.0}},
+      {0.0, "buy", {fiveOfSix, eightOfNine, 12'999.0, 13'000.0, 13'500.0, 5'005'000.0}},
+      {1'000.0, "sell", {0.0, eightOfNine, 12'999.0, 13'000.0, 13'500.0, 5'005'000.0}},
+      {1'000.0, "buy", {fiveOfSix, eightOfNine, 12'999.0, 13'000.0, 13'500.0, 5'005'000.0}},
+  };
+
+  RiskRules rules = grossCap(10'000.0);
+  rules.max_concentration_pct = 0.80;
+  for (const auto& row : table)
+  {
+    // The net reported once is remembered when later updates bring only gross.
+    PortfolioRiskAggregator agg(rules);
+    agg.update("s", grossAndNet(2'000.0, row.net), field_mask::GROSS_EXPOSURE | field_mask::NET_EXPOSURE);
+    agg.update("other", gross(1'000.0), field_mask::GROSS_EXPOSURE);
+    agg.update("s", gross(4'000.0), field_mask::GROSS_EXPOSURE);
+    ASSERT_FALSE(agg.snapshot().kill_switch_active);
+
+    for (std::size_t i = 0; i < notionals.size(); ++i)
+    {
+      SCOPED_TRACE("net " + std::to_string(row.net) + ", " + row.side + " " + std::to_string(notionals[i]));
+      const auto breach = agg.checkOrder("s", notionals[i], row.side);
+      if (row.values[i] == 0.0)
+      {
+        EXPECT_FALSE(breach.has_value());
+        continue;
+      }
+      const bool share = row.values[i] < 1.0;
+      expectBreach(breach, share ? "max_concentration_pct" : "max_gross_exposure", row.values[i],
+                   share ? 0.80 : 10'000.0);
+    }
   }
 }

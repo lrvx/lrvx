@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 
 import lrvx
@@ -128,6 +130,133 @@ def test_risk_gate_per_leg_cap_denies_oversized_leg() -> None:
     breach = g.precheck_submission()
     assert breach["denied"] is True
     assert breach["rule"] == "maxLegQty"
+
+
+NAN = float("nan")
+INF = float("inf")
+
+# Each limit that needs prices, far from being reached by the baskets below.
+WIDE_LIMITS = {
+    "gross": {"max_gross_notional": 500_000.0},
+    "concentration": {"max_concentration_pct": 0.5},
+}
+
+
+def _basket(kinds: str, **limits: float) -> lrvx.OrderGroup:
+    """One leg of quantity 1 per letter: L is a limit leg at 1000, M a market leg."""
+    g = lrvx.OrderGroup()
+    for i, kind in enumerate(kinds):
+        if kind == "L":
+            g.add_limit_leg(symbol=i + 1, side=0, price=1_000.0, qty=1.0)
+        else:
+            g.add_market_leg(symbol=i + 1, side=0, qty=1.0)
+    g.set_risk_limits(**limits)
+    return g
+
+
+def _assert_allowed(breach: dict) -> None:
+    assert breach == {"denied": False, "rule": "", "detail": ""}
+
+
+def _assert_no_price(breach: dict, *numbers: int) -> None:
+    assert (breach["denied"], breach["rule"]) == (True, "missingReference")
+    written = {int(n) for n in re.findall(r"\d+", breach["detail"])}
+    assert set(numbers) <= written, breach["detail"]
+
+
+def _assert_no_equity(breach: dict) -> None:
+    assert (breach["denied"], breach["rule"]) == (True, "missingReference")
+    assert "equity" in breach["detail"]
+
+
+@pytest.mark.parametrize("limits", WIDE_LIMITS.values(), ids=WIDE_LIMITS)
+def test_precheck_refuses_a_market_leg_beyond_the_price_list(limits) -> None:
+    g = _basket("LLLML", **limits)
+    _assert_no_price(g.precheck_submission(equity=1e6), 3, 0, 5)
+    _assert_no_price(g.precheck_submission(equity=1e6, market_ref_prices=[5.0]), 3, 1, 5)
+    _assert_no_price(g.precheck_submission(1e6, [5.0, 5.0]), 3, 2, 5)
+    _assert_allowed(g.precheck_submission(1e6, [5.0, 5.0, 5.0, 5.0]))
+    # One price for the one market leg is not a list with an entry per leg.
+    _assert_no_price(_basket("LM", **limits).precheck_submission(1e6, [2_000.0]), 1, 2)
+
+
+@pytest.mark.parametrize("bad", [0.0, -0.0, NAN, INF, -INF])
+@pytest.mark.parametrize("limits", WIDE_LIMITS.values(), ids=WIDE_LIMITS)
+def test_precheck_refuses_a_market_leg_without_a_usable_price(limits, bad) -> None:
+    _assert_no_price(_basket("M", **limits).precheck_submission(1e6, [bad]), 0)
+    _assert_no_price(_basket("MLM", **limits).precheck_submission(1e6, [5.0, 5.0, bad]), 2)
+    _assert_no_price(_basket("MMMM", **limits).precheck_submission(1e6, [5.0, bad, 5.0, 5.0]), 1)
+    # The entry of a limit leg and an entry beyond the last leg are not read.
+    _assert_allowed(_basket("LM", **limits).precheck_submission(1e6, [bad, 2_000.0]))
+    _assert_allowed(_basket("ML", **limits).precheck_submission(1e6, [2_000.0, bad, bad]))
+
+
+@pytest.mark.parametrize("limits", WIDE_LIMITS.values(), ids=WIDE_LIMITS)
+def test_precheck_needs_no_prices_for_limit_legs(limits) -> None:
+    _assert_allowed(_basket("LL", **limits).precheck_submission(equity=1e6))
+    _assert_allowed(_basket("MLL", **limits).precheck_submission(1e6, [2_000.0]))
+    g = lrvx.OrderGroup()
+    g.add_limit_leg(symbol=1, side=0, price=0.0, qty=1.0)
+    g.set_risk_limits(**limits)
+    _assert_allowed(g.precheck_submission(equity=1e6))
+
+
+def test_precheck_reads_a_negative_price_as_a_price() -> None:
+    refs = [-40_000.0, 1_000.0]
+    _assert_allowed(_basket("MM", max_gross_notional=41_000.0).precheck_submission(1e6, refs))
+    breach = _basket("MM", max_gross_notional=40_999.0).precheck_submission(1e6, refs)
+    assert breach["rule"] == "maxGrossNotional"
+    breach = _basket("MM", max_concentration_pct=0.04).precheck_submission(1e6, refs)
+    assert breach["rule"] == "maxConcentrationPct"
+
+
+@pytest.mark.parametrize("equity", [0.0, -5.0, NAN, INF, -INF])
+def test_precheck_refuses_concentration_without_a_usable_equity(equity) -> None:
+    refs = [0.0, 2_000.0]
+    _assert_no_equity(_basket("LM", **WIDE_LIMITS["concentration"]).precheck_submission(equity, refs))
+    _assert_no_equity(_basket("L", **WIDE_LIMITS["concentration"]).precheck_submission(equity=equity))
+    both = _basket("LM", max_gross_notional=500_000.0, max_concentration_pct=0.5)
+    _assert_no_equity(both.precheck_submission(equity, refs))
+    # The gross limit alone does not need it.
+    _assert_allowed(_basket("LM", **WIDE_LIMITS["gross"]).precheck_submission(equity, refs))
+
+
+def test_precheck_refuses_concentration_when_equity_is_left_out() -> None:
+    _assert_no_equity(
+        _basket("LM", **WIDE_LIMITS["concentration"]).precheck_submission(market_ref_prices=[0.0, 2_000.0]))
+    _assert_allowed(_basket("LM", **WIDE_LIMITS["gross"]).precheck_submission(market_ref_prices=[0.0, 2_000.0]))
+
+
+@pytest.mark.parametrize("refs", [[], [0.0], [NAN], [INF, 0.0], [-INF, NAN]], ids=str)
+def test_precheck_names_an_exceeded_limit_before_a_missing_price(refs) -> None:
+    def rule(**limits: float) -> str:
+        return _basket("ML", **limits).precheck_submission(1e6, refs)["rule"]
+
+    assert rule(max_gross_notional=999.0) == "maxGrossNotional"
+    assert rule(max_concentration_pct=0.0009) == "maxConcentrationPct"
+    assert rule(max_gross_notional=500_000.0, max_concentration_pct=0.0009) == "maxConcentrationPct"
+    assert rule(max_gross_notional=999.0, max_leg_qty=0.5) == "maxLegQty"
+    assert rule(max_gross_notional=1_000.0) == "missingReference"
+    assert rule(max_concentration_pct=0.001) == "missingReference"
+
+
+@pytest.mark.parametrize("equity", [0.0, -5.0, NAN, INF])
+def test_precheck_names_a_missing_price_before_a_missing_equity(equity) -> None:
+    g = _basket("LLLML", max_concentration_pct=0.0009)
+    _assert_no_price(g.precheck_submission(equity, [5.0]), 3, 1, 5)
+    _assert_no_price(g.precheck_submission(equity, [5.0, 5.0, 5.0, NAN]), 3)
+    # Without prices and equity an exceeded gross limit is still the answer.
+    breach = _basket("LM", max_gross_notional=999.0, max_concentration_pct=0.5).precheck_submission(equity)
+    assert breach["rule"] == "maxGrossNotional"
+
+
+def test_precheck_needs_nothing_for_the_leg_cap_or_without_limits_or_legs() -> None:
+    _assert_allowed(_basket("ML", max_leg_qty=1.0).precheck_submission())
+    _assert_allowed(_basket("ML", max_leg_qty=1.0).precheck_submission(NAN, [NAN]))
+    _assert_allowed(_basket("ML").precheck_submission(NAN, [NAN]))
+    everything = {"max_gross_notional": 1.0, "max_concentration_pct": 0.01, "max_leg_qty": 1.0}
+    _assert_allowed(_basket("", **everything).precheck_submission())
+    _assert_allowed(_basket("", **everything).precheck_submission(NAN, [NAN]))
 
 
 def test_auto_dispatch_one_sided_cancels_remaining_legs() -> None:

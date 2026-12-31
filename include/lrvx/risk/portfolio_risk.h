@@ -97,9 +97,11 @@ class PortfolioRiskAggregator
   // `side` is "buy" / "sell" / "reduce" (case-insensitive). Invalid sides
   // and non-finite notionals return an `invalid_order` breach. "reduce" always
   // marks the order as risk-reducing; "buy" and "sell" are read against the
-  // strategy's reported `net_exposure`, falling back to its gross exposure
-  // when the caller has never reported a net. Risk-reducing orders pass every
-  // state limit, which is the point of having them.
+  // strategy's reported `net_exposure`. When the caller has never reported a
+  // net, the gross exposure is read as a long position of that size: a sell
+  // below twice the gross reduces risk, and from there on it adds the notional
+  // less twice the gross. Risk-reducing orders pass every state limit, which is
+  // the point of having them.
   std::optional<Breach> checkOrder(const std::string& strategy,
                                    double notional,
                                    const std::string& side) const;

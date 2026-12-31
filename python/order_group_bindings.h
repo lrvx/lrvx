@@ -15,6 +15,8 @@
 
 #include "lrvx/execution/order_group.h"
 
+#include <cmath>
+
 namespace py = pybind11;
 
 namespace lrvx
@@ -149,7 +151,8 @@ inline void bindOrderGroup(py::module_& m)
             std::vector<lrvx::Price> prices;
             prices.reserve(market_ref_prices.size());
             for (double p : market_ref_prices){
-              prices.push_back(lrvx::Price::fromDouble(p));
+              // Price{} is "no price" to the check.
+              prices.push_back(std::isfinite(p) ? lrvx::Price::fromDouble(p) : lrvx::Price{});
 }
             auto breach = g.precheckSubmission(equity, prices);
             py::dict d;

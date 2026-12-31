@@ -95,6 +95,15 @@ C++ also has `markActionDispatched(action)`. It marks exactly the action you pas
 
 `precheck_submission(equity, market_ref_prices)` runs the configured limits against the current legs and returns a breach record. The strategy guards on `breach.denied` before it submits any leg. The group does not submit legs: emit each order and record its id.
 
+`market_ref_prices` has one price per leg, in the order the legs were added, limit legs included. A market leg counts at its price in the list. A limit leg counts at its own limit price and its entry is not read: for a limit leg followed by a market leg, pass `[0.0, 3_000.0]`.
+
+A limit that cannot be checked denies the basket too. The rule is then `missingReference`, and `detail` says what is missing:
+
+- a market leg has no price, with `max_gross_notional` or `max_concentration_pct` set: the list ends before the leg, or its entry is 0, NaN or infinite;
+- `equity` is left out or is not a positive finite number, with `max_concentration_pct` set.
+
+If the legs with a known price already exceed a limit, the rule is that limit, for example `maxGrossNotional`. `max_leg_qty` needs neither prices nor equity.
+
 ```python
 g = lrvx.OrderGroup()
 g.add_market_leg(symbol=btc, side=0, qty=0.1)

@@ -143,15 +143,16 @@ std::optional<Breach> PortfolioRiskAggregator::checkOrder(const std::string& str
   // Direction first, because every limit below honours it. A "reduce" is
   // explicit. A "sell" moves net exposure down and a "buy" up, read against
   // the net this strategy has reported; when it has never reported one, its
-  // gross exposure stands in, so a caller who only feeds gross still gets
-  // risk-reducing orders through. Those orders have to pass: near a limit is
-  // exactly where you need them most, and the earlier code blocked them on
-  // every state rule.
+  // gross exposure is read as a long position, so a caller who only feeds
+  // gross still gets risk-reducing orders through. Those orders have to pass:
+  // near a limit is exactly where you need them most, and the earlier code
+  // blocked them on every state rule.
   auto it = _accounts.find(strategy);
   const bool haveRow = (it != _accounts.end());
   const double absNotional = std::abs(notional);
 
   bool reducesExposure = false;
+  double addedGross = absNotional;
   if (normalized_side == "reduce")
   {
     reducesExposure = true;
@@ -164,9 +165,12 @@ std::optional<Breach> PortfolioRiskAggregator::checkOrder(const std::string& str
       const double curNet = it->second.net_exposure;
       reducesExposure = std::abs(curNet + delta) < std::abs(curNet);
     }
-    else
+    else if (delta < 0.0 && it->second.gross_exposure > 0.0)
     {
-      reducesExposure = (delta < 0.0) && (it->second.gross_exposure > 0.0);
+      // The sell leaves |gross - notional|: less than the gross while the
+      // notional is below twice the gross, and more by the rest above that.
+      addedGross = absNotional - 2.0 * it->second.gross_exposure;
+      reducesExposure = addedGross < 0.0;
     }
   }
 
@@ -204,7 +208,7 @@ std::optional<Breach> PortfolioRiskAggregator::checkOrder(const std::string& str
   if (!reducesExposure && _rules.max_gross_exposure.has_value())
   {
     const double cap = *_rules.max_gross_exposure;
-    const double proposed = totalGrossLocked() + absNotional;
+    const double proposed = totalGrossLocked() + addedGross;
     if (proposed > cap)
     {
       return Breach{"max_gross_exposure", proposed, cap,
@@ -219,14 +223,14 @@ std::optional<Breach> PortfolioRiskAggregator::checkOrder(const std::string& str
   // a clean book.
   if (!reducesExposure && _rules.max_concentration_pct.has_value())
   {
-    const double stratGross = (haveRow ? it->second.gross_exposure : 0.0) + absNotional;
+    const double stratGross = (haveRow ? it->second.gross_exposure : 0.0) + addedGross;
     size_t contributors = contributingAccountsLocked();
     if (!haveRow || it->second.gross_exposure <= 0.0)
     {
       ++contributors;  // this order would make the candidate a contributor
     }
 
-    const double total = totalGrossLocked() + absNotional;
+    const double total = totalGrossLocked() + addedGross;
     if (contributors >= 2 && total > 0.0)
     {
       const double conc = stratGross / total;
