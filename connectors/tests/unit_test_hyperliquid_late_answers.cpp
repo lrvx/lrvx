@@ -405,12 +405,14 @@ TEST(HyperliquidOidFromTheStream, AnOldOrdersFrameAfterItsReplaceStaysItsOwn)
                                     .px = "60000.0",
                                     .cloid = cloid}})
                   : orderUpdatesFrame({{1000, cloid, "open"}}));
-    EXPECT_EQ(h.ledger->oidOf(1), 1000u);
+    // A fill does not tell which of the two its oid is of: it waits.
+    EXPECT_EQ(h.tracker.get(1)->filled, Quantity{});
+    EXPECT_EQ(h.ledger->oidOf(1), byFill ? std::nullopt : std::optional<uint64_t>{1000});
     EXPECT_FALSE(h.ledger->oidOf(2).has_value());
-    EXPECT_EQ(h.tracker.get(1)->filled, byFill ? qty("0.2") : Quantity{});
     EXPECT_EQ(h.tracker.get(2)->filled, Quantity{});
 
     h.feedModify(cloid, 1500, 1000);
+    EXPECT_EQ(h.tracker.get(1)->filled, byFill ? qty("0.2") : Quantity{});
     expectAlive(h, 2, "1500");
     h.exchangeTransport->deliver();
     expectAlive(h, 2, "1500");
@@ -488,6 +490,136 @@ TEST(HyperliquidOidFromTheStream, AFillNamesTheOidOfAnOrderStillUnanswered)
   EXPECT_EQ(h.tracker.get(1)->filled, qty("0.2"));
   h.executor->cancelOrder(1);
   EXPECT_EQ(h.exchangeTransport->allActions().back(), cancelByOid(1000));
+}
+
+// Without a modify in flight the cloid does not make an oid older than the
+// order's own its own.
+TEST(HyperliquidOidFromTheStream, AFillUnderAnOlderOidIsNotTheOrders)
+{
+  Harness h(noQueries());
+  h.openStream();
+  const std::string cloid = h.rest(h.limit(1));
+  h.feed(liveFrame(
+      {Fill{.time = kT1, .tid = kTid1, .oid = 900, .sz = "0.2", .px = "60000.0", .cloid = cloid}}));
+  EXPECT_EQ(h.foreignFills, 1u);
+  EXPECT_EQ(h.tracker.get(1)->filled, Quantity{});
+  EXPECT_FALSE(h.ledger->findByOid(900).has_value());
+  expectAlive(h, 1, "1000");
+}
+
+// The modify is in flight and nothing has named the old order's oid: a fill
+// alone does not say whose oid it carries, and waits for the frame that does.
+TEST(HyperliquidOidFromTheStream, AFillDuringAModifyNamesNoOidOfAnOrderWithoutOne)
+{
+  Harness h(noQueries());
+  h.openStream();
+  h.exchangeTransport->hold = true;
+  const std::string cloid = h.rest(h.limit(1));
+  h.executor->replaceOrder(1, h.limit(2, 59000.0));
+  h.feed(liveFrame({Fill{
+      .time = kT1, .tid = kTid1, .oid = 1500, .sz = "0.2", .px = "59000.0", .cloid = cloid}}));
+  EXPECT_FALSE(h.ledger->oidOf(1).has_value());
+  EXPECT_TRUE(statusesOf(h, 1).empty());
+
+  h.feedModify(cloid, 1500, 1000);
+  EXPECT_EQ(h.ledger->oidOf(1), 1000u);
+  EXPECT_EQ(h.tracker.get(1)->filled, Quantity{});
+  EXPECT_EQ(h.tracker.get(2)->filled, qty("0.2"));
+  expectAlive(h, 2, "1500");
+  h.feed(liveFrame({Fill{.time = kT2, .tid = kTid2, .oid = 1500, .sz = "0.1", .px = "59000.0"}}));
+  EXPECT_EQ(h.tracker.get(2)->filled, qty("0.3"));
+}
+
+// The modify is carried out and its replacement filled before anything names the
+// first order's oid. The fill waits for that, and is the replacement's.
+TEST(HyperliquidOidFromTheStream, AFillAheadOfTheFramesIsTheReplacements)
+{
+  for (const std::string heard : {"the open frame", "the modify's frame", "the order's answer"})
+  {
+    SCOPED_TRACE(heard);
+    Harness h(noQueries());
+    h.openStream();
+    h.exchangeTransport->hold = true;
+    h.exchangeTransport->holdType = "order";
+    const std::string cloid = h.rest(h.limit(1));
+    h.executor->replaceOrder(1, h.limit(2, 59000.0));
+    ASSERT_EQ(h.tracker.getStatus(1), S::REPLACED);
+    h.feed(liveFrame({Fill{
+        .time = kT1, .tid = kTid1, .oid = 1500, .sz = "0.2", .px = "59000.0", .cloid = cloid}}));
+    EXPECT_FALSE(h.ledger->findByOid(1500).has_value());
+    EXPECT_EQ(h.countFor(1, S::PARTIALLY_FILLED) + h.countFor(2, S::PARTIALLY_FILLED), 0u);
+
+    if (heard == "the open frame")
+    {
+      h.feed(orderUpdatesFrame({{1000, cloid, "open"}}));
+    }
+    if (heard == "the order's answer")
+    {
+      h.exchangeTransport->deliver();
+    }
+    h.feedModify(cloid, 1500, 1000);
+    h.exchangeTransport->deliver();
+    EXPECT_EQ(h.ledger->oidOf(1), 1000u);
+    EXPECT_EQ(h.tracker.get(1)->filled, Quantity{});
+    EXPECT_EQ(h.tracker.get(2)->filled, qty("0.2"));
+    expectAlive(h, 2, "1500");
+    EXPECT_EQ(h.countFor(2, S::CANCELED), 0u);
+    EXPECT_EQ(h.foreignFills, 0u);
+
+    h.feed(liveFrame({Fill{.time = kT2, .tid = kTid2, .oid = 1500, .sz = "0.1", .px = "59000.0"}}));
+    EXPECT_EQ(h.tracker.get(2)->filled, qty("0.3"));
+    h.executor->cancelOrder(2);
+    EXPECT_NE(h.exchangeTransport->allActions().back().find("1500"), std::string::npos);
+    EXPECT_EQ(h.tracker.getStatus(2), S::CANCELED);
+    EXPECT_EQ(h.tracker.activeOrderCount(), 0u);
+  }
+}
+
+// A replacement that ends at once is in the modify's frame with its end, in
+// either place. The older oid is the old order's.
+TEST(HyperliquidOidFromTheStream, AReplacementThatEndsInTheModifysFrameHasTheNewerOid)
+{
+  for (const std::string end : {"filled", "badAloPxRejected"})
+  {
+    for (const bool newFirst : {true, false})
+    {
+      for (const bool answered : {true, false})
+      {
+        SCOPED_TRACE(end + (newFirst ? ", new row first" : ", old row first") +
+                     (answered ? ", modify answered" : ", modify in flight"));
+        Harness h(noQueries());
+        h.openStream();
+        h.exchangeTransport->hold = true;
+        h.exchangeTransport->holdType = answered ? "order" : "";
+        const std::string cloid = h.rest(h.limit(1));
+        h.executor->replaceOrder(1, h.limit(2, 59000.0));
+        const bool isFilled = end == "filled";
+        if (isFilled)
+        {
+          h.feed(liveFrame({Fill{.time = kT1,
+                                 .tid = kTid1,
+                                 .oid = 1500,
+                                 .sz = "0.5",
+                                 .px = "59000.0",
+                                 .cloid = cloid}}));
+        }
+        h.feed(newFirst ? orderUpdatesFrame({{1500, cloid, end}, {1000, cloid, "canceled"}})
+                        : orderUpdatesFrame({{1000, cloid, "canceled"}, {1500, cloid, end}}));
+        h.exchangeTransport->deliver();
+
+        EXPECT_EQ(h.ledger->oidOf(1), 1000u);
+        EXPECT_EQ(h.ledger->oidOf(2), 1500u);
+        EXPECT_EQ(h.tracker.getStatus(1), S::REPLACED);
+        EXPECT_EQ(h.tracker.getStatus(2), isFilled ? S::FILLED : S::REJECTED);
+        EXPECT_EQ(h.tracker.get(1)->filled, Quantity{});
+        EXPECT_EQ(h.tracker.get(2)->filled, isFilled ? qty("0.5") : Quantity{});
+        EXPECT_EQ(h.countFor(1, S::REPLACED), 1u);
+        EXPECT_EQ(h.countFor(1, S::CANCELED), 0u);
+        EXPECT_EQ(h.countFor(2, S::CANCELED), 0u);
+        EXPECT_EQ(h.tracker.activeOrderCount(), 0u);
+      }
+    }
+  }
 }
 
 // ------------------------------------------- fills after the order's end
@@ -647,6 +779,56 @@ TEST(HyperliquidTwoModifies, AModifyOfAReplacedOrderIsRefusedUnsent)
   EXPECT_FALSE(h.ledger->knows(3));
 }
 
+// The stream has no tracker, so the ledger alone knows of the replace until
+// the modify is answered.
+TEST(HyperliquidTwoModifies, AModifyOfAnOrderTheStreamSawReplacedIsRefusedUnsent)
+{
+  Harness h(noQueries());
+  h.openStream(false);
+  const std::string cloid = h.rest(h.limit(1));
+  h.exchangeTransport->hold = true;
+  h.executor->replaceOrder(1, h.limit(2, 59000.0));
+  h.feedModify(cloid, 1500, 1000);
+  ASSERT_TRUE(h.waitStatus(1, S::REPLACED));
+  ASSERT_TRUE(h.tracker.isActive(1));
+  h.executor->replaceOrder(1, h.limit(3, 58000.0));
+  EXPECT_EQ(h.exchangeTransport->actionsOfType("modify").size(), 1u);
+  ASSERT_TRUE(h.waitStatus(1, S::REPLACE_REJECTED));
+  EXPECT_EQ(h.eventsFor(1).back().rejectReason, kRejectUnknownOrder);
+  EXPECT_FALSE(h.ledger->replacePending(2));
+  EXPECT_FALSE(h.ledger->knows(3));
+}
+
+// A trailing stop has no cloid, so the tracker alone knows of its replace.
+TEST(HyperliquidTwoModifies, AModifyOfAReplacedTrailingStopIsRefusedUnsent)
+{
+  Harness h(noQueries());
+  Order trailing = h.limit(1, 59000.0);
+  trailing.side = Side::SELL;
+  trailing.type = OrderType::TRAILING_STOP;
+  trailing.trailingCallbackRate = 100;
+  h.executor->submitOrder(trailing);
+  h.executor->replaceOrder(1, h.limit(2, 59000.0));
+  ASSERT_EQ(h.tracker.getStatus(1), S::REPLACED);
+  h.executor->replaceOrder(1, h.limit(3, 58000.0));
+  EXPECT_EQ(h.exchangeTransport->actionsOfType("modify").size(), 1u);
+  EXPECT_EQ(h.countFor(1, S::REPLACE_REJECTED), 1u);
+  EXPECT_EQ(h.eventsFor(1).back().rejectReason, kRejectUnknownOrder);
+  EXPECT_FALSE(h.tracker.exists(3));
+}
+
+TEST(HyperliquidTwoModifies, AModifyOfACanceledOrderIsRefusedUnsent)
+{
+  Harness h(noQueries());
+  h.rest(h.limit(1));
+  h.executor->cancelOrder(1);
+  ASSERT_EQ(h.tracker.getStatus(1), S::CANCELED);
+  h.executor->replaceOrder(1, h.limit(2, 59000.0));
+  EXPECT_TRUE(h.exchangeTransport->actionsOfType("modify").empty());
+  EXPECT_EQ(statusesOf(h, 1), (Statuses{S::SUBMITTED, S::REPLACE_REJECTED}));
+  EXPECT_FALSE(h.ledger->knows(2));
+}
+
 // The order ends while its modify is in flight: the modify still gets its
 // answer, once.
 TEST(HyperliquidTwoModifies, AModifyRefusedAfterItsOrderEndedIsStillAnswered)
@@ -730,13 +912,19 @@ TEST(HyperliquidTwoModifies, ALostSecondModifyThatWasCarriedOutIsReplaced)
 // replacement when asked by the cloid.
 TEST(HyperliquidTwoModifies, TheCloidMayNameTheReplacementOfAnOrderWhoseAnswerWasLost)
 {
-  for (const char* status : {"open", "canceled"})
+  using T = OrderType;
+  for (const auto& [type, status] :
+       {std::pair{T::LIMIT, "open"}, std::pair{T::LIMIT, "canceled"},
+        std::pair{T::STOP_LIMIT, "open"}, std::pair{T::TAKE_PROFIT_LIMIT, "open"}})
   {
-    SCOPED_TRACE(status);
+    SCOPED_TRACE(testing::Message() << static_cast<int>(type) << " " << status);
     Harness h(shortQueryOptions(6));
     h.exchangeTransport->queue("order", "!HTTP 502: bad gateway");
     h.exchangeTransport->hold = true;
-    const std::string cloid = h.rest(h.limit(1));
+    Order order = h.limit(1);
+    order.type = type;
+    order.triggerPrice = type == T::LIMIT ? Price{} : Price::fromDouble(61000.0);
+    const std::string cloid = h.rest(order);
     h.infoTransport->setHold(true);
     h.exchangeTransport->hold = false;
     h.exchangeTransport->deliver("order");

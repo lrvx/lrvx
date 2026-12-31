@@ -93,6 +93,10 @@ class HyperliquidOrderLedger
   // modify. An order with no oid yet binds the first oid it sees to itself.
   bool bindOid(std::string_view cloid, uint64_t oid);
 
+  // How many orders a new oid under the cloid can be of: those still waiting
+  // for their first, and the replacement of a modify in flight.
+  size_t possibleOwners(std::string_view cloid, uint64_t oid) const;
+
   // Binds an oid the venue's answer to this very order names. Unlike a bind by
   // cloid it never settles a replace, and it holds for an order whose cloid a
   // modify has handed on already. Returns false, changing nothing, when the
@@ -107,9 +111,10 @@ class HyperliquidOrderLedger
   // (commitReplace, abortReplace, or a bind of the new oid) the cloid still
   // names the old order and replacement.id is reserved: knows() is true for it
   // and registerOrder refuses it. Returns false, changing nothing, when the
-  // cloid is unknown, its order has completed, a replacement is already
-  // pending, or replacement.id is registered or reserved.
-  bool beginReplace(std::string_view cloid, const Order& replacement);
+  // cloid does not name `old` (another replacement may have taken it over since
+  // the caller looked), `old` has completed, a replacement is already pending,
+  // or replacement.id is registered or reserved.
+  bool beginReplace(std::string_view cloid, OrderId old, const Order& replacement);
 
   // The modify succeeded: the pending replacement takes over the cloid as in
   // replaceOrder. Returns false when that replacement is not the pending one: a
@@ -173,6 +178,17 @@ class HyperliquidOrderLedger
   };
   std::optional<Replace> takeReplace(OrderId oldId);
 
+  // The modify's answer was lost and the venue did not tell what became of it.
+  // It stays pending: a bind of the new oid still commits it, and the order's
+  // own end says that it failed. Whoever completes the order calls
+  // takeFailedReplace after that, and so does the caller here, for an order
+  // that has ended already. It returns the modify once, aborted, for a
+  // REPLACE_REJECTED with kFailedReplace as the reason.
+  void leaveReplaceOpen(OrderId id, OrderId replacement);
+  std::optional<Replace> takeFailedReplace(OrderId id);
+  static constexpr const char* kFailedReplace =
+      "the venue did not carry the modify out: the order has ended";
+
   // Records a committed replace in the tracker: the old order as REPLACED, the
   // replacement under its cloid, with its oid if one is bound and what was
   // published for it so far, canceled if a cancel by its cloid was confirmed
@@ -186,6 +202,10 @@ class HyperliquidOrderLedger
   // twice. Does nothing for an order the tracker does not hold yet:
   // trackReplacement brings its fills along.
   void trackFills(OrderTracker& tracker, OrderId id) const;
+
+  // Gives the tracker the order's oid, and with it the fills of an ended order,
+  // which the tracker takes only under an exchange id.
+  void trackOid(OrderTracker& tracker, OrderId id, uint64_t oid) const;
 
   // The order as registered; its filledQuantity is not kept up to date
   // (published() is).
@@ -304,6 +324,7 @@ class HyperliquidOrderLedger
     std::optional<Order> pendingReplacement;
     bool replaced{false};
     bool replaceAborted{false};
+    bool replaceLeftOpen{false};
     // While a replacement is pending, this may be its cancel instead.
     bool canceled{false};
     // One bit per claimed OrderEventStatus.
@@ -314,9 +335,15 @@ class HyperliquidOrderLedger
   bool claimLocked(Entry& entry, OrderEventStatus status);
   Entry* entryLocked(OrderId id);
   const Entry* entryLocked(OrderId id) const;
-  // The order under the cloid of `named` that still waits for its first oid and
-  // can own this unbound one.
-  std::optional<OrderId> withoutOidLocked(OrderId named, uint64_t oid) const;
+  // The orders under one cloid that still wait for their first oid and can own
+  // an unbound one.
+  struct Waiting
+  {
+    std::optional<OrderId> earliest;
+    size_t count{0};
+  };
+  Waiting withoutOidLocked(OrderId named, uint64_t oid) const;
+  void abortLocked(Entry& entry);
   void completeLocked(OrderId id, Clock::time_point now);
   void evictLocked(Clock::time_point now);
   void forgetLocked(std::unordered_map<OrderId, Entry>::iterator entry);

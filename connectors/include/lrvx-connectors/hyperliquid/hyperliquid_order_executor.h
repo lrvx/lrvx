@@ -686,6 +686,12 @@ class HyperliquidOrderExecutorT
   // Moves the tracker and the ledger to the replacement of a modify the venue
   // carried out, and publishes REPLACED unless the user stream did.
   void finishModify(const ModifyRequest& modify);
+  // Nothing more is asked about the modify: the user stream or the order's own
+  // end settles it.
+  void leaveModifyOpen(const ModifyRequest& modify);
+  void publishFailedReplace(OrderId id);
+  // Completes the order in the ledger; a modify left open has failed then.
+  void complete(OrderId id);
   // The answer to a modify was lost after it was sent: the replace stays
   // pending and the venue is asked about both orders.
   void onLostModifyAnswer(const ModifyRequest& modify, const std::string& error);

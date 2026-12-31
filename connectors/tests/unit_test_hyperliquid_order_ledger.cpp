@@ -2353,7 +2353,7 @@ TEST(HyperliquidOrderLedger, APendingReplacementLeavesTheCloidWithTheOldOrderAnd
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
   ASSERT_FALSE(ledger.knows(1002));
 
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), replacement));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, replacement));
   EXPECT_TRUE(isOrder(ledger.findByCloid(cloidOf(1)), old));
   EXPECT_TRUE(isOrder(ledger.find(cloidOf(1), 0), old));
   EXPECT_TRUE(ledger.knows(1002));
@@ -2362,16 +2362,16 @@ TEST(HyperliquidOrderLedger, APendingReplacementLeavesTheCloidWithTheOldOrderAnd
 
   EXPECT_FALSE(ledger.registerOrder(cloidOf(2), makeOrder(1002, "1")))
       << "the replacement's id is taken while the modify is in flight";
-  EXPECT_FALSE(ledger.beginReplace(cloidOf(1), makeOrder(1003, "1")))
+  EXPECT_FALSE(ledger.beginReplace(cloidOf(1), 1001, makeOrder(1003, "1")))
       << "one modify of an order at a time";
-  EXPECT_FALSE(ledger.beginReplace(cloidOf(9), makeOrder(1004, "1")));
+  EXPECT_FALSE(ledger.beginReplace(cloidOf(9), 1009, makeOrder(1004, "1")));
   ASSERT_TRUE(ledger.registerOrder(cloidOf(3), makeOrder(1005, "1")));
-  EXPECT_FALSE(ledger.beginReplace(cloidOf(3), makeOrder(1001, "1")));
-  EXPECT_FALSE(ledger.beginReplace(cloidOf(3), makeOrder(1002, "1")));
+  EXPECT_FALSE(ledger.beginReplace(cloidOf(3), 1005, makeOrder(1001, "1")));
+  EXPECT_FALSE(ledger.beginReplace(cloidOf(3), 1005, makeOrder(1002, "1")));
   EXPECT_FALSE(ledger.replaceOrder(cloidOf(1), makeOrder(1006, "1"), Clock::now()))
       << "a one-step replace cannot overtake the modify in flight";
   ledger.complete(1005);
-  EXPECT_FALSE(ledger.beginReplace(cloidOf(3), makeOrder(1007, "1")))
+  EXPECT_FALSE(ledger.beginReplace(cloidOf(3), 1005, makeOrder(1007, "1")))
       << "an order that ended cannot be modified";
 }
 
@@ -2384,7 +2384,7 @@ TEST(HyperliquidOrderLedger, CommitHandsTheCloidToThePendingReplacement)
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
   ASSERT_TRUE(
       adds(ledger.onStreamFill(1001, 9001, qty("0.25"), px("100")), "0.25", "100", "0.25", false));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), replacement));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, replacement));
 
   EXPECT_TRUE(ledger.commitReplace(cloidOf(1), 1002, Clock::now()));
   EXPECT_TRUE(isOrder(ledger.findByCloid(cloidOf(1)), replacement));
@@ -2409,7 +2409,7 @@ TEST(HyperliquidOrderLedger, ANewOidWhileAReplacementIsPendingIsTheReplacementsA
   const Order replacement = makeOrder(1002, "1", Side::BUY, "101");
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), old));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), replacement));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, replacement));
 
   EXPECT_TRUE(ledger.bindOid(cloidOf(1), 501)) << "the old oid again commits nothing";
   EXPECT_TRUE(isOrder(ledger.findByCloid(cloidOf(1)), old));
@@ -2441,7 +2441,7 @@ TEST(HyperliquidOrderLedger, AnAbortedReplacementIsDroppedAndItsIdFreed)
   const Order old = makeOrder(1001, "1", Side::BUY, "100");
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), old));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), makeOrder(1002, "1", Side::BUY, "101")));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, makeOrder(1002, "1", Side::BUY, "101")));
 
   EXPECT_TRUE(ledger.abortReplace(cloidOf(1), 1002));
   EXPECT_FALSE(ledger.abortReplace(cloidOf(1), 1002));
@@ -2463,7 +2463,7 @@ TEST(HyperliquidOrderLedger, AfterAnAbortTheOrderRefusesAnOidItDidNotHave)
   const Order old = makeOrder(1001, "1", Side::BUY, "100");
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), old));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), makeOrder(1002, "1", Side::BUY, "101")));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, makeOrder(1002, "1", Side::BUY, "101")));
   ASSERT_TRUE(ledger.abortReplace(cloidOf(1), 1002));
 
   EXPECT_FALSE(ledger.bindOid(cloidOf(1), 601));
@@ -2475,7 +2475,7 @@ TEST(HyperliquidOrderLedger, AfterAnAbortTheOrderRefusesAnOidItDidNotHave)
   // A later modify of the same order that the venue carries out still hands
   // over its oid.
   const Order next = makeOrder(1003, "1", Side::BUY, "102");
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), next));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, next));
   EXPECT_TRUE(ledger.bindOid(cloidOf(1), 602));
   EXPECT_TRUE(isOrder(ledger.findByOid(602), next));
   EXPECT_TRUE(ledger.replaced(1001));
@@ -2487,7 +2487,7 @@ TEST(HyperliquidOrderLedger, AnOrderWithoutAnOidTakesTheFirstOidEvenWithAReplace
   const Order old = makeOrder(1001, "1", Side::BUY, "100");
   const Order replacement = makeOrder(1002, "1", Side::BUY, "101");
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), old));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), replacement));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, replacement));
 
   EXPECT_TRUE(ledger.bindOid(cloidOf(1), 501));
   EXPECT_TRUE(isOrder(ledger.findByOid(501), old));
@@ -2505,9 +2505,9 @@ TEST(HyperliquidOrderLedger, ModifyingAReplacementAgainWhileItsOwnOidIsUnheardCh
   const Order third = makeOrder(1003, "1", Side::BUY, "102");
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), first));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), second));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, second));
   ASSERT_TRUE(ledger.commitReplace(cloidOf(1), 1002, Clock::now()));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), third));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1002, third));
 
   // The second modify's frame: the old order's end first, as the stream
   // binds it, then the new order.
@@ -2524,7 +2524,7 @@ TEST(HyperliquidOrderLedger, EvictingAnEndedOrderReleasesItsPendingReplacementsI
   HyperliquidOrderLedger ledger(hours{24}, 0);
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), makeOrder(1001, "1")));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), makeOrder(1002, "1")));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, makeOrder(1002, "1")));
   ledger.complete(1001, Clock::now());
   EXPECT_EQ(ledger.size(), 0u);
   EXPECT_FALSE(ledger.knows(1001));
@@ -2653,7 +2653,7 @@ TEST(HyperliquidOrderLedger, ACancelConfirmedWhileAReplaceIsPendingEndsTheOrderT
     ASSERT_TRUE(ledger.registerOrder(cloidOf(1), old));
     ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
     ASSERT_TRUE(tracker.onSubmitted(old, "501", cloidOf(1)));
-    ASSERT_TRUE(ledger.beginReplace(cloidOf(1), replacement));
+    ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, replacement));
 
     EXPECT_FALSE(ledger.cancelConfirmed(1001, cloidOf(1)).has_value());
     EXPECT_FALSE(ledger.canceled(1001));
@@ -2670,6 +2670,7 @@ TEST(HyperliquidOrderLedger, ACancelConfirmedWhileAReplaceIsPendingEndsTheOrderT
     ledger.trackReplacement(tracker, 1001, replacement);
     EXPECT_EQ(tracker.getStatus(1001), OrderEventStatus::REPLACED);
     EXPECT_EQ(tracker.getStatus(1002), OrderEventStatus::CANCELED);
+    EXPECT_FALSE(ledger.beginReplace(cloidOf(1), 1002, makeOrder(1003, "1"))) << "it has ended";
   }
 }
 
@@ -2682,9 +2683,9 @@ TEST(HyperliquidOrderLedger, AnAnswerToAnEarlierModifySettlesNothingOfTheNext)
   const Order third = makeOrder(1003, "1", Side::BUY, "102");
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), makeOrder(1001, "1")));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), second));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, second));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 601)) << "the stream commits the first";
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), third));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1002, third));
 
   EXPECT_FALSE(ledger.commitReplace(cloidOf(1), 1002));
   EXPECT_FALSE(ledger.abortReplace(cloidOf(1), 1002));
@@ -2764,10 +2765,90 @@ TEST_F(HyperliquidOidOfAChain, AnOidBetweenIsTheOldOrdersOnlyBehindTheOneThatHas
   EXPECT_TRUE(isOrder(ledger.findByOid(701), third));
 }
 
+TEST_F(HyperliquidOidOfAChain, AnOidBelowAnEarlierOrdersOwnIsNotTheReplacements)
+{
+  ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
+  modify(second);
+  EXPECT_FALSE(ledger.find(cloidOf(1), 401).has_value());
+  EXPECT_EQ(ledger.possibleOwners(cloidOf(1), 401), 0u);
+  EXPECT_TRUE(isOrder(ledger.find(cloidOf(1), 601), second));
+  EXPECT_EQ(ledger.possibleOwners(cloidOf(1), 601), 1u);
+}
+
+TEST_F(HyperliquidOidOfAChain, TheOrdersAnOidCanBeOfAreThoseWithoutOneOfTheirOwn)
+{
+  EXPECT_EQ(ledger.possibleOwners(cloidOf(2), 501), 0u) << "an unknown cloid";
+  EXPECT_EQ(ledger.possibleOwners(cloidOf(1), 501), 1u);
+  modify(second);
+  EXPECT_EQ(ledger.possibleOwners(cloidOf(1), 501), 2u) << "the order's or its replacement's";
+  ASSERT_TRUE(ledger.bindOwnOid(1002, 601));
+  EXPECT_EQ(ledger.possibleOwners(cloidOf(1), 501), 1u) << "the first order's";
+  EXPECT_EQ(ledger.possibleOwners(cloidOf(1), 701), 0u) << "every order has its own";
+}
+
+TEST_F(HyperliquidOidOfAChain, AModifyInFlightIsOneMoreThatCanOwnAnOid)
+{
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, second));
+  EXPECT_EQ(ledger.possibleOwners(cloidOf(1), 501), 2u);
+  ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
+  EXPECT_EQ(ledger.possibleOwners(cloidOf(1), 601), 1u) << "the replacement's";
+  ASSERT_TRUE(ledger.abortReplace(cloidOf(1), 1002));
+  EXPECT_EQ(ledger.possibleOwners(cloidOf(1), 601), 0u);
+}
+
+TEST_F(HyperliquidOidOfAChain, AModifyLeftOpenFailsOnceWithTheEndOfItsOrder)
+{
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, second));
+  ledger.leaveReplaceOpen(1001, 1002);
+  EXPECT_FALSE(ledger.takeFailedReplace(1001)) << "the order has not ended";
+  EXPECT_TRUE(ledger.replacePending(1001));
+
+  ledger.complete(1001);
+  const auto failed = ledger.takeFailedReplace(1001);
+  ASSERT_TRUE(failed.has_value());
+  EXPECT_TRUE(isOrder(failed->order, first));
+  EXPECT_TRUE(isOrder(failed->newOrder, second));
+  EXPECT_FALSE(ledger.takeFailedReplace(1001));
+  EXPECT_FALSE(ledger.replacePending(1001));
+  EXPECT_FALSE(ledger.knows(1002));
+}
+
+TEST_F(HyperliquidOidOfAChain, AModifyStillAskedAboutDoesNotFailWithTheEndOfItsOrder)
+{
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, second));
+  ledger.leaveReplaceOpen(1001, 1003);
+  ledger.leaveReplaceOpen(1009, 1002);
+  ledger.complete(1001);
+  EXPECT_FALSE(ledger.takeFailedReplace(1001)) << "another modify was left open";
+  EXPECT_FALSE(ledger.takeFailedReplace(1009));
+  ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
+  EXPECT_TRUE(ledger.bindOid(cloidOf(1), 601)) << "the modify is still pending";
+  EXPECT_TRUE(isOrder(ledger.findByOid(601), second));
+}
+
+TEST_F(HyperliquidOidOfAChain, ALaterModifyDoesNotStartLeftOpen)
+{
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, second));
+  ledger.leaveReplaceOpen(1001, 1002);
+  ASSERT_TRUE(ledger.abortReplace(cloidOf(1), 1002));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, third));
+  ledger.complete(1001);
+  EXPECT_FALSE(ledger.takeFailedReplace(1001));
+}
+
+TEST_F(HyperliquidOidOfAChain, AModifyOfAnOrderTheCloidNoLongerNamesIsNotBegun)
+{
+  modify(second, 601);
+  EXPECT_FALSE(ledger.beginReplace(cloidOf(1), 1001, third));
+  EXPECT_FALSE(ledger.knows(1003));
+  EXPECT_FALSE(ledger.replacePending(1002));
+  EXPECT_TRUE(ledger.beginReplace(cloidOf(1), 1002, third));
+}
+
 TEST_F(HyperliquidOidOfAChain, TheOldOrdersOidDoesNotCommitTheNextReplace)
 {
   modify(second, 601);
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), third));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1002, third));
   EXPECT_FALSE(ledger.bindOid(cloidOf(1), 501));
   EXPECT_TRUE(isOrder(ledger.findByOid(501), first));
   EXPECT_TRUE(ledger.replacePending(1003));
@@ -2880,6 +2961,28 @@ TEST(HyperliquidOrderLedger, AFillAfterTheOrdersEndIsStillCountedInTheTracker)
   }
 }
 
+TEST(HyperliquidOrderLedger, TheOidBringsTheTrackerTheFillsOfAnEndedOrder)
+{
+  for (const bool ended : {true, false})
+  {
+    SCOPED_TRACE(ended);
+    HyperliquidOrderLedger ledger;
+    OrderTracker tracker;
+    const Order order = makeOrder(1001, "1");
+    ASSERT_TRUE(ledger.registerOrder(cloidOf(1), order));
+    ASSERT_TRUE(tracker.onSubmitted(order, "", cloidOf(1)));
+    if (ended)
+    {
+      ASSERT_TRUE(tracker.onCanceled(1001));
+    }
+    ASSERT_TRUE(ledger.onStreamFill(1001, 9001, qty("0.25"), px("100")).has_value());
+    ledger.trackOid(tracker, 1001, 501);
+    EXPECT_EQ(tracker.get(1001)->exchangeOrderId, "501");
+    // Whoever publishes a fill of a live order counts it.
+    EXPECT_EQ(tracker.get(1001)->filled, ended ? qty("0.25") : Quantity{});
+  }
+}
+
 // Each order of a modify fills against its own size.
 TEST(HyperliquidOrderLedger, TheReplacementIsFilledByItsOwnFillsOnly)
 {
@@ -2892,7 +2995,7 @@ TEST(HyperliquidOrderLedger, TheReplacementIsFilledByItsOwnFillsOnly)
   ASSERT_TRUE(tracker.onSubmitted(old, "501", cloidOf(1)));
   ASSERT_TRUE(ledger.onStreamFill(1001, 9001, qty("0.6"), px("100")).has_value());
   ledger.trackFills(tracker, 1001);
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), replacement));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, replacement));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 601));
   ASSERT_TRUE(ledger.onStreamFill(1002, 9101, qty("0.2"), px("100")).has_value());
   ledger.trackReplacement(tracker, 1001, replacement);
@@ -2915,7 +3018,7 @@ TEST(HyperliquidOrderLedger, AnOidFromTheOrdersOwnAnswerBindsToItWhileAReplaceme
   const Order old = makeOrder(1001, "1", Side::BUY, "100");
   const Order replacement = makeOrder(1002, "1", Side::BUY, "101");
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), old));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), replacement));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, replacement));
 
   EXPECT_TRUE(ledger.bindOwnOid(1001, 501));
   EXPECT_EQ(ledger.oidOf(1001), 501u);
@@ -2941,7 +3044,7 @@ TEST(HyperliquidOrderLedger, AnOidFromTheOrdersOwnAnswerBindsToItAfterItsCloidMo
   const Order old = makeOrder(1001, "1", Side::BUY, "100");
   const Order replacement = makeOrder(1002, "1", Side::BUY, "101");
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), old));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), replacement));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, replacement));
   ASSERT_TRUE(ledger.commitReplace(cloidOf(1), 1002));
 
   EXPECT_TRUE(ledger.bindOwnOid(1001, 501));
@@ -2994,7 +3097,7 @@ TEST(HyperliquidOrderLedger, AReplaceIsPendingForBothOrdersFromBeginToItsEnd)
     EXPECT_FALSE(ledger.replacePending(1001));
     EXPECT_FALSE(ledger.replacePending(1002));
 
-    ASSERT_TRUE(ledger.beginReplace(cloidOf(1), makeOrder(1002, "1")));
+    ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, makeOrder(1002, "1")));
     ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
     EXPECT_TRUE(ledger.replacePending(1001));
     EXPECT_TRUE(ledger.replacePending(1002));
@@ -3022,7 +3125,7 @@ TEST(HyperliquidOrderLedger, TheFirstOidOfAnOrderSentWithoutOneLeavesItsReplaceP
 {
   HyperliquidOrderLedger ledger;
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), makeOrder(1001, "1")));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), makeOrder(1002, "1")));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, makeOrder(1002, "1")));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
   EXPECT_TRUE(ledger.replacePending(1001));
   EXPECT_TRUE(ledger.replacePending(1002));
@@ -3037,7 +3140,7 @@ TEST(HyperliquidOrderLedger, ACommittedReplaceGoesToTheTrackerWithWhatIsKnownOfT
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), old));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
   ASSERT_TRUE(tracker.onSubmitted(old, "501", cloidOf(1)));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), replacement));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, replacement));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 601));
   ASSERT_TRUE(ledger.bindOwnOid(1002, 602));
   ASSERT_TRUE(ledger.onStreamFill(1002, 9101, qty("0.1"), px("101")).has_value());
@@ -3079,7 +3182,7 @@ TEST(HyperliquidOrderLedger, AReplacementWithNoOidYetGoesToTheTrackerUnderItsClo
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), old));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 501));
   ASSERT_TRUE(tracker.onSubmitted(old, "501", cloidOf(1)));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), replacement));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1001, replacement));
   ASSERT_TRUE(ledger.commitReplace(cloidOf(1), 1002));
 
   ledger.trackReplacement(tracker, 1001, replacement);
@@ -3300,13 +3403,13 @@ TEST(HyperliquidOrderLedgerStatus, AReplacementStartsWithItsSubmittedClaimed)
     switch (way)
     {
       case Way::Commit:
-        ASSERT_TRUE(ledger.beginReplace(cloidOf(1), makeOrder(2, "1")));
+        ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1, makeOrder(2, "1")));
         EXPECT_FALSE(ledger.claimStatus(2, S::ACCEPTED))
             << "the pending replacement is not an order yet";
         ASSERT_TRUE(ledger.commitReplace(cloidOf(1), 2));
         break;
       case Way::BindOfItsOid:
-        ASSERT_TRUE(ledger.beginReplace(cloidOf(1), makeOrder(2, "1")));
+        ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1, makeOrder(2, "1")));
         ASSERT_TRUE(ledger.bindOid(cloidOf(1), 101));
         ASSERT_EQ(ledger.findByOid(101)->id, 2u);
         break;
@@ -3342,7 +3445,7 @@ TEST(HyperliquidOrderLedgerStatus, AReplaceClaimsReplacedAsTheOldOrdersEndAndHan
     ASSERT_TRUE(ledger.onStreamFill(1, 9001, qty("0.25"), px("100")).has_value());
     if (way != Way::ReplaceOrder)
     {
-      ASSERT_TRUE(ledger.beginReplace(cloidOf(1), replacement));
+      ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1, replacement));
       EXPECT_FALSE(ledger.takeReplace(1).has_value()) << "nothing is due while it is pending";
       EXPECT_FALSE(ledger.terminalStatus(1).has_value());
     }
@@ -3380,7 +3483,7 @@ TEST(HyperliquidOrderLedgerStatus, AModifyGivenUpOrNeverBegunHasNoReplacedDue)
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), makeOrder(1, "1")));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 100));
   EXPECT_FALSE(ledger.takeReplace(1).has_value());
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), makeOrder(2, "1")));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1, makeOrder(2, "1")));
   ASSERT_TRUE(ledger.abortReplace(cloidOf(1), 2));
   EXPECT_FALSE(ledger.bindOid(cloidOf(1), 101));
   EXPECT_FALSE(ledger.takeReplace(1).has_value());
@@ -3426,7 +3529,7 @@ TEST(HyperliquidOrderLedgerStatus, AReplaceOfAnOrderWithNoSubmittedYetLeadsWithI
       ASSERT_TRUE(ledger.claimStatus(1, S::SUBMITTED));
     }
     ASSERT_TRUE(ledger.claimStatus(1, S::REPLACE_REJECTED));
-    ASSERT_TRUE(ledger.beginReplace(cloidOf(1), makeOrder(2, "1")));
+    ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1, makeOrder(2, "1")));
     ASSERT_TRUE(ledger.bindOid(cloidOf(1), 101));
     EXPECT_FALSE(ledger.claimStatus(1, S::SUBMITTED));
     const auto due = ledger.takeReplace(1);
@@ -3443,7 +3546,7 @@ TEST(HyperliquidOrderLedgerStatus, AnOrderWhoseEndWasClaimedGetsNoReplaced)
   HyperliquidOrderLedger ledger;
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), makeOrder(1, "1")));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 100));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), makeOrder(2, "1")));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1, makeOrder(2, "1")));
   ASSERT_TRUE(ledger.claimStatus(1, S::CANCELED));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 101));
   EXPECT_TRUE(ledger.replaced(1));
@@ -3458,7 +3561,7 @@ TEST(HyperliquidOrderLedgerStatus, TheReplacedDueOutlivesTheOldOrdersEntry)
   HyperliquidOrderLedger ledger(hours{24}, 0);
   ASSERT_TRUE(ledger.registerOrder(cloidOf(1), makeOrder(1, "1")));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 100));
-  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), makeOrder(2, "1", Side::BUY, "101")));
+  ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1, makeOrder(2, "1", Side::BUY, "101")));
   ASSERT_TRUE(ledger.bindOid(cloidOf(1), 101));
   EXPECT_FALSE(ledger.knows(1));
   const auto due = ledger.takeReplace(1);
@@ -3479,7 +3582,7 @@ TEST(HyperliquidOrderLedgerThreads, TwoDoorsCommittingOneReplaceHandOverOneRepla
     HyperliquidOrderLedger ledger;
     ASSERT_TRUE(ledger.registerOrder(cloidOf(1), makeOrder(1, "1")));
     ASSERT_TRUE(ledger.bindOid(cloidOf(1), 100));
-    ASSERT_TRUE(ledger.beginReplace(cloidOf(1), makeOrder(2, "1")));
+    ASSERT_TRUE(ledger.beginReplace(cloidOf(1), 1, makeOrder(2, "1")));
     std::atomic<bool> go{false};
     std::atomic<int> taken{0};
     std::thread executor(

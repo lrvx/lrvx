@@ -3843,6 +3843,203 @@ TEST(HyperliquidUserStream, AFillThatCannotBeRepresentedIsReportedLost)
   expectWatermark(h.stream->watermark(), kT1, {kTid1});
 }
 
+// Order 401 was sent, and modified into 402, with nothing heard of either: a
+// fill under their cloid may be of either.
+struct UnheardModify : Harness
+{
+  explicit UnheardModify(std::chrono::milliseconds fillOwnerWait)
+      : Harness(
+            [&]
+            {
+              HyperliquidUserStreamConfig c = resumeConfig();
+              c.fillOwnerWait = fillOwnerWait;
+              return c;
+            }())
+  {
+    Order replacement = registerOrder(401, kCloidA, std::nullopt);
+    replacement.id = 402;
+    EXPECT_TRUE(ledger->beginReplace(kCloidA, 401, replacement));
+  }
+
+  static Fill fill(int64_t time, uint64_t tid, uint64_t oid)
+  {
+    return Fill{.time = time, .tid = tid, .oid = oid, .sz = "0.05", .cloid = kCloidA};
+  }
+
+  Quantity filled(OrderId id) const
+  {
+    const auto state = tracker.get(id);
+    return state ? state->filled : Quantity{};
+  }
+};
+
+TEST(HyperliquidUserStream, AFillWaitsTwoSecondsForItsOrderByDefault)
+{
+  EXPECT_EQ(HyperliquidUserStreamConfig{}.fillOwnerWait, 2s);
+}
+
+// The fills after the one that waits wait behind it, and the watermark stays
+// before them all, so a restart from it loses none.
+TEST(HyperliquidUserStream, LaterFillsWaitBehindTheOneWhoseOrderIsNotKnown)
+{
+  UnheardModify h(1h);
+  h.goLive();
+  h.feed(liveFrame({h.fill(kT1, kTid1, kOidB), foreign(kT2, kTid2)}));
+  h.feed(liveFrame({foreign(kT3, kTid3)}));
+  EXPECT_TRUE(h.events().empty());
+  EXPECT_TRUE(h.rec.foreign().empty());
+  expectWatermark(h.stream->watermark(), kT0, {kTid0});
+
+  h.feed(orderUpdateFrame(kOidA, kCloidA, "open"));
+  EXPECT_EQ(h.filled(401), Quantity{});
+  EXPECT_EQ(h.filled(402), qty("0.05"));
+  EXPECT_EQ(h.rec.foreignTids(), (std::vector<uint64_t>{kTid2, kTid3}));
+  expectWatermark(h.stream->watermark(), kT3, {kTid3});
+}
+
+// The answer to an order request can bind the oid while the fill waits; the
+// next message finds it.
+TEST(HyperliquidUserStream, AWaitingFillIsPassedOnWithTheNextOnceItsOrderIsKnown)
+{
+  UnheardModify h(1h);
+  h.goLive();
+  h.feed(liveFrame({h.fill(kT1, kTid1, kOidA)}));
+  EXPECT_TRUE(h.events().empty());
+  ASSERT_TRUE(h.ledger->bindOwnOid(401, kOidA));
+  h.feed(liveFrame({foreign(kT2, kTid2)}));
+  EXPECT_EQ(h.filled(401), qty("0.05"));
+  EXPECT_EQ(h.rec.foreignTids(), (std::vector<uint64_t>{kTid2}));
+}
+
+// Nothing tells whose the fill is: it goes to the older order, and the same
+// trade sent again neither counts nor stops what follows.
+TEST(HyperliquidUserStream, AFillWhoseOrderNothingTellsIsPassedOnAfterTheWait)
+{
+  UnheardModify h(50ms);
+  h.goLive();
+  const auto fedAt = std::chrono::steady_clock::now();
+  h.feed(liveFrame({h.fill(kT1, kTid1, kOidB), foreign(kT2, kTid2)}));
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return h.rec.foreign().size() == 1;
+      }));
+  EXPECT_GE(std::chrono::steady_clock::now() - fedAt, 50ms);
+  EXPECT_EQ(h.filled(401), qty("0.05"));
+  expectWatermark(h.stream->watermark(), kT2, {kTid2});
+
+  h.feed(liveFrame({h.fill(kT1, kTid1, kOidB), foreign(kT3, kTid3)}));
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return h.rec.foreign().size() == 2;
+      }));
+  EXPECT_EQ(h.filled(401), qty("0.05"));
+}
+
+// Each fill has its own wait: one that found its order does not end the wait of
+// the next.
+TEST(HyperliquidUserStream, TheWaitOfAFillThatFoundItsOrderEndsNoOther)
+{
+  UnheardModify h(300ms);
+  Order other = h.registerOrder(403, kCloidB, std::nullopt);
+  other.id = 404;
+  ASSERT_TRUE(h.ledger->beginReplace(kCloidB, 403, other));
+  h.goLive();
+  h.feed(liveFrame({h.fill(kT1, kTid1, kOidA)}));
+  std::this_thread::sleep_for(150ms);
+  Fill second = h.fill(kT2, kTid2, kOidB);
+  second.cloid = kCloidB;
+  const auto fedAt = std::chrono::steady_clock::now();
+  h.feed(liveFrame({second}));
+  h.feed(orderUpdateFrame(kOidA, kCloidA, "open"));
+  EXPECT_EQ(h.filled(401), qty("0.05"));
+  EXPECT_EQ(h.filled(403), Quantity{});
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return h.filled(403) == qty("0.05");
+      }));
+  EXPECT_GE(std::chrono::steady_clock::now() - fedAt, 300ms);
+}
+
+// The frames of a time without a connection are not sent again, so a fill does
+// not wait through one.
+TEST(HyperliquidUserStream, AWaitingFillIsPassedOnWhenTheConnectionIsLost)
+{
+  UnheardModify h(1h);
+  h.goLive();
+  h.feed(liveFrame({h.fill(kT1, kTid1, kOidB)}));
+  EXPECT_TRUE(h.events().empty());
+  h.ws->handleClose(1006, "connection lost");
+  h.ws->handleOpen();
+  h.feed(snapshotFrame({foreign(kT0, kTid0), h.fill(kT1, kTid1, kOidB), foreign(kT2, kTid2)}));
+  ASSERT_TRUE(h.transport->waitFor(2));
+  expectFillsByTime(*h.transport, 1, kT1);
+  EXPECT_EQ(h.filled(401), qty("0.05"));
+  h.transport->answer(1, fillArray({h.fill(kT1, kTid1, kOidB), foreign(kT2, kTid2)}));
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return !h.stream->catchingUp();
+      }));
+  EXPECT_EQ(h.filled(401), qty("0.05"));
+  EXPECT_EQ(h.rec.foreignTids(), (std::vector<uint64_t>{kTid2}));
+}
+
+// A stream stopped while a fill waits leaves it to the next start.
+TEST(HyperliquidUserStream, AWaitingFillIsFetchedAgainAfterAStop)
+{
+  UnheardModify h(1h);
+  h.goLive();
+  h.feed(liveFrame({h.fill(kT1, kTid1, kOidB)}));
+  h.stream->stop();
+  EXPECT_TRUE(h.events().empty());
+  expectWatermark(h.stream->watermark(), kT0, {kTid0});
+
+  ASSERT_TRUE(h.stream->start());
+  ASSERT_TRUE(h.transport->waitFor(2));
+  expectFillsByTime(*h.transport, 1, kT0);
+  h.transport->answer(1, fillArray({foreign(kT0, kTid0), h.fill(kT1, kTid1, kOidB)}));
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return !h.stream->catchingUp();
+      }));
+  EXPECT_EQ(h.filled(401), qty("0.05"));
+  expectWatermark(h.stream->watermark(), kT1, {kTid1});
+}
+
+// The end of an order fails its modify only once nothing more is asked of it.
+TEST(HyperliquidUserStream, TheEndOfAnOrderFailsTheModifyLeftOpen)
+{
+  for (const bool leftOpen : {false, true})
+  {
+    SCOPED_TRACE(leftOpen);
+    UnheardModify h(1h);
+    h.goLive();
+    ASSERT_TRUE(h.ledger->bindOwnOid(401, kOidA));
+    if (leftOpen)
+    {
+      h.ledger->leaveReplaceOpen(401, 402);
+    }
+    h.feed(orderUpdateFrame(kOidA, kCloidA, "canceled"));
+    const std::vector<OrderEvent> evs = h.events();
+    const auto failed =
+        std::ranges::find(evs, OrderEventStatus::REPLACE_REJECTED, &OrderEvent::status);
+    ASSERT_EQ(failed != evs.end(), leftOpen);
+    EXPECT_EQ(evs.back().status, OrderEventStatus::CANCELED);
+    EXPECT_EQ(h.ledger->replacePending(401), !leftOpen);
+    if (leftOpen)
+    {
+      EXPECT_EQ(failed->order.id, 401u);
+      EXPECT_EQ(failed->newOrder.id, 402u);
+      EXPECT_EQ(failed->rejectReason, HyperliquidOrderLedger::kFailedReplace);
+      EXPECT_GT(failed->exchangeTsNs.raw(), 0);
+    }
+  }
+}
+
 TEST(HyperliquidUserStream, RetryDelaysDefaultToHalfASecondThenOneThenTwo)
 {
   EXPECT_EQ(HyperliquidUserStreamConfig{}.retryDelays,

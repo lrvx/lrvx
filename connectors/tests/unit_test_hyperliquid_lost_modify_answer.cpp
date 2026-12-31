@@ -544,6 +544,21 @@ TEST(HyperliquidLostModifyAnswer, AnOldOrderOpenToTheLastQuestionStaysAndCanBeMo
   EXPECT_TRUE(h.tracker.isActive(2));
 }
 
+// The replacement asks for the price and size the order has. The order's oid
+// tells them apart.
+TEST(HyperliquidLostModifyAnswer, AnOldOrderOfTheSamePriceAndSizeIsKnownByItsOid)
+{
+  Harness h(shortQueryOptions(3));
+  const std::string cloid = h.rest(h.limit(1));
+  sayOfOldOrder(h, orderStatusAnswer(kOldOid, cloid, "open"));
+  h.loseModify(1, h.limit(2));
+  ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACE_REJECTED));
+  EXPECT_EQ(statusesOf(h, 1), kRefused);
+  EXPECT_TRUE(h.tracker.isActive(1));
+  EXPECT_FALSE(h.ledger->replacePending(1));
+  EXPECT_FALSE(h.tracker.exists(2));
+}
+
 TEST(HyperliquidLostModifyAnswer, AnOldOrderCanceledWithNoReplacementToTheLastQuestionIsCanceled)
 {
   Harness h(shortQueryOptions(3));
@@ -654,6 +669,250 @@ TEST(HyperliquidLostModifyAnswer, WithNoAccountToAskForTheModifyWaitsForTheStrea
   h.feedModify(cloid, kNewOid, kOldOid);
   ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACED));
   expectReplacedBy2(h, cloid);
+}
+
+// The venue told nothing of the modify, and then the old order ends with no
+// replacement in sight: a modified order cannot end, so the modify failed. That
+// is published once, whether the end is heard before or after the last question.
+TEST(HyperliquidLostModifyAnswer, AModifyTheVenueToldNothingOfFailsWithTheEndOfItsOrder)
+{
+  for (const std::string end : {"filled", "canceled", "rejected"})
+  {
+    for (const bool endsFirst : {false, true})
+    {
+      SCOPED_TRACE(end + (endsFirst ? ", before the last question" : ", after the last question"));
+      Harness h(shortQueryOptions(3));
+      h.openStream();
+      const std::string cloid = h.rest(h.limit(1));
+      sayOfOldOrder(h, "null");
+      sayOfCloid(h, "null");
+      sayOpenOrders(h, "null");
+      h.infoTransport->setHold(true);
+      h.loseModify(1, h.limit(2, 59000.0));
+      ASSERT_TRUE(waitUntil(
+          [&]
+          {
+            return h.infoTransport->heldCount() == 1;
+          }));
+      const auto endOrder = [&]
+      {
+        if (end == "filled")
+        {
+          h.feed(liveFrame({Fill{.time = kT1,
+                                 .tid = kTid1,
+                                 .oid = kOldOid,
+                                 .sz = "0.5",
+                                 .px = "60000.0",
+                                 .cloid = cloid}}));
+        }
+        h.feed(orderUpdatesFrame({{kOldOid, cloid, end}}));
+      };
+      const auto giveUp = [&]
+      {
+        h.infoTransport->setHold(false);
+        h.infoTransport->deliver();
+        EXPECT_TRUE(waitUntil(
+            [&]
+            {
+              return loggedError(h, "did not tell what became of it");
+            }));
+      };
+      if (endsFirst)
+      {
+        endOrder();
+        EXPECT_EQ(h.countFor(1, OrderEventStatus::REPLACE_REJECTED), 0u)
+            << "the questions still settle it";
+        giveUp();
+      }
+      else
+      {
+        giveUp();
+        expectUndecided(h);
+        endOrder();
+      }
+
+      ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACE_REJECTED));
+      const OrderEventStatus expected = end == "filled"     ? OrderEventStatus::FILLED
+                                        : end == "canceled" ? OrderEventStatus::CANCELED
+                                                            : OrderEventStatus::REJECTED;
+      EXPECT_EQ(h.countFor(1, OrderEventStatus::REPLACE_REJECTED), 1u);
+      EXPECT_EQ(h.countFor(1, expected), 1u);
+      EXPECT_EQ(h.tracker.getStatus(1), expected);
+      for (const OrderEvent& ev : h.eventsFor(1))
+      {
+        if (ev.status == OrderEventStatus::REPLACE_REJECTED)
+        {
+          EXPECT_EQ(ev.newOrder.id, 2u);
+          EXPECT_EQ(ev.rejectReason, HyperliquidOrderLedger::kFailedReplace);
+        }
+      }
+      EXPECT_TRUE(h.eventsFor(2).empty());
+      EXPECT_FALSE(h.tracker.exists(2));
+      EXPECT_FALSE(h.ledger->knows(2)) << "the replacement's id is free again";
+      EXPECT_EQ(h.tracker.activeOrderCount(), 0u);
+    }
+  }
+}
+
+TEST(HyperliquidLostModifyAnswer, WithNoAccountToAskForTheModifyFailsWithTheEndOfItsOrder)
+{
+  HyperliquidExecutorOptions options = queryOptions();
+  options.accountAddress.reset();
+  Harness h(std::move(options));
+  h.openStream();
+  const std::string cloid = h.rest(h.limit(1));
+  h.loseModify(1, h.limit(2, 59000.0));
+  expectUndecided(h);
+  h.feed(orderUpdatesFrame({{kOldOid, cloid, "canceled"}}));
+  ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::CANCELED));
+  EXPECT_EQ(statusesOf(h, 1),
+            (Statuses{OrderEventStatus::SUBMITTED, OrderEventStatus::REPLACE_REJECTED,
+                      OrderEventStatus::CANCELED}));
+  EXPECT_FALSE(h.ledger->knows(2));
+}
+
+// ---------------- the old order's oid is unknown: its answer has not come
+
+// Order 1 is sent and stays unanswered. Returns its cloid.
+std::string submitUnheard(Harness& h, OrderType type = OrderType::LIMIT)
+{
+  Order order = h.limit(1);
+  order.type = type;
+  order.triggerPrice = type == OrderType::LIMIT ? Price{} : Price::fromDouble(61000.0);
+  h.exchangeTransport->hold = true;
+  const std::string cloid = h.rest(order);
+  h.exchangeTransport->hold = false;
+  return cloid;
+}
+
+// The modify changes the size alone, so the size tells whose row it is.
+TEST(HyperliquidLostModifyOfAnUnheardOrder, ARowIsKnownByItsSizeWhenThePriceIsTheSame)
+{
+  for (const bool carriedOut : {true, false})
+  {
+    SCOPED_TRACE(carriedOut);
+    Harness h(shortQueryOptions(3));
+    const std::string cloid = submitUnheard(h);
+    sayOfCloid(h, carriedOut ? orderStatusAnswer(kNewOid, cloid, "open", "0.3", "60000.0", "0.3")
+                             : orderStatusAnswer(kOldOid, cloid, "open"));
+    sayOfOldOrder(h, orderStatusAnswer(kOldOid, cloid, "open"));
+    sayOpenOrders(h, "[" + openOrder(kOldOid, cloid, "60000.0") + "]");
+    h.loseModify(1, h.limit(2, 60000.0, 0.3));
+    if (carriedOut)
+    {
+      ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACED));
+      EXPECT_EQ(h.ledger->oidOf(2), kNewOid);
+      EXPECT_FALSE(h.ledger->oidOf(1).has_value());
+      EXPECT_TRUE(h.tracker.isActive(2));
+    }
+    else
+    {
+      ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACE_REJECTED));
+      EXPECT_EQ(h.ledger->oidOf(1), kOldOid);
+      EXPECT_FALSE(h.tracker.exists(2));
+    }
+  }
+}
+
+// Price and size are the same, and the venue shows one canceled order: it may
+// be either, so the modify waits for the stream.
+TEST(HyperliquidLostModifyOfAnUnheardOrder, OneRowThatFitsBothOrdersDecidesNothing)
+{
+  Harness h(shortQueryOptions(3));
+  h.openStream();
+  const std::string cloid = submitUnheard(h);
+  sayOfCloid(h, orderStatusAnswer(kOldOid, cloid, "canceled"));
+  sayOpenOrders(h, "[]");
+  h.loseModify(1, h.limit(2));
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return loggedError(h, "did not tell what became of it");
+      }));
+  EXPECT_TRUE(statusesOf(h, 1).empty());
+  EXPECT_TRUE(statusesOf(h, 2).empty());
+  EXPECT_TRUE(h.ledger->replacePending(1));
+  EXPECT_FALSE(h.ledger->oidOf(1).has_value());
+
+  h.feedModify(cloid, kNewOid, kOldOid);
+  ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACED));
+  expectReplacedBy2(h, cloid);
+}
+
+// The same, and the old order then ends alone: the canceled row was its own.
+TEST(HyperliquidLostModifyOfAnUnheardOrder, OneRowThatFitsBothIsTheOldOrdersWhenItEndsAlone)
+{
+  Harness h(shortQueryOptions(3));
+  h.openStream();
+  const std::string cloid = submitUnheard(h);
+  sayOfCloid(h, orderStatusAnswer(kOldOid, cloid, "canceled"));
+  sayOpenOrders(h, "[]");
+  h.loseModify(1, h.limit(2));
+  ASSERT_TRUE(waitUntil(
+      [&]
+      {
+        return loggedError(h, "did not tell what became of it");
+      }));
+  h.feed(orderUpdatesFrame({{kOldOid, cloid, "canceled"}}));
+  ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::CANCELED));
+  EXPECT_EQ(h.countFor(1, OrderEventStatus::REPLACE_REJECTED), 1u);
+  EXPECT_EQ(h.countFor(1, OrderEventStatus::REPLACED), 0u);
+  EXPECT_TRUE(h.eventsFor(2).empty());
+  EXPECT_EQ(h.tracker.activeOrderCount(), 0u);
+}
+
+// A stop-limit and a take-profit-limit rest at their own price as well, so an
+// open row may be the order's own, never modified.
+TEST(HyperliquidLostModifyOfAnUnheardOrder, ARowThatFitsATriggerLimitOrderIsNotTheReplacements)
+{
+  for (const OrderType type : {OrderType::STOP_LIMIT, OrderType::TAKE_PROFIT_LIMIT})
+  {
+    SCOPED_TRACE(static_cast<int>(type));
+    Harness h(shortQueryOptions(3));
+    h.openStream();
+    const std::string cloid = submitUnheard(h, type);
+    sayOfCloid(h, orderStatusAnswer(kOldOid, cloid, "open"));
+    sayOpenOrders(h, "[" + openOrder(kOldOid, cloid, "60000.0") + "]");
+    h.loseModify(1, h.limit(2));
+    ASSERT_TRUE(waitUntil(
+        [&]
+        {
+          return loggedError(h, "did not tell what became of it");
+        }));
+    EXPECT_EQ(h.countFor(1, OrderEventStatus::REPLACED), 0u);
+    EXPECT_TRUE(h.ledger->replacePending(1));
+    EXPECT_FALSE(h.tracker.exists(2));
+
+    h.feedModify(cloid, kNewOid, kOldOid);
+    ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACED));
+    expectReplacedBy2(h, cloid);
+  }
+}
+
+// A stop-market goes out at a price of the connector's own, whatever price the
+// order carries: a row at that price is the replacement's.
+TEST(HyperliquidLostModifyOfAnUnheardOrder, ARowAtTheUnusedPriceOfAStopMarketIsTheReplacements)
+{
+  Harness h(shortQueryOptions(3));
+  const std::string cloid = submitUnheard(h, OrderType::STOP_MARKET);
+  sayOfCloid(h, orderStatusAnswer(kNewOid, cloid, "open"));
+  h.loseModify(1, h.limit(2));
+  ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACED));
+  EXPECT_EQ(h.ledger->oidOf(2), kNewOid);
+  EXPECT_TRUE(h.tracker.isActive(2));
+}
+
+// Two rows under the cloid: the canceled one is the old order.
+TEST(HyperliquidLostModifyOfAnUnheardOrder, ASecondRowTellsWhichIsTheOldOrder)
+{
+  Harness h(shortQueryOptions(3));
+  const std::string cloid = submitUnheard(h);
+  sayOfCloid(h, orderStatusAnswer(kOldOid, cloid, "canceled"));
+  sayOpenOrders(h, "[" + openOrder(kNewOid, cloid, "60000.0") + "]");
+  h.loseModify(1, h.limit(2));
+  ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REPLACED));
+  expectReplacedBy2(h, cloid);
+  EXPECT_EQ(h.ledger->oidOf(1), kOldOid);
 }
 
 // --------------------------------------------- the stream gets there first

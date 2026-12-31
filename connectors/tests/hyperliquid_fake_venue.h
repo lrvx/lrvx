@@ -820,9 +820,10 @@ inline std::string frontendOrder(uint64_t oid, const std::string& cloid, const s
 
 inline std::string orderStatusAnswer(uint64_t oid, const std::string& cloid,
                                      const std::string& status, const std::string& sz = "0.5",
-                                     const std::string& px = "60000.0")
+                                     const std::string& px = "60000.0",
+                                     const std::string& origSz = "0.5")
 {
-  return R"({"status":"order","order":{"order":)" + frontendOrder(oid, cloid, sz, "0.5", px) +
+  return R"({"status":"order","order":{"order":)" + frontendOrder(oid, cloid, sz, origSz, px) +
          R"(,"status":")" + status + R"(","statusTimestamp":1796478205777}})";
 }
 

@@ -80,6 +80,12 @@ struct HyperliquidUserStreamConfig
   std::vector<std::chrono::milliseconds> retryDelays{std::chrono::milliseconds{500},
                                                      std::chrono::milliseconds{1000},
                                                      std::chrono::milliseconds{2000}};
+
+  // How long a live fill, and those after it, wait to be passed on when an
+  // order was modified before its oid was heard: a fill under a new oid may
+  // then be of either order. An order update or an answer that names the oid
+  // ends the wait; after it the fill goes to the earlier order.
+  std::chrono::milliseconds fillOwnerWait{std::chrono::seconds{2}};
 };
 
 // Reports that are not events of an order this process sent. Every handler is
@@ -148,13 +154,15 @@ struct HyperliquidUserStreamHandlers
 // leads. A modify's replacement gets none.
 //
 // Each orderUpdates message binds all its oids to their cloids before any
-// update is handled, updates that report an end first. A modify arrives as one
-// message (new oid open, old oid canceled, same cloid), often before the
-// modify's answer; this order binds the new oid to the pending replacement,
-// which commits the replace. The stream then publishes the old order's
+// update is handled, updates that report an end first and the older oid before
+// the newer. A modify arrives as one message (new oid open or ended, old oid
+// canceled, same cloid), often before the modify's answer; this order binds the
+// new oid to the pending replacement, which commits the replace. The stream then publishes the old order's
 // REPLACED (HyperliquidOrderLedger::takeReplace) before anything else of the
 // message, with the replacement in the tracker by then. A fill of the
-// replacement that comes before its orderUpdates commits the replace too.
+// replacement that comes before its orderUpdates commits the replace too, when
+// the old order has its oid. When it has none, the fill may be of either: it and
+// the live fills after it wait for the oid, at most fillOwnerWait.
 //
 // Events per report:
 //  - a fill: the ledger's increment (onStreamFill) as PARTIALLY_FILLED, or
@@ -174,6 +182,8 @@ struct HyperliquidUserStreamHandlers
 //    told and the ledger entry completed. A nonUserCancel that resolves to no
 //    order is dropped; its order update reports it.
 //  - "filled": no event (the fills carry it); the ledger entry is completed.
+//  - the end of an order whose modify the executor could not settle
+//    (HyperliquidOrderLedger::leaveReplaceOpen): REPLACE_REJECTED ahead of it.
 //  - a replaced order: only its REPLACED, though the venue reports it
 //    canceled. Its late fills are still its own.
 //  - any other status is logged and publishes nothing.
