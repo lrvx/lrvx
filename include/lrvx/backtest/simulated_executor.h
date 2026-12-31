@@ -24,6 +24,7 @@
 #include "lrvx/execution/composite_order_logic.h"
 #include "lrvx/execution/events/order_event.h"
 #include "lrvx/util/base/move_only_function.h"
+#include "lrvx/util/performance/force_inline.h"
 
 #include <array>
 #include <deque>
@@ -734,9 +735,8 @@ class SimulatedExecutor : public IOrderExecutor
   int32_t computeDistanceToBestTicks(const Order& order,
                                      const MarketState& state) const;
 
-  // Brings the simulator up to a request that is being made. False when a
-  // callback has started a new run, which the request is not a part of.
-  bool prepareRequest();
+  // Brings the simulator up to a request that is being made.
+  void prepareRequest();
   // A request is held while the venue does not take it, while an order it names
   // is between books (its own event is being delivered), and while an earlier
   // held request names the same order. Requests about different orders do not
@@ -747,6 +747,14 @@ class SimulatedExecutor : public IOrderExecutor
   bool mustWait(BufferedAction action, OrderId orderId, size_t before);
   bool mustWait(const BufferedRequest& request, size_t before);
   void releaseHeldRequests();
+
+  // What the calls from outside do.
+  void requestCancel(OrderId orderId);
+  void requestCancelAll(SymbolId symbol);
+  void requestReplace(OrderId oldOrderId, const Order& newOrder);
+  void submitPair(Order first, Order second);
+  void openBracket(const BracketOrder& bracket);
+  void closeBracket(uint64_t bracketId);
 
   // The venue has the request from here on. `counted`: it spends a token of
   // the rate limit; the cancels of a cancel-all do not.
@@ -850,7 +858,7 @@ class SimulatedExecutor : public IOrderExecutor
   const PendingSubmission* findInFlight(OrderId orderId) const;
 
   // Acks in the order the venue sent them, and what is due at the same event.
-  void settle(int64_t atNs)
+  LRVX_FORCE_INLINE void settle(int64_t atNs)
   {
     if (atNs >= _firstDueNs || atNs >= _firstExpiryNs || !_outageBuffer.empty() ||
         !_iceberg.empty())
@@ -859,8 +867,8 @@ class SimulatedExecutor : public IOrderExecutor
     }
   }
   void settleWaiting(int64_t atNs);
-  // Requests and expiries. False when a callback has started a new run.
-  bool carryOutDue(int64_t untilNs);
+  // Requests and expiries.
+  void carryOutDue(int64_t untilNs);
   // `beforeEvent`: the event at hand is not in the market state yet, so what
   // is `forNextEvent` is passed over, and so are the requests about an order
   // that is.
@@ -918,9 +926,8 @@ class SimulatedExecutor : public IOrderExecutor
   // Applies what the venue did since the last look: the policy of every outage
   // that took it down in between. `marketEvent`: a feed event is being
   // delivered, as opposed to a request being made. `arriving`: the book that
-  // event brings, kept before a callback can run. False when one has started a
-  // new run.
-  bool followVenue(bool marketEvent, int64_t now, ArrivingBook* arriving = nullptr);
+  // event brings, kept before a callback can run.
+  void followVenue(bool marketEvent, int64_t now, ArrivingBook* arriving = nullptr);
   void applyOutagePolicy(const VenueAvailability::Outage& outage, int64_t untilNs, bool begins);
   // Whether the venue lets an event of this feed through.
   bool feedAllowed(bool (VenueAvailability::*gate)(int64_t), int64_t now,
@@ -1030,9 +1037,8 @@ class SimulatedExecutor : public IOrderExecutor
   // The record taken last is a bar, and those behind it wait for its close.
   // Means nothing while none waits.
   bool _walksBar{false};
-  // They come ahead of a request made after the first of them came. False when
-  // a callback has started a new run meanwhile.
-  bool catchUp();
+  // They come ahead of a request made after the first of them came.
+  void catchUp();
 
   // Orders submitted while a bar-callback window was open, in arrival order,
   // waiting for a bar of their symbol. `createdAt` is when they were sent.
@@ -1139,13 +1145,17 @@ class SimulatedExecutor : public IOrderExecutor
   template <typename Work>
   decltype(auto) orGiveUp(OrderId id, Work&& work)
   {
+    const uint64_t run = _run;
     try
     {
       return work();
     }
     catch (...)
     {
-      giveUp(id);
+      if (run == _run)
+      {
+        giveUp(id);
+      }
       throw;
     }
   }
@@ -1224,13 +1234,23 @@ class SimulatedExecutor : public IOrderExecutor
   bool _inTurn{false};
   struct InTurn
   {
-    explicit InTurn(bool& flag) : _flag(flag), _was(flag) { flag = true; }
-    ~InTurn() { _flag = _was; }
+    explicit InTurn(SimulatedExecutor& exec)
+        : _exec(exec), _run(exec._run), _was(std::exchange(exec._inTurn, true))
+    {
+    }
+    ~InTurn()
+    {
+      if (_run == _exec._run)
+      {
+        _exec._inTurn = _was;
+      }
+    }
     InTurn(const InTurn&) = delete;
     InTurn& operator=(const InTurn&) = delete;
 
    private:
-    bool& _flag;
+    SimulatedExecutor& _exec;
+    uint64_t _run;
     bool _was;
   };
   // Orders in requests, so acks due at the same instant keep it.
@@ -1250,7 +1270,14 @@ class SimulatedExecutor : public IOrderExecutor
     {
       _orders.push_back(&order);
     }
-    ~BetweenBooks() { _orders.pop_back(); }
+    ~BetweenBooks()
+    {
+      // reset() may have emptied the list.
+      if (!_orders.empty())
+      {
+        _orders.pop_back();
+      }
+    }
     BetweenBooks(const BetweenBooks&) = delete;
     BetweenBooks& operator=(const BetweenBooks&) = delete;
 
@@ -1258,11 +1285,48 @@ class SimulatedExecutor : public IOrderExecutor
     std::vector<const Order*>& _orders;
   };
   bool _marketSeen{false};
-  uint64_t _resets{0};
+  // The number of the run: reset() starts the next one, and a callback can call
+  // it in the middle of a feed or a request. Nothing of what was under way
+  // belongs to the new run, so tell() and leaveIfOver() leave it with RunOver,
+  // and inRun() ends it there.
+  uint64_t _run{0};
+  struct RunOver
+  {
+  };
+  void leaveIfOver(uint64_t run) const
+  {
+    if (run != _run)
+    {
+      throw RunOver{};
+    }
+  }
+  // Every call from outside goes through this.
+  template <typename Work>
+  void inRun(Work&& work)
+  {
+    try
+    {
+      work();
+    }
+    catch (const RunOver&)
+    {
+    }
+  }
+  void tell(const OrderEvent& ev)
+  {
+    if (_callback)
+    {
+      const uint64_t run = _run;
+      _callback(ev);
+      leaveIfOver(run);
+    }
+  }
   // Up to when followVenue has looked. Starts at the first market event, or
   // where the venue was attached if that came later.
   std::optional<int64_t> _venueSeenNs;
   bool _venueFollowed{false};
+  // Tells one attached schedule from the next.
+  uint64_t _schedule{0};
 
   // Native bracket state. Keyed by user-provided bracketId.
   std::unordered_map<uint64_t, BracketStatus> _brackets;

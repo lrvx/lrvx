@@ -282,24 +282,20 @@ struct Simulator
   std::vector<OrderEvent> marketPositions;
   // Runs inside the callback, after the event was recorded.
   std::function<void(const OrderEvent&)> strategy;
+  // Whether it hears of the queue and the market position too.
+  bool hearsPositions{false};
 
   Simulator()
   {
     exec.setOrderEventCallback(
         [this](const OrderEvent& ev)
         {
-          if (ev.status == OrderEventStatus::QUEUE_POSITION_UPDATED)
-          {
-            queueUpdates.push_back(ev);
-            return;
-          }
-          if (ev.status == OrderEventStatus::MARKET_POSITION_CHANGED)
-          {
-            marketPositions.push_back(ev);
-            return;
-          }
-          events.push_back(ev);
-          if (strategy)
+          const bool isQueue = ev.status == OrderEventStatus::QUEUE_POSITION_UPDATED;
+          const bool isPosition = isQueue || ev.status == OrderEventStatus::MARKET_POSITION_CHANGED;
+          (isQueue ? queueUpdates : isPosition ? marketPositions
+                                               : events)
+              .push_back(ev);
+          if (strategy && (hearsPositions || !isPosition))
           {
             strategy(ev);
           }
