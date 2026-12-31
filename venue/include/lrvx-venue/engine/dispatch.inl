@@ -76,8 +76,11 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
     // collateral an open hold still needs. Only wired when last look is on:
     // with the window at 0 no hold can exist.
     matcher_.setRestingHoldHook(
-        [this](OrderId resting)
-        { return resolveHoldsFor(resting); });
+        [this](OrderId resting, OrderId taker, Quantity& leaves)
+        {
+          engine::LastLook::Sweep sweep{taker, leaves};
+          return resolveHoldsFor(resting, &sweep);
+        });
   }
 
   // An STP decrement trims a resting order in place. Freeing the reservation

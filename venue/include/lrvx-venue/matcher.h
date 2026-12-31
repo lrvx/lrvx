@@ -142,7 +142,12 @@ class Matcher
   // put restored quantity back on the book and the level must be re-peeked.
   // Every other path that removes an order resolves its holds first; the
   // matcher-owned removals reach that discipline through this hook.
-  using RestingHoldHook = std::function<bool(OrderId resting)>;
+  //
+  // `taker` is the aggressor of the sweep under way. A hold this very sweep
+  // took gives its quantity back to `leaves` and not to the book: the
+  // aggressor is still matching, and it rests or ends once, when the sweep does.
+  using RestingHoldHook =
+      std::function<bool(OrderId resting, OrderId taker, Quantity& leaves)>;
   void setRestingHoldHook(RestingHoldHook hook) { onRestingHolds_ = std::move(hook); }
 
   // Called when a resting order is trimmed in place (STP decrement) with the
@@ -315,7 +320,7 @@ class Matcher
             const OrderId blockedId = m->id;
             const uint64_t blockedAcct = m->accountId;
             const uint64_t blockedClOrd = m->clientOrderId;
-            if (onRestingHolds_ && onRestingHolds_(blockedId))
+            if (onRestingHolds_ && onRestingHolds_(blockedId, order.id, leaves))
             {
               continue;  // hook may have reshaped the book -- re-peek
             }
@@ -683,7 +688,7 @@ class Matcher
     {
       return StpOutcome::NotApplicable;
     }
-    if (onRestingHolds_ && onRestingHolds_(m.id))
+    if (onRestingHolds_ && onRestingHolds_(m.id, order.id, leaves))
     {
       return StpOutcome::RePeek;
     }

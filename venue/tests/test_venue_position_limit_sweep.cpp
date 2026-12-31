@@ -392,6 +392,116 @@ TYPED_TEST(PositionLimitSweep, AMakerIsNotAskedForTheRoomLeftOverAndOver)
   EXPECT_EQ(v.template all<FillRejected>().size(), 1U);
 }
 
+// The maker of a hold runs out of room in the middle of the sweep that took the
+// hold: another order of its account trades first. The hold is refused there and
+// then, and what it had of the aggressor is still the aggressor's to trade. The
+// order rests or ends once, for all of what is left.
+TYPED_TEST(PositionLimitSweep, AHoldRefusedDuringTheSweepGoesBackToTheSweep)
+{
+  struct Case
+  {
+    const char* what;
+    double size;
+    OrderType type;
+    TimeInForce tif;
+    double rests;
+    double killed;
+  };
+  for (const Case& c : {Case{"filled whole", 20, OrderType::LIMIT, TimeInForce::GTC, 0, 0},
+                        Case{"rests", 30, OrderType::LIMIT, TimeInForce::GTC, 7, 0},
+                        Case{"immediate or cancel", 30, OrderType::LIMIT, TimeInForce::IOC, 0, 7},
+                        Case{"market", 30, OrderType::MARKET, TimeInForce::GTC, 0, 7}})
+  {
+    SCOPED_TRACE(c.what);
+    Venue<TypeParam> v(MatchPolicy::PriceTimeFifo);
+    v.cap(OWN, 3);
+    NewOrder iceberg = limit(1, Side::SELL, 100, 10, OWN);
+    iceberg.visibleQuantity = qty(2);
+    iceberg.lastLook = true;
+    v.eng.submit(iceberg);                              // held for 2, back at the tail
+    v.eng.submit(limit(2, Side::SELL, 100, 3, OWN));    // takes the account to its limit
+    v.eng.submit(limit(3, Side::SELL, 100.01, 20, 2));  // where the sweep goes on
+    v.ev.clear();
+    NewOrder taker = limit(4, Side::BUY, 100.01, c.size, 3);
+    taker.type = c.type;
+    taker.tif = c.tif;
+    v.eng.submit(taker);
+
+    ASSERT_EQ(v.template all<FillHeld>().size(), 1U);
+    ASSERT_EQ(v.template all<FillRejected>().size(), 1U);
+    EXPECT_EQ(v.eng.openHolds(), 0U);
+    const double traded = c.size - c.rests - c.killed;
+    EXPECT_EQ(v.held(3), qty(traded));
+    EXPECT_EQ(v.taken(3), qty(traded - 3));
+
+    // Every report of the aggressor counts from the size it was sent with.
+    int complete = 0;
+    for (const OrderExecuted& x : v.template all<OrderExecuted>())
+    {
+      if (x.id == 4)
+      {
+        complete += x.complete ? 1 : 0;
+        EXPECT_LE(x.cumQty + x.leavesQty, qty(c.size));
+        EXPECT_EQ(x.complete, x.cumQty == qty(c.size));
+      }
+    }
+    EXPECT_EQ(complete, traded == c.size ? 1 : 0);
+
+    Quantity resting{};
+    int entries = 0;
+    v.eng.book().forEachOrder(
+        [&](const RestingOrder& o)
+        {
+          if (o.id == 4)
+          {
+            ++entries;
+            resting += o.leaves + o.hidden;
+          }
+        });
+    EXPECT_EQ(entries, c.rests > 0 ? 1 : 0);
+    EXPECT_EQ(resting, qty(c.rests));
+    int accepts = 0;
+    for (const OrderAccepted& a : v.template all<OrderAccepted>())
+    {
+      if (a.id == 4 && a.restingOnBook)
+      {
+        ++accepts;
+        EXPECT_EQ(a.leavesQty, qty(c.rests));
+        EXPECT_EQ(a.cumQty, qty(traded));
+      }
+    }
+    EXPECT_EQ(accepts, c.rests > 0 ? 1 : 0);
+    const auto killed = v.cancels(4);
+    ASSERT_EQ(killed.size(), c.killed > 0 ? 1U : 0U);
+    if (!killed.empty())
+    {
+      EXPECT_EQ(killed[0].leavesQty, qty(c.killed));
+      EXPECT_EQ(killed[0].cumQty, qty(traded));
+    }
+
+    // Its owner takes it off once, and nothing of it is left behind.
+    CancelOrder cancel;
+    cancel.id = 4;
+    cancel.symbol = SYM;
+    cancel.accountId = 3;
+    v.eng.submit(InboundCommand{cancel}, 1);
+    v.eng.book().forEachOrder([](const RestingOrder& o)
+                              { EXPECT_NE(o.id, 4U); });
+
+    // And no money of its owner stays behind either: what is reserved is what
+    // the same trades alone would leave.
+    Venue<TypeParam> plain(MatchPolicy::PriceTimeFifo);
+    plain.eng.submit(limit(2, Side::SELL, 100, 3, OWN));
+    plain.eng.submit(limit(3, Side::SELL, 100.01, 20, 2));
+    NewOrder same = limit(4, Side::BUY, 100.01, traded, 3);
+    same.type = c.type;
+    plain.eng.submit(same);
+    ASSERT_EQ(plain.held(3), v.held(3));
+    EXPECT_EQ(v.ledger.reserved(3, QUOTE), plain.ledger.reserved(3, QUOTE));
+    EXPECT_EQ(v.ledger.available(3, QUOTE), plain.ledger.available(3, QUOTE));
+  }
+}
+
 // Random levels, limits and aggressors. Whatever trades, no account ends past
 // its limit, no reduce-only order opens a position, a fill-or-kill is all or
 // nothing, and the number of prints does not depend on how fine the room is.

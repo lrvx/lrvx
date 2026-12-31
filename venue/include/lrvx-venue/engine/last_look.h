@@ -254,6 +254,16 @@ class LastLook
 
   // ---- the hold lifecycle ----------------------------------------------
 
+  // An aggressor in the middle of its matching pass, and what it has left to
+  // trade. A hold of its own refused before the pass is over returns here: the
+  // order is not on the book yet, and where its remainder goes is decided once,
+  // when the pass ends.
+  struct Sweep
+  {
+    OrderId taker{};
+    Quantity& leaves;
+  };
+
   template <LastLookHost Host>
   void create(Host& host, const RestingOrder& maker, Quantity fill, const NewOrder& taker,
               SeqNanos now, Quantity takerCumSoFar = {})
@@ -405,8 +415,10 @@ class LastLook
   // or reshapes its reservation (cancel/modify/quote-replace/expiry/OCO/peg):
   // a hold left behind would let a later accept settle with no backing
   // reservation (unchecked debit -> conservation breach).
+  //
+  // `sweep` is the matching pass this is called from, if it is called from one.
   template <LastLookHost Host>
-  void rejectFor(Host& host, OrderId id)
+  void rejectFor(Host& host, OrderId id, Sweep* sweep = nullptr)
   {
     if (!referencesOrder(id))
     {
@@ -421,7 +433,7 @@ class LastLook
         due.push_back(hid);
       }
     }
-    rejectAllOf(host, due);
+    rejectAllOf(host, due, sweep);
   }
 
   // Account-scope variant for mass-cancel / MMP / liquidation.
@@ -658,7 +670,8 @@ class LastLook
   }
 
   template <LastLookHost Host>
-  void resolve(Host& host, std::unordered_map<uint64_t, Held>::iterator it, bool accept)
+  void resolve(Host& host, std::unordered_map<uint64_t, Held>::iterator it, bool accept,
+               Sweep* sweep = nullptr)
   {
     const Config cfg = host.lastLookConfig();
     const Held h = it->second;
@@ -689,6 +702,7 @@ class LastLook
       }
     }
     record(h, moveRaw, accept);
+    const bool takerMatching = sweep != nullptr && sweep->taker == h.taker;
     if (accept)
     {
       // The fill is confirmed for both orders, and so for every other hold
@@ -730,15 +744,26 @@ class LastLook
       // cancel paths resolve holds BEFORE removing an order, so a leg that is
       // absent from the book here was fully held out of it -- never "gone".
       restoreMaker(host, h, cfg.symbol);
-      restoreTaker(host, h, cfg.symbol);
+      if (takerMatching)
+      {
+        sweep->leaves += h.qty;
+      }
+      else
+      {
+        restoreTaker(host, h, cfg.symbol);
+      }
       host.publish(FillRejected{h.id, cfg.symbol, h.taker, h.maker, h.price, h.qty,
                                 h.takerAccount, h.makerAccount, h.takerClientOrderId,
                                 h.takerCumQtyAtHold});
     }
     // Whichever way the hold resolved: if this was the last hold on a leg and
     // that leg no longer rests, free its leftover reservation and tracking
-    // (deferred from the emit_ wrapper while holds were open).
-    host.cleanupOrderIfDone(h.taker);
+    // (deferred from the emit_ wrapper while holds were open). An aggressor
+    // still matching rests nowhere yet and is not done.
+    if (!takerMatching)
+    {
+      host.cleanupOrderIfDone(h.taker);
+    }
     host.cleanupOrderIfDone(h.maker);
   }
 
@@ -746,14 +771,14 @@ class LastLook
   // the resolution order feeds the event stream, so it must not depend on the
   // hold table's bucket layout.
   template <LastLookHost Host>
-  void rejectAllOf(Host& host, std::vector<uint64_t>& due)
+  void rejectAllOf(Host& host, std::vector<uint64_t>& due, Sweep* sweep = nullptr)
   {
     std::sort(due.begin(), due.end());
     for (uint64_t hid : due)
     {
       if (auto it = held_.find(hid); it != held_.end())
       {
-        resolve(host, it, false);
+        resolve(host, it, false, sweep);
       }
     }
   }

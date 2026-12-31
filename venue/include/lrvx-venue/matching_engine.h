@@ -473,7 +473,7 @@ class MatchingEngine
   int64_t referenceRaw() const;
   bool holdStillAllowed(const Held& h) const;
   void rejectHoldsFor(OrderId id);
-  bool resolveHoldsFor(OrderId id);
+  bool resolveHoldsFor(OrderId id, engine::LastLook::Sweep* sweep = nullptr);
   void rejectHoldsForAccount(uint64_t account);
   void rejectAllHolds();
   void onLastLookDecision(const LastLookDecision& d);

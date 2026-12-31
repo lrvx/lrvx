@@ -292,15 +292,15 @@ void MatchingEngine<Book>::rejectHoldsFor(OrderId id)
 
 // rejectHoldsFor, answering whether there was anything to reject: a refused
 // hold returns quantity to the book, so a caller standing on a level has to
-// read it again.
+// read it again. `sweep` is the matching pass the caller is in, if any.
 template <class Book>
-bool MatchingEngine<Book>::resolveHoldsFor(OrderId id)
+bool MatchingEngine<Book>::resolveHoldsFor(OrderId id, engine::LastLook::Sweep* sweep)
 {
   if (!hasHoldsFor(id))
   {
     return false;
   }
-  rejectHoldsFor(id);
+  lastLook_.rejectFor(lastLookHost_, id, sweep);
   return true;
 }
 
