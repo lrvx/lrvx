@@ -232,6 +232,9 @@ class SequencedShard
   ~SequencedShard()
   {
     stopIdleSweeper();
+    // The bus applies what it still holds, a checkpoint included, so it stops
+    // while the members a checkpoint uses exist.
+    ingress_.stop();
     waitCheckpointPublish();  // never destroy members under a live background writer
   }
 

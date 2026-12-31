@@ -523,3 +523,41 @@ TEST(VenueCheckpoint, WithTheOldSegmentUnsyncableStopsTheShard)
         });
   }
 }
+
+// Not a failure of the checkpoint but of its shard: destroyed without stop(),
+// it still applies what its queue holds, and the checkpoint is a part of that.
+TEST(VenueCheckpoint, StillQueuedWhenTheShardIsDestroyedIsMade)
+{
+  for (const Sync sync : {Sync::Off, Sync::Group, Sync::Full})
+  {
+    for (const bool ownThreads : {false, true})
+    {
+      withTimeLimit(
+          [sync, ownThreads]
+          {
+            SCOPED_TRACE(nameOf(sync));
+            SCOPED_TRACE(ownThreads);
+            JournalDir dir("destroyed");
+            CheckpointConfig afterEveryRecord = keepEverything();
+            afterEveryRecord.maxSegmentRecords = 1;
+            int hookCalls = 0;
+            {
+              ShardOn<> shard(dir, sync, ownThreads, afterEveryRecord);
+              shard->onCheckpoint([&hookCalls](int64_t)
+                                  { ++hookCalls; });
+              shard->start();
+              ASSERT_TRUE(shard.send(order(1)));
+              ASSERT_TRUE(shard->sweepOnce());
+            }
+            EXPECT_EQ(hookCalls, 1);
+            EXPECT_EQ(dir.files().size(), 3u) << "the first file, a segment and its snapshot";
+
+            ShardOn<> again(dir, sync);
+            again->start();
+            EXPECT_TRUE(again.rests(1));
+            EXPECT_GT(again->recoveredFromSnapshotRecords(), 0u);
+            again->stop();
+          });
+    }
+  }
+}
