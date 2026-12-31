@@ -510,11 +510,13 @@ TEST(RejectAtomicity, AModifyOnAFullyHeldOutMakerIsValidatedNotDeclaredUnknown)
   }
   ASSERT_NE(heldId, 0u);
   ASSERT_EQ(eng.openHolds(), 1u);
-  // Held out: absent from the book, and from the account snapshot too --
-  // that snapshot reads the book. Only the tracking index still knows the
-  // order is live, which is exactly why existence cannot come from book_.
+  // Held out: absent from the book, but live, and the owner's snapshot lists
+  // it. That is exactly why existence cannot come from book_.
   ASSERT_EQ(eng.book().find(1), nullptr);
-  ASSERT_TRUE(eng.snapshotAccount(1).openOrders.empty());
+  const auto open = eng.snapshotAccount(1).openOrders;
+  ASSERT_EQ(open.size(), 1u);
+  ASSERT_EQ(open[0].id, 1u);
+  ASSERT_EQ(open[0].leaves, qty(5));
 
   cap.clear();
   eng.submit(InboundCommand{ModifyOrder{1, SYM, {}, px(100), Quantity{}, 1}}, 3);

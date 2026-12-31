@@ -200,7 +200,6 @@ struct Desk
     for (uint64_t a = 1; a <= ACCOUNTS; ++a)
     {
       const auto snap = eng.snapshotAccount(a);
-      resting += snap.openOrders.size();
       for (const auto& o : snap.openOrders)
       {
         live.insert(o.id);
@@ -209,6 +208,14 @@ struct Desk
             (!profile.decrements && t.exact && o.leaves + t.traded != t.size))
         {
           totals.fail(o.id, "the account snapshot disagrees with the reports");
+        }
+        if (eng.book().find(o.id) != nullptr)
+        {
+          ++resting;
+        }
+        else if (t.held.isZero() || o.leaves != t.held)
+        {
+          totals.fail(o.id, "an open order is neither in the book nor held whole");
         }
       }
       for (const auto& s : snap.pendingStops)

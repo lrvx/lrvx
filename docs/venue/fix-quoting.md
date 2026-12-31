@@ -45,6 +45,42 @@ and nothing else.
 value that *is* present has to parse. On `i` and `Z` both are required, for
 the reason the id block section below gives.
 
+### OrderQty (38) on a replace
+
+On `G`, `OrderQty` (38) is the size of the whole order, what it has already
+executed included, as FIX 4.4 defines it. An order for 100 that has filled 30
+and is replaced with `38=80` keeps 50 working and can buy 80 in all. Replaced
+with `38=30` or less it has nothing left to work, and the venue answers with a
+cancel.
+
+The other protocols state what should be left instead: `newQty` in the binary
+protocol and in JSON is the new remaining quantity.
+
+### The name of an order after a replace
+
+A replace names the order in `OrigClOrdID` (41) and brings a name of its own in
+`ClOrdID` (11). Once it is accepted the order goes by the new one, as FIX 4.4
+has it: execution reports carry it in 11, and the next `F` or `G` names the
+order by it in 41.
+
+| Message | 11 | 41 |
+|---|---|---|
+| `8` for the replace | the new name | the previous one |
+| `8` after that | the new name | -- |
+| `9` refusing the replace | the name the replace brought | the name it gave for the order |
+
+`OrderID` (37) stays what it was. The name the order was entered under keeps
+working in 41 as well.
+
+A name can be used once. A replace whose `ClOrdID` the account has already used
+is refused (`9`), and the order stays as it was. A replace changes the order and
+leaves its name alone when it brings no name, repeats the one the order has now,
+or has the same number in 11 and 41.
+Names belong to the account, so two accounts may use the same number.
+
+The names survive a restart: they are part of the engine's state, not of the
+FIX session.
+
 ### TimeInForce (59) and GTD
 
 `TimeInForce` used to map 3 and 4 and send everything else to GTC, including

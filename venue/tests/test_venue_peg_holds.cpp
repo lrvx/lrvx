@@ -401,7 +401,8 @@ TYPED_TEST(VenuePegs, ANewTargetMovesTheOrderOnceToTheTailOfTheNewLevel)
         ASSERT_EQ(of<OrderModified>(e, PEG).size(), 1u) << describe(e);
         const OrderModified report = of<OrderModified>(e, PEG)[0];
         EXPECT_EQ(report.price, px(moved));
-        EXPECT_EQ(report.leavesQty, qty(iceberg ? 1 : 3));
+        EXPECT_EQ(report.leavesQty, qty(3));
+        EXPECT_EQ(report.displayLeaves, qty(iceberg ? 1 : 3));
         EXPECT_FALSE(report.priorityKept);
         EXPECT_EQ(report.account, OWNER);
         EXPECT_EQ(report.clientOrderId, 77u);

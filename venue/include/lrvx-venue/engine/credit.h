@@ -271,8 +271,12 @@ class Credit
     return notional * cfg.initialMarginBps / 10000;
   }
 
-  bool reserveFunds(const NewOrder& o, const SymbolConfig& cfg, Ledger* ledger)
+  // `top` is the highest price the order can trade at when the caller knows one
+  // below the band's; zero when it does not.
+  bool reserveFunds(const NewOrder& o, const SymbolConfig& cfg, Ledger* ledger, Price top = {})
   {
+    const auto reachable = [top](Price limit)
+    { return top.raw() > 0 && top < limit ? top : limit; };
     // Permission first, funding second. An external risk owner answers a
     // question the engine cannot ("is this account good for it across every
     // instrument it holds?"), so it has to be asked whether or not this engine
@@ -302,7 +306,7 @@ class Credit
       // with price -- see the spot branch below) under-reserves it by the whole
       // maxPrice/minPrice ratio, and consumeOrderIM then caps the position's
       // margin at that under-reserved number.
-      const int64_t limitRaw = (o.type == OrderType::LIMIT) ? o.price.raw() : cfg.maxPrice.raw();
+      const int64_t limitRaw = (o.type == OrderType::LIMIT) ? o.price.raw() : reachable(cfg.maxPrice).raw();
       // A market/stop order with no price band (limitRaw == 0) cannot be bounded
       // for margin: reserving 0 IM would let it open a position with no
       // collateral. Reject rather than admit an uncollateralized fill.
@@ -325,8 +329,8 @@ class Credit
       int64_t limitRaw;
       if (o.side == Side::BUY)
       {
-        const Price px = (o.type == OrderType::LIMIT || cfg.maxPrice.raw() == 0) ? o.price
-                                                                                 : cfg.maxPrice;
+        const Price px = reachable(
+            (o.type == OrderType::LIMIT || cfg.maxPrice.raw() == 0) ? o.price : cfg.maxPrice);
         // A market/stop buy with no price band (px == 0) cannot bound its quote
         // spend, so reserving amountOf(0) would gate nothing and let the fill
         // drive the account's reserved balance negative. Reject it instead.

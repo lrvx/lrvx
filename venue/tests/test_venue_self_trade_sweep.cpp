@@ -308,7 +308,8 @@ TYPED_TEST(SelfTradeSweep, ADecrementedRestingOrderIsReported)
 }
 
 // An iceberg is trimmed out of its reserve first, so its shown size changes
-// only once the reserve is gone -- and the report carries the shown size.
+// only once the reserve is gone. The report carries both sizes: what is left for
+// the owner, what is shown for the public book.
 TYPED_TEST(SelfTradeSweep, ADecrementedIcebergReportsTheSizeItShows)
 {
   for (const auto& [trim, shown] : {std::pair{3.0, 4.0}, std::pair{8.0, 2.0}})
@@ -323,7 +324,8 @@ TYPED_TEST(SelfTradeSweep, ADecrementedIcebergReportsTheSizeItShows)
     v.eng.submit(taker);
     const auto modified = v.template about<OrderModified>(1);
     ASSERT_EQ(modified.size(), 1U);
-    EXPECT_EQ(modified[0].leavesQty, qty(shown));
+    EXPECT_EQ(modified[0].leavesQty, qty(10 - trim));
+    EXPECT_EQ(modified[0].displayLeaves, qty(shown));
     const RestingOrder* rests = v.eng.book().find(1);
     EXPECT_EQ(rests->leaves, qty(shown));
     EXPECT_EQ(rests->leaves + rests->hidden, qty(10 - trim));

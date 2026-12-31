@@ -44,10 +44,17 @@ std::optional<RestingOrder> MatchingEngine<Book>::LastLookHost::takeResting(Orde
 // Answers whether the order is back on the book. A restore puts a quantity
 // back that a hold had taken off it, and a book that refuses (its pool filled
 // while the hold was open) would otherwise leave the owner an order the venue
-// does not have -- LastLook cancels it instead.
+// does not have -- LastLook cancels it instead. The same goes for a taker that
+// was held whole on its way in when the account has reached its cap on resting
+// orders since: it is not one of them until it is put here. A maker is counted
+// all the while its quantity is held.
 template <class Book>
 bool MatchingEngine<Book>::LastLookHost::reinsertTail(Side side, const RestingOrder& o)
 {
+  if (!e_.pub_.tracked(o.id) && e_.atOpenOrderCap(o.accountId))
+  {
+    return false;
+  }
   return e_.restOnBook(side, o) == RejectReason::None;
 }
 
@@ -146,8 +153,8 @@ void MatchingEngine<Book>::LastLookHost::adoptRestingTaker(const Held& h)
 template <class Book>
 int64_t MatchingEngine<Book>::referenceRaw() const
 {
-  const auto bb = book_.bestBid();
-  const auto ba = book_.bestAsk();
+  const auto bb = bestQuoted(Side::BUY);
+  const auto ba = bestQuoted(Side::SELL);
   if (bb && ba)
   {
     return (bb->raw() + ba->raw()) / 2;

@@ -75,6 +75,13 @@ struct Held
   //   RestingOrder::cumQty == confirmed + heldAsMaker(order).
   Quantity makerCumQtyAtHold{};
   Quantity takerCumQtyAtHold{};
+
+  // Whether what a refused hold gives back goes on the book.
+  bool takerCanRest() const
+  {
+    return takerType == OrderType::LIMIT &&
+           (takerTif == TimeInForce::GTC || takerTif == TimeInForce::GTD);
+  }
 };
 
 // What the venue knows of one leg of a hold beyond the hold itself, for the
@@ -83,6 +90,7 @@ struct Held
 struct HeldLeg
 {
   bool tracked{false};
+  bool renamed{false};  // an amend gave the order the clientOrderId of the hold
   SeqNanos dueNs{};
   uint64_t ocoGroup{0};
 
@@ -559,8 +567,9 @@ class LastLook
   // HeldLeg, what this component cannot see: whether the order is still in the
   // engine's resting-order index (a held maker stays tracked even fully off the
   // book, see createHeld and RestoreHeld::makerTracked), its deadline and its
-  // OCO group. Duck-typed like the Host, so the hold table stays free of the
-  // rest of the engine.
+  // OCO group. A new name is not folded here: OrderNames hashes its own table.
+  // Duck-typed like the Host, so the hold table stays free of the rest of the
+  // engine.
   template <class LegOf>
   uint64_t hashInto(uint64_t h, LegOf&& legOf) const
   {
@@ -648,6 +657,8 @@ class LastLook
       const HeldLeg taker = legOf(x.taker);
       r.makerTracked = maker.tracked;
       r.takerTracked = taker.tracked;
+      r.makerRenamed = maker.renamed;
+      r.takerRenamed = taker.renamed;
       r.makerDueNs = maker.dueNs;
       r.takerDueNs = taker.dueNs;
       r.makerOcoGroup = maker.ocoGroup;
@@ -916,8 +927,8 @@ class LastLook
                                    ro->clientOrderId, ro->leaves, h.makerCumQtyAtHold});
         return;
       }
-      host.publish(OrderModified{h.maker, symbol, ro->price, ro->leaves, false, h.makerAccount,
-                                 ro->clientOrderId, h.makerCumQtyAtHold});
+      host.publish(OrderModified{h.maker, symbol, ro->price, ro->leaves + ro->hidden, false,
+                                 h.makerAccount, ro->clientOrderId, h.makerCumQtyAtHold, ro->leaves});
     }
     else
     {
@@ -942,7 +953,7 @@ class LastLook
       // Still tracked in orderAccount_/byAccount_: a fully-held maker is never
       // forgotten while its hold is open (see create()).
       host.publish(OrderModified{h.maker, symbol, h.price, h.qty, false, h.makerAccount,
-                                 h.makerClientOrderId, h.makerCumQtyAtHold});
+                                 h.makerClientOrderId, h.makerCumQtyAtHold, h.qty});
     }
   }
 
@@ -950,8 +961,7 @@ class LastLook
   template <LastLookHost Host>
   void restoreTaker(Host& host, const Held& h, SymbolId symbol)
   {
-    const bool rests = h.takerType == OrderType::LIMIT &&
-                       (h.takerTif == TimeInForce::GTC || h.takerTif == TimeInForce::GTD);
+    const bool rests = h.takerCanRest();
     if (rests)
     {
       // Reservation keeps backing the restored resting quantity.
@@ -968,8 +978,8 @@ class LastLook
                                      ro->clientOrderId, ro->leaves, h.takerCumQtyAtHold});
           return;
         }
-        host.publish(OrderModified{h.taker, symbol, ro->price, ro->leaves, false, h.takerAccount,
-                                   ro->clientOrderId, h.takerCumQtyAtHold});
+        host.publish(OrderModified{h.taker, symbol, ro->price, ro->leaves + ro->hidden, false,
+                                   h.takerAccount, ro->clientOrderId, h.takerCumQtyAtHold, ro->leaves});
       }
       else
       {

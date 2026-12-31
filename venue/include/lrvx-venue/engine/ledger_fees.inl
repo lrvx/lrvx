@@ -150,7 +150,12 @@ Amount MatchingEngine<Book>::imForRaw(int64_t qtyRaw, int64_t priceRaw) const
 template <class Book>
 bool MatchingEngine<Book>::reserveFunds(const NewOrder& o)
 {
-  return credit_.reserveFunds(o, cfg_, ledger_);
+  // A market order an auction collects waits at a level of the book, and the
+  // band can reach past the last one.
+  const Price top = session_.auction() && o.type == OrderType::MARKET
+                        ? marketRestPrice(Side::BUY, o.price)
+                        : Price{};
+  return credit_.reserveFunds(o, cfg_, ledger_, top);
 }
 
 // Deposits/withdrawals are sequenced commands, not direct Ledger calls, so
@@ -218,6 +223,26 @@ bool MatchingEngine<Book>::hasHoldsFor(OrderId id) const
   return lastLook_.referencesOrder(id);
 }
 
+// Account of an order that last look holds as the taker. One held whole on its
+// way in is on no other list of the engine.
+template <class Book>
+std::optional<uint64_t> MatchingEngine<Book>::heldTakerAccount(OrderId id) const
+{
+  std::optional<uint64_t> account;
+  if (hasHoldsFor(id))
+  {
+    lastLook_.forEach(
+        [&](const auto& h)
+        {
+          if (h.taker == id)
+          {
+            account = h.takerAccount;
+          }
+        });
+  }
+  return account;
+}
+
 // releaseReservation, but keep the slice backing this order's open held
 // fills reserved: a canceled residual must not strip the collateral an
 // accept still needs to settle from (the unchecked-debit fallback would
@@ -247,7 +272,10 @@ void MatchingEngine<Book>::cleanupOrderIfDone(OrderId id)
     return;
   }
   releaseReservation(id);
-  forgetOrder(id);
+  // Not forgetOrder(): an order that was held whole on its way in has not been
+  // tracked, and what was noted about it then is dropped here or never.
+  pub_.forget(id);
+  dropRecords(id);
 }
 
 template <class Book>

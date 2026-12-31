@@ -438,23 +438,42 @@ Versions 23 and 24 were the pair before a round of corrections to matching and
 reporting. A journal is a list of commands, and this build gives other fills
 and other reports for some of them, so an older file replayed here could end in
 balances and positions that differ from what its clients were told. It is
-refused instead. What trades differently: an auction that repeats until no
-prices cross, a pro-rata level under a position limit, a fill-or-kill order
-that would meet one of its owner's own, a one-cancels-other group (it belongs
-to one account, and a price that runs through two of its stops fires one), a
-hold refused while its aggressor is still matching or after that aggressor was
-canceled, a pegged order (it keeps its place in the queue while its price stays
-the same, and waits for its open holds instead of refusing them), a price
-between two levels of the ladder book, and a quote with a fault in one leg. What is reported differently: an order trimmed by
-self-trade prevention, and an order with open last-look holds.
+refused instead.
+
+What trades differently:
+
+- An amend that reprices an order or adds to it is refused where a new order
+  would be: while the instrument is not trading, outside the price band, above a
+  size limit. It used to be accepted, and an amend during an auction could trade.
+- A waiting stop is canceled by a mass cancel, by market-maker protection and by
+  a liquidation, and is held to the size limits when it is entered.
+- A market order sent into an auction names no price. What the uncross leaves of
+  it is canceled.
+- An auction repeats until no prices cross.
+- A pro-rata level under a position limit fills to the end and cancels the makers
+  whose limit blocks them.
+- A fill-or-kill order that would meet one of its owner's own is refused.
+- A one-cancels-other group belongs to one account, and a price that runs through
+  two of its stops fires one.
+- A hold is refused while its aggressor is still matching, or after that
+  aggressor was canceled.
+- A pegged order keeps its place in the queue while its price stays the same,
+  waits for its open holds instead of refusing them, and moves after market-maker
+  protection has pulled its quotes.
+- The ladder book refuses a price between two of its levels.
+- A quote with a fault in one leg is refused whole, and the old one stays.
+
+What is reported differently: an order trimmed by self-trade prevention, an
+amended order, and an order with open last-look holds.
 
 The records of this version carry more than those of the last one. Cancel and
 amend commands carry how the order is named (by its number or by the client's
 current name) and the name a replace brings; a checkpoint carries the current
-name of every renamed order. For an order held out of the book whole, the hold
-record carries its deadline, its OCO group and whether the venue still tracks
-it. `makerCumQtyAtHold` and `takerCumQtyAtHold` carry the total confirmed when
-the snapshot was written, not when the hold opened.
+name of every renamed order. It also carries which resting orders are market
+orders waiting for the auction. For an order held out of the book whole, the
+hold record carries its deadline, its OCO group and whether the venue still
+tracks it. `makerCumQtyAtHold` and `takerCumQtyAtHold` carry the total confirmed
+when the snapshot was written, not when the hold opened.
 
 Bumping the version is a deliberate edit, and the build stops you from
 forgetting it. The sizes of all 37 journaled command structs are folded into a

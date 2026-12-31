@@ -256,6 +256,14 @@ bool MatchingEngine<Book>::applyRestoreOrder(const RestoreOrder& r)
     return false;
   }
   trackResting(r.id, r.accountId, STPMode::None);  // set by the RestoreOrderStp that follows
+  if (r.renamed)
+  {
+    names_.rename(r.id, r.accountId, r.clientOrderId);
+  }
+  if (r.auctionMarket)
+  {
+    auctionMarket_.insert(r.id);
+  }
   if (static_cast<bool>(r.expiryNs))
   {
     expiry_.set(r.id, r.expiryNs);
@@ -322,8 +330,10 @@ bool MatchingEngine<Book>::applyRestoreHeld(const RestoreHeld& r)
   h.takerCumQtyAtHold = r.takerCumQtyAtHold;
   // Reservations backing the legs arrive as RestoreReservation records --
   // nothing is re-derived here.
-  if (!restoreHeldLeg(h.maker, h.makerAccount, {r.makerTracked, r.makerDueNs, r.makerOcoGroup}) ||
-      !restoreHeldLeg(h.taker, h.takerAccount, {r.takerTracked, r.takerDueNs, r.takerOcoGroup}))
+  if (!restoreHeldLeg(h.maker, h.makerAccount, h.makerClientOrderId,
+                      {r.makerTracked, r.makerRenamed, r.makerDueNs, r.makerOcoGroup}) ||
+      !restoreHeldLeg(h.taker, h.takerAccount, h.takerClientOrderId,
+                      {r.takerTracked, r.takerRenamed, r.takerDueNs, r.takerOcoGroup}))
   {
     return false;
   }
@@ -337,7 +347,8 @@ bool MatchingEngine<Book>::applyRestoreHeld(const RestoreHeld& r)
 // order the file has already described, by its RestoreOrder or by an earlier
 // hold, has to be described the same way again.
 template <class Book>
-bool MatchingEngine<Book>::restoreHeldLeg(OrderId id, uint64_t account, const engine::HeldLeg& leg)
+bool MatchingEngine<Book>::restoreHeldLeg(OrderId id, uint64_t account, uint64_t clientOrderId,
+                                          const engine::HeldLeg& leg)
 {
   if (book_.contains(id) || hasHoldsFor(id))
   {
@@ -346,6 +357,10 @@ bool MatchingEngine<Book>::restoreHeldLeg(OrderId id, uint64_t account, const en
   if (leg.tracked)
   {
     trackResting(id, account, stpOf(id));
+  }
+  if (leg.renamed)
+  {
+    names_.rename(id, account, clientOrderId);
   }
   if (static_cast<bool>(leg.dueNs))
   {

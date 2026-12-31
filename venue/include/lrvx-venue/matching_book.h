@@ -59,10 +59,22 @@ class MatchingBook
   // Every price has a place on a map.
   bool canRest(Price) const noexcept { return true; }
 
+  // Every price has a level here, the limit included. See LadderBook::farthest.
+  Price farthest(Side, Price limit) const noexcept { return limit; }
+
   const RestingOrder* find(OrderId id) const
   {
     auto it = index_.find(id);
     return it == index_.end() ? nullptr : &*it->second.pos;
+  }
+
+  // Give a resting order another clientOrderId, keeping FIFO position.
+  void rename(OrderId id, uint64_t clientOrderId)
+  {
+    if (auto it = index_.find(id); it != index_.end())
+    {
+      it->second.pos->clientOrderId = clientOrderId;
+    }
   }
 
   // In-place leaves reduction (keeps FIFO position). Caller guarantees

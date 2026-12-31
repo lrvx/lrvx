@@ -179,29 +179,56 @@ struct NewOrder
   int64_t pegOffsetRaw{0};     // signed price offset from the peg reference (raw ticks)
 };
 
+// What the id of a cancel or an amend is. The zero is the venue's own number.
+// FIX names an order by the ClOrdID of the last request accepted on it
+// (OrigClOrdID, tag 41); the number it was entered under works there as well.
+enum class OrderRef : uint8_t
+{
+  VenueId = 0,
+  ClientName = 1,
+};
+
 struct CancelOrder
 {
   OrderId id{};
   SymbolId symbol{};
   uint8_t pad0_[4]{};  // explicit alignment padding
   uint64_t accountId{0};
+  OrderRef idIs{OrderRef::VenueId};
+  uint8_t pad1_[7]{};  // explicit alignment padding, tail
+};
+
+// What the quantity of an amend counts. FIX names the whole order, executed
+// part included (OrderQty, tag 38); the other protocols name what is left.
+// Only the engine knows how much has been executed by the time the amend is
+// applied, so the message carries the meaning and the engine subtracts.
+enum class AmendQty : uint32_t
+{
+  Remaining = 0,
+  WholeOrder = 1,
 };
 
 struct ModifyOrder  // cancel/replace
 {
   OrderId id{};
   SymbolId symbol{};
-  uint8_t pad0_[4]{};  // explicit alignment padding
-  Price newPrice{};    // raw 0 = keep current price
-  // New leaves target. On an iceberg this is the TOTAL remaining -- displayed
-  // peak plus hidden reserve -- which is the same number an execution report
-  // gives as that order's leavesQty. The peak itself is preserved across the
-  // amend; there is no way to change it without a fresh order.
+  AmendQty qtyMeans{AmendQty::Remaining};  // was padding: 0 in every older journal
+  Price newPrice{};                        // raw 0 = keep current price
+  // New leaves target, or the new size of the whole order (see qtyMeans). On
+  // an iceberg the leaves are the TOTAL remaining -- displayed peak plus
+  // hidden reserve -- which is the same number an execution report gives as
+  // that order's leavesQty. The peak itself is preserved across the amend;
+  // there is no way to change it without a fresh order.
   Quantity newQty{};
   uint64_t accountId{0};
+  // The clientOrderId the order goes by once the amend is accepted. 0 keeps the
+  // one it has, which is what every protocol but FIX does.
+  uint64_t newClientOrderId{0};
+  OrderRef idIs{OrderRef::VenueId};
+  uint8_t pad1_[7]{};  // explicit alignment padding, tail
 };
 
-struct MassCancel  // cancel every resting order of an account (MM cancel-all)
+struct MassCancel  // cancel every order of an account, waiting stops included (MM cancel-all)
 {
   uint64_t accountId{};
   SymbolId symbol{};
@@ -697,8 +724,10 @@ struct RestoreOrder  // one resting book order, applied straight to the TAIL of 
   Quantity peak{};     // iceberg display size (0 = non-iceberg)
   bool lastLook{false};
   bool reduceOnly{false};
-  bool postOnly{false};  // may never take, including after an amend
-  uint8_t pad1_[5]{};    // explicit alignment padding
+  bool postOnly{false};       // may never take, including after an amend
+  bool renamed{false};        // an amend gave it the clientOrderId below (engine/order_names.h)
+  bool auctionMarket{false};  // a market order waiting for the uncross; `price` is not its own
+  uint8_t pad1_[3]{};         // explicit alignment padding
   // The identifier the submitter gave the order. The resting record carries
   // it now (see RestingOrder), so this is the real value and not a placeholder
   // -- a restored order reports under the same name its submitter chose.
@@ -768,7 +797,11 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   // The same for the taker. One that never rested is not tracked; one held whole
   // after an amend is.
   bool takerTracked{false};
-  uint8_t pad2_[4]{};  // explicit alignment padding
+  // Whether an amend gave the leg the clientOrderId below: a leg held out of
+  // the book whole has no RestoreOrder to say so.
+  bool makerRenamed{false};
+  bool takerRenamed{false};
+  uint8_t pad2_[2]{};  // explicit alignment padding
   // Reference when the hold was taken; the move that last look is about is
   // measured from here. Appended -- the record grows, and this module has not
   // shipped.
@@ -1157,6 +1190,10 @@ struct OrderRejected
   // unexercised today. No leavesQty field: a rejected order is never left
   // resting, so it is always 0 by construction, not merely by observation.
   Quantity cumQty{};
+  // An amend re-entered an order that was working and the order was refused there:
+  // it is off the book, and whoever follows the book drops it. False for an order
+  // that was never taken; its id may be that of another one, which still works.
+  bool wasReplace{false};
 };
 
 struct Trade
@@ -1224,7 +1261,7 @@ struct OrderModified
   OrderId id{};
   SymbolId symbol{};
   Price price{};
-  Quantity leavesQty{};
+  Quantity leavesQty{};      // the whole remaining (peak + hidden + held), for the owner
   bool priorityKept{false};  // false = re-entered at the tail (lost time priority)
   uint64_t account{0};       // owner (appended: delivery routing)
   // The identifier the submitter gave the order (0 = none). A submitter
@@ -1237,6 +1274,12 @@ struct OrderModified
   // (price/qty change) so an order that filled before being amended does
   // not report cumQty resetting to 0.
   Quantity cumQty{};
+  // Displayed remaining, for the PUBLIC market-data feed: the peak of an iceberg,
+  // and of any other order all that rests (see OrderExecuted::displayLeaves).
+  Quantity displayLeaves{};
+  // The clientOrderId the order went by until this amend, when the amend
+  // changed it (FIX 41). 0 = the name is the one it had.
+  uint64_t origClientOrderId{0};
 };
 
 struct OrderTriggered  // a stop / take-profit activated and was injected into matching
@@ -1475,6 +1518,11 @@ struct CancelRejected
   RejectReason reason{};
   uint64_t account{0};
   bool wasReplace{false};  // false = cancel request, true = cancel/replace
+  // The clientOrderId the refused amend would have given the order (FIX 11),
+  // and the name the request used for the order (FIX 41). 0 = the request
+  // carried none and named the order by `id`.
+  uint64_t clientOrderId{0};
+  uint64_t origClientOrderId{0};
 };
 
 // A position was corrected by hand. Carries what it became, not only what

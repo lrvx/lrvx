@@ -215,8 +215,9 @@ class OrderTotals
     {
       fail(x.id, "OrderModified after OrderCanceled, or after its last report");
     }
-    // The displayed size. A reserve is not in it, and a hold is until the
-    // refusal, which comes after the report that puts the quantity back.
+    // Everything the order has in the book, its reserve included. A hold is in
+    // it until the refusal, which comes after the report that puts the
+    // quantity back.
     if (x.leavesQty.isZero() || x.leavesQty + o.traded > o.size)
     {
       fail(x.id, "OrderModified states a size the order cannot have");

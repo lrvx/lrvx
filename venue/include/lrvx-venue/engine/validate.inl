@@ -77,6 +77,95 @@ RejectReason MatchingEngine<Book>::instrumentStateRefusal() const
   return RejectReason::None;
 }
 
+// The most one order may be: quantity and notional, the symbol's limits and the
+// account's own. Everything that puts a quantity to work asks here -- a new
+// order and an amend that grows or reprices one.
+template <class Book>
+RejectReason MatchingEngine<Book>::sizeLimitRefusal(const NewOrder& o) const
+{
+  if (!cfg_.maxOrderQty.isZero() && cfg_.maxOrderQty < o.quantity)
+  {
+    return RejectReason::OrderTooLarge;  // fat-finger size
+  }
+  // The account's own caps, refused the same way the symbol's
+  // are: an owner of risk above the venue that tightened one account gets
+  // the refusal it asked for, and a replay gets it too.
+  const auto* acctLimits = credit_.accountLimits(o.accountId);
+  if (acctLimits != nullptr && !acctLimits->maxOrderQty.isZero() && acctLimits->maxOrderQty < o.quantity)
+  {
+    return RejectReason::OrderTooLarge;  // the account's fat-finger size
+  }
+  // A market order names no price, so it has no notional to measure -- nor
+  // does a stop that becomes one.
+  const bool priced = o.type == OrderType::LIMIT || isLimitStop(o.type);
+  if (acctLimits != nullptr && priced && !acctLimits->maxOrderNotional.isZero() &&
+      static_cast<Amount>(acctLimits->maxOrderNotional.raw()) <
+          notionalRaw(o.price.raw(), o.quantity.raw(), cfg_.priceScale, cfg_.qtyScale))
+  {
+    return RejectReason::OrderTooLarge;  // the account's fat-finger notional
+  }
+  // Notional at the SYMBOL's scale, the same arithmetic reservations, margin
+  // and fees use. `quantity * price` reads both raws under the compile-time
+  // 1e8 scale instead, so on a symbol that declared its own the gate compares
+  // a number that is off by (1e8/priceScale) * (1e8/qtyScale) -- coarser
+  // scales turn the fat-finger check off, finer ones reject everything.
+  // Bit-identical to the old expression at the default 1e8/1e8.
+  if (priced && !cfg_.maxOrderNotional.isZero() &&
+      static_cast<Amount>(cfg_.maxOrderNotional.raw()) <
+          notionalRaw(o.price.raw(), o.quantity.raw(), cfg_.priceScale, cfg_.qtyScale))
+  {
+    return RejectReason::OrderTooLarge;  // fat-finger notional
+  }
+  return RejectReason::None;
+}
+
+// The tighter of the symbol's and the account's cap on live resting orders, an
+// ingress DoS and risk gate. Once at the cap the account must cancel before it
+// can add more.
+template <class Book>
+bool MatchingEngine<Book>::atOpenOrderCap(uint64_t account) const
+{
+  uint32_t cap = cfg_.maxOpenOrders;
+  if (const auto* al = credit_.accountLimits(account); al != nullptr && al->maxOpenOrders > 0)
+  {
+    cap = cap == 0 ? al->maxOpenOrders : std::min(cap, al->maxOpenOrders);
+  }
+  return cap > 0 && pub_.accountOrderCount(account) >= cap;
+}
+
+// Whether an order may work at this price: the tick, the collar and the book's
+// own band. Shared by a new order and an amend.
+template <class Book>
+RejectReason MatchingEngine<Book>::priceRefusal(Price p) const
+{
+  if (p.raw() <= 0)
+  {
+    return RejectReason::InvalidPrice;
+  }
+  if (!cfg_.tickSize.isZero() && (p.raw() % cfg_.tickSize.raw()) != 0)
+  {
+    return RejectReason::TickSizeViolation;
+  }
+  if (!cfg_.minPrice.isZero() && p < cfg_.minPrice)
+  {
+    return RejectReason::InvalidPrice;
+  }
+  if (!cfg_.maxPrice.isZero() && cfg_.maxPrice < p)
+  {
+    return RejectReason::InvalidPrice;
+  }
+  // The book's own band, which the collar above knows nothing about: the
+  // collar is optional config, the ladder's geometry is not. Asked here,
+  // before the order is committed to matching, so a price the book cannot
+  // represent is refused while refusing still costs nothing -- by the time
+  // addResting sees it the order may already have printed.
+  if (!book_.canRest(p))
+  {
+    return RejectReason::InvalidPrice;
+  }
+  return RejectReason::None;
+}
+
 // Everything validate() asks except whether the id is free.
 template <class Book>
 RejectReason MatchingEngine<Book>::validateTerms(const NewOrder& o) const
@@ -131,62 +220,15 @@ RejectReason MatchingEngine<Book>::validateTerms(const NewOrder& o) const
   {
     return RejectReason::LotSizeViolation;
   }
-  if (!cfg_.maxOrderQty.isZero() && cfg_.maxOrderQty < o.quantity)
+  if (const RejectReason r = sizeLimitRefusal(o); r != RejectReason::None)
   {
-    return RejectReason::OrderTooLarge;  // fat-finger size
-  }
-  // The account's own caps, refused the same way the symbol's
-  // are: an owner of risk above the venue that tightened one account gets
-  // the refusal it asked for, and a replay gets it too.
-  const auto* acctLimits = credit_.accountLimits(o.accountId);
-  if (acctLimits != nullptr && !acctLimits->maxOrderQty.isZero() && acctLimits->maxOrderQty < o.quantity)
-  {
-    return RejectReason::OrderTooLarge;  // the account's fat-finger size
-  }
-  if (acctLimits != nullptr && o.type == OrderType::LIMIT && !acctLimits->maxOrderNotional.isZero() &&
-      static_cast<Amount>(acctLimits->maxOrderNotional.raw()) <
-          notionalRaw(o.price.raw(), o.quantity.raw(), cfg_.priceScale, cfg_.qtyScale))
-  {
-    return RejectReason::OrderTooLarge;  // the account's fat-finger notional
-  }
-  // Notional at the SYMBOL's scale, the same arithmetic reservations, margin
-  // and fees use. `quantity * price` reads both raws under the compile-time
-  // 1e8 scale instead, so on a symbol that declared its own the gate compares
-  // a number that is off by (1e8/priceScale) * (1e8/qtyScale) -- coarser
-  // scales turn the fat-finger check off, finer ones reject everything.
-  // Bit-identical to the old expression at the default 1e8/1e8.
-  if (o.type == OrderType::LIMIT && !cfg_.maxOrderNotional.isZero() &&
-      static_cast<Amount>(cfg_.maxOrderNotional.raw()) <
-          notionalRaw(o.price.raw(), o.quantity.raw(), cfg_.priceScale, cfg_.qtyScale))
-  {
-    return RejectReason::OrderTooLarge;  // fat-finger notional
+    return r;
   }
   if (o.type == OrderType::LIMIT)
   {
-    if (o.price.raw() <= 0)
+    if (const RejectReason r = priceRefusal(o.price); r != RejectReason::None)
     {
-      return RejectReason::InvalidPrice;
-    }
-    if (!cfg_.tickSize.isZero() && (o.price.raw() % cfg_.tickSize.raw()) != 0)
-    {
-      return RejectReason::TickSizeViolation;
-    }
-    if (!cfg_.minPrice.isZero() && o.price < cfg_.minPrice)
-    {
-      return RejectReason::InvalidPrice;
-    }
-    if (!cfg_.maxPrice.isZero() && cfg_.maxPrice < o.price)
-    {
-      return RejectReason::InvalidPrice;
-    }
-    // The book's own band, which the collar above knows nothing about: the
-    // collar is optional config, the ladder's geometry is not. Asked here,
-    // before the order is committed to matching, so a price the book cannot
-    // represent is refused while refusing still costs nothing -- by the time
-    // addResting sees it the order may already have printed.
-    if (!book_.canRest(o.price))
-    {
-      return RejectReason::InvalidPrice;
+      return r;
     }
   }
   return RejectReason::None;
@@ -199,18 +241,17 @@ RejectReason MatchingEngine<Book>::validate(const NewOrder& o) const
   {
     return r;
   }
-  if (book_.contains(o.id) || stops_.contains(o.id))
-  {
-    return RejectReason::DuplicateOrderId;
-  }
-  // An id referenced by an active last-look hold is still live even when its
-  // order is (fully held) out of the book: a reject will restore quantity
-  // under that id, so a reused id would merge two unrelated orders.
-  if (hasHoldsFor(o.id))
-  {
-    return RejectReason::DuplicateOrderId;
-  }
-  return RejectReason::None;
+  return idInUse(o.id) ? RejectReason::DuplicateOrderId : RejectReason::None;
+}
+
+// Whether some order still answers to this id. One referenced by an active
+// last-look hold does even when it is (fully held) out of the book: a reject
+// will restore quantity under that id, so a reused id would merge two unrelated
+// orders.
+template <class Book>
+bool MatchingEngine<Book>::idInUse(OrderId id) const
+{
+  return book_.contains(id) || stops_.contains(id) || hasHoldsFor(id);
 }
 
 // The one place every resting path goes through. addResting decides on the
@@ -401,7 +442,23 @@ FillLimit MatchingEngine<Book>::pairFillLimit(uint64_t makerAcct, Side makerSide
 template <class Book>
 bool MatchingEngine<Book>::clOrdIdDuplicate(uint64_t account, uint64_t clOrdId)
 {
-  return clOrdIds_.duplicate(account, clOrdId, now_.raw(), cfg_.clOrdIdWindowNs);
+  // A name an order still goes by outlives the window.
+  return names_.find(account, clOrdId) != nullptr ||
+         clOrdIds_.duplicate(account, clOrdId, now_.raw(), cfg_.clOrdIdWindowNs);
+}
+
+// Whether an amend of `account` may not give its order this name. As for a new
+// order, plus the ids of the account's own live orders: a request names an
+// order by either, so one number must not mean two of them.
+template <class Book>
+bool MatchingEngine<Book>::nameTaken(uint64_t account, uint64_t name)
+{
+  const uint64_t* owner = pub_.trackedOwner(name);
+  return names_.find(account, name) != nullptr ||
+         clOrdIds_.used(account, name, now_.raw(), cfg_.clOrdIdWindowNs) ||
+         (owner != nullptr && *owner == account) ||
+         (stops_.contains(name) && stops_.accountOf(name) == account) ||
+         heldTakerAccount(name) == account;
 }
 
 // `clOrdIdChecked` is true only for the two calls onQuote makes on behalf
@@ -444,7 +501,11 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     sink_(OrderRejected{o.id, o.symbol, RejectReason::DuplicateClientOrderId, o.accountId, o.clientOrderId});
     return;
   }
-  if (o.ocoGroup > 0)
+  // An id that is still in use is refused further down, and the group it
+  // belongs to is the live order's: neither the link nor the cleanup below may
+  // touch it.
+  const bool grouped = o.ocoGroup > 0 && !idInUse(o.id);
+  if (grouped)
   {
     oco_.link(o.id, o.accountId, o.ocoGroup);  // link before matching so a taker fill triggers OCO too
   }
@@ -471,7 +532,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
         self->oco_.unlink(id);
       }
     }
-  } ocoCleanup{this, o.id, o.ocoGroup > 0, &committed};
+  } ocoCleanup{this, o.id, grouped, &committed};
   // POST_ONLY is spelled two ways -- a time in force and a flag -- and the
   // matcher reads only the flag. Every wire decoder sets the flag, so this
   // normalization exists for the in-process caller that chose the other
@@ -498,24 +559,20 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
       sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
       return;
     }
+    // Asked here and not when it fires: a stop refused while it waits can be
+    // sent again at a size that fits, one refused as it fires protects nothing.
+    if (const RejectReason r = sizeLimitRefusal(o); r != RejectReason::None)
+    {
+      sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
+      return;
+    }
     committed = onStop(o);  // parked in the stop book -> committed (keep OCO link)
     return;
   }
-  // The tighter of the symbol's and the account's open-order cap.
-  uint32_t openCap = cfg_.maxOpenOrders;
-  if (const auto* al = credit_.accountLimits(o.accountId); al != nullptr && al->maxOpenOrders > 0)
+  if (atOpenOrderCap(o.accountId))
   {
-    openCap = openCap == 0 ? al->maxOpenOrders : (al->maxOpenOrders < openCap ? al->maxOpenOrders : openCap);
-  }
-  if (openCap > 0)
-  {
-    // Ingress DoS / risk gate: cap live resting orders per account. Once at
-    // the cap the account must cancel before adding more.
-    if (pub_.accountOrderCount(o.accountId) >= openCap)
-    {
-      sink_(OrderRejected{o.id, o.symbol, RejectReason::TooManyOpenOrders, o.accountId, o.clientOrderId});
-      return;
-    }
+    sink_(OrderRejected{o.id, o.symbol, RejectReason::TooManyOpenOrders, o.accountId, o.clientOrderId});
+    return;
   }
   // Perp risk gate (reduce-only cap + position-limit check). The single
   // source of truth shared with the triggered-stop and modify paths -- see
@@ -532,7 +589,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
     return;
   }
-  if (!credit_.reserveFunds(o, cfg_, ledger_))
+  if (!reserveFunds(o))
   {
     sink_(OrderRejected{o.id, o.symbol, credit_.creditReason(), o.accountId, o.clientOrderId});
     credit_.resetCreditReason();  // reset for the next order
@@ -544,13 +601,9 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   if (session_.auction())
   {
     // Pre-open / auction: accumulate without matching (a crossed book is
-    // allowed). Market orders rest at the band edge so they always execute in
-    // the uncross.
-    Price restPx = o.price;
-    if (o.type == OrderType::MARKET)
-    {
-      restPx = (o.side == Side::BUY) ? cfg_.maxPrice : cfg_.minPrice;
-    }
+    // allowed).
+    const bool market = o.type == OrderType::MARKET;
+    const Price restPx = market ? marketRestPrice(o.side, o.price) : o.price;
     // Everything an order carries into continuous trading it also carries
     // into an auction. The uncross prices on displayed-plus-hidden depth, so
     // an iceberg's peak was never load-bearing for price discovery -- the one
@@ -565,9 +618,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     ro.lastLook = o.lastLook && cfg_.lastLookWindowNs.count() > 0;
     if (o.visibleQuantity.raw() > 0 && o.visibleQuantity < o.quantity)
     {
-      ro.peak = o.visibleQuantity;
-      ro.leaves = o.visibleQuantity;
-      ro.hidden = o.quantity - o.visibleQuantity;
+      showPeak(ro, o.visibleQuantity);
     }
     // An auction accumulates without matching, so nothing has printed and a
     // book that will not take the order can still refuse it outright: the
@@ -581,6 +632,10 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
       return;
     }
     trackResting(o.id, o.accountId, o.stp);
+    if (market)
+    {
+      auctionMarket_.insert(o.id);
+    }
     if (o.tif == TimeInForce::GTD && static_cast<bool>(o.expiryNs))
     {
       expiry_.set(o.id, o.expiryNs);
@@ -602,19 +657,15 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   int64_t luldLo = 0, luldHi = 0;
   const bool luldOn = luldBand(luldLo, luldHi);
 
-  if (luldOn && o.type != OrderType::MARKET)
+  // A limit order priced outside the band is rejected pre-trade and trips the
+  // pause -- it never executes or rests out of band.
+  if (luldOn && o.type != OrderType::MARKET && beyondLuld(o.side, o.price, luldLo, luldHi))
   {
-    // A limit order priced outside the band is rejected pre-trade and trips the
-    // pause -- it never executes or rests out of band.
-    if ((o.side == Side::BUY && luldHi < o.price.raw()) ||
-        (o.side == Side::SELL && o.price.raw() < luldLo))
-    {
-      releaseReservation(o.id);
-      oco_.unlink(o.id);  // refused, so it never joined the group it was linked into
-      sink_(OrderRejected{o.id, o.symbol, RejectReason::LuldBreach, o.accountId, o.clientOrderId});
-      tripLuldHalt();
-      return;
-    }
+    releaseReservation(o.id);
+    oco_.unlink(o.id);  // refused, so it never joined the group it was linked into
+    sink_(OrderRejected{o.id, o.symbol, RejectReason::LuldBreach, o.accountId, o.clientOrderId});
+    tripLuldHalt();
+    return;
   }
 
   const MatchOutcome out =
@@ -641,11 +692,9 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     // RestingOrder now so a later report (cancel, exec, modify) on this
     // order carries the real running total instead of starting over at 0.
     ro.cumQty = out.filled;
-    if (o.visibleQuantity.raw() > 0 && o.visibleQuantity < out.leaves)
+    if (o.visibleQuantity.raw() > 0 && o.visibleQuantity < o.quantity)
     {
-      ro.peak = o.visibleQuantity;    // iceberg: show a peak, hide the rest
-      ro.leaves = o.visibleQuantity;  // displayed
-      ro.hidden = out.leaves - o.visibleQuantity;
+      showPeak(ro, o.visibleQuantity);
     }
     if (const RejectReason why = restOnBook(o.side, ro); why != RejectReason::None)
     {
@@ -653,8 +702,10 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
       // on whether this order printed on the way in: with nothing filled it is
       // an ordinary reject, but after a trade a reject would contradict the
       // executions already on the wire, so the residual is canceled the way an
-      // IOC residual is. Either way the order is on no book and is not tracked.
-      if (out.filled.isZero())
+      // IOC residual is. A quantity last look holds can still become such an
+      // execution, and settles from the order's reservation, so it counts as
+      // one here. Either way the order is on no book and is not tracked.
+      if (out.filled.isZero() && !hasHoldsFor(o.id))
       {
         committed = false;
         releaseReservation(o.id);
@@ -663,6 +714,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
       else
       {
         releaseReservationExceptHeld(o.id);
+        lastLook_.endTaker(o.id);
         sink_(OrderCanceled{o.id, o.symbol, CancelReason::BookRefused, o.accountId,
                             o.clientOrderId, out.leaves, out.filled});
       }
@@ -734,6 +786,13 @@ bool MatchingEngine<Book>::luldBand(int64_t& loRaw, int64_t& hiRaw) const
   loRaw = lastPrice_.raw() - band;
   hiRaw = lastPrice_.raw() + band;
   return true;
+}
+
+// Whether a limit at this price could trade beyond the band.
+template <class Book>
+bool MatchingEngine<Book>::beyondLuld(Side side, Price p, int64_t loRaw, int64_t hiRaw)
+{
+  return side == Side::BUY ? hiRaw < p.raw() : p.raw() < loRaw;
 }
 
 template <class Book>
