@@ -228,6 +228,30 @@ Not directional. Standard use: position sizing (stop = N × ATR from entry) and 
 
 A NaN true range (from a NaN `high`, `low` or previous `close`) restarts the warm-up until `period` consecutive valid true ranges arrive. After warm-up it leaves state unchanged and repeats the last value. On a missing bar with NaN `close`, the bar immediately after it also has a NaN previous close and therefore a NaN true range.
 
+### Donchian channel
+
+The highest high and the lowest low of the last `period` bars, the current one included.
+
+```
+upper  = highest high of the last period bars
+lower  = lowest low of the same bars
+middle = (upper + lower) / 2
+```
+
+The classic use is a breakout. The current bar is part of the channel, so a close is never above `upper`: compare it with `upper` of the bar before. All three lines are NaN for the first `period − 1` bars and while a NaN is in the window of the highs or of the lows. Default period 20, smallest 1.
+
+### Keltner channel
+
+An EMA of the close with bands at a multiple of the ATR.
+
+```
+middle = EMA(close, period)                      [default: 20]
+upper  = middle + multiplier × ATR(atr_period)   [default: 2, 10]
+lower  = middle − multiplier × ATR(atr_period)
+```
+
+Like Bollinger Bands, but the width follows the average range of the bars and not the standard deviation of the close, so it moves more smoothly. All three lines start on the same bar, where both the EMA and the ATR have a value. A NaN does what it does in the EMA and the ATR: during the warm-up it starts that part again, and after that the part repeats its last value.
+
 ### Parkinson volatility
 
 Uses high-low ranges instead of close-to-close returns.
