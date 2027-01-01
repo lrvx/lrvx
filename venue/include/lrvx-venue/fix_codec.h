@@ -368,10 +368,20 @@ class FixCodec
     {
       CancelOrder c;
       // OrigClOrdID (41) names the order to cancel: an unparseable one that
-      // decoded to 0 would cancel whatever order 0 is, not this client's.
+      // decoded to 0 would cancel whatever order 0 is, not this client's. It
+      // is the ClOrdID of the last request accepted on the order, which after a
+      // replace is no longer the number the order was entered under.
       if (!has(41) || !u64(41, c.id))
       {
         return refuse("OrigClOrdID", 41, "required, and must be a decimal integer below 2^64");
+      }
+      c.idIs = OrderRef::ClientName;
+      // ClOrdID (11) is what the client calls this request. The answer carries
+      // it back and nothing else depends on it, so a request without a usable
+      // one is still carried out: refusing would leave the order working.
+      if (!u64(11, c.clientOrderId))
+      {
+        c.clientOrderId = 0;
       }
       if (has(55) && !sym(55, c.symbol))
       {
@@ -389,6 +399,14 @@ class FixCodec
       if (!has(41) || !u64(41, m.id))
       {
         return refuse("OrigClOrdID", 41, "required, and must be a decimal integer below 2^64");
+      }
+      m.idIs = OrderRef::ClientName;
+      // ClOrdID (11) is what the order is called once this is accepted. FIX
+      // requires it; a request without one is taken as it always was here and
+      // leaves the order its name.
+      if (has(11) && !u64(11, m.newClientOrderId))
+      {
+        return refuse("ClOrdID", 11, "must be a decimal integer below 2^64");
       }
       if (has(55) && !sym(55, m.symbol))
       {
@@ -409,6 +427,7 @@ class FixCodec
         return refuse("OrderQty", 38, "required, and must be a plain decimal quantity");
       }
       m.newQty = Quantity::fromRaw(qtyRaw);
+      m.qtyMeans = AmendQty::WholeOrder;  // tag 38 counts what has already been executed
       if (has(1) && !u64(1, m.accountId))
       {
         return refuse("Account", 1, "must be a decimal integer below 2^64");
@@ -700,17 +719,23 @@ class FixCodec
     // a variant of one.
     if (const auto* cr = std::get_if<CancelRejected>(&ev))
     {
+      // OrigClOrdID (41) is the order being acted on, called what the request
+      // called it. ClOrdID (11) is the request that was refused; one that
+      // brought no name of its own is answered under the order's.
+      const uint64_t orig = cr->origClientOrderId != 0 ? cr->origClientOrderId : cr->id;
       add(35, "9");
       add(37, std::to_string(cr->id));
-      add(11, std::to_string(cr->id));
-      add(41, std::to_string(cr->id));  // OrigClOrdID: the order being acted on
+      add(11, std::to_string(cr->clientOrderId != 0 ? cr->clientOrderId : orig));
+      add(41, std::to_string(orig));
       // OrdStatus: an order we never had is Rejected; anything else is still
       // working, and 0 is the most this venue can substantiate without
       // carrying the resting state onto the event.
       const bool unknown = cr->reason == RejectReason::UnknownOrder;
       add(39, unknown ? "8" : "0");
       add(434, cr->wasReplace ? "2" : "1");  // CxlRejResponseTo
-      add(102, unknown ? "1" : "99");        // CxlRejReason: Unknown order / Other
+      // CxlRejReason: Unknown order / Duplicate ClOrdID received / Other
+      const bool duplicate = cr->reason == RejectReason::DuplicateClientOrderId;
+      add(102, unknown ? "1" : (duplicate ? "6" : "99"));
       add(58, text.empty() ? std::string(toString(cr->reason)) : std::string(text));
       return frame(b);
     }
@@ -784,7 +809,18 @@ class FixCodec
     else if (const auto* c = std::get_if<OrderCanceled>(&ev))
     {
       add(37, std::to_string(c->id));
-      clOrd(c->clientOrderId);
+      // An answer to a cancel request names the request in ClOrdID (11) and the
+      // order in OrigClOrdID (41). An order nobody asked to cancel is named in
+      // 11, as on every other report.
+      if (c->requestClientOrderId != 0)
+      {
+        add(11, std::to_string(c->requestClientOrderId));
+        add(41, std::to_string(c->clientOrderId != 0 ? c->clientOrderId : c->id));
+      }
+      else
+      {
+        clOrd(c->clientOrderId);
+      }
       add(150, "4");  // Canceled
       add(39, "4");
       // The residual this cancel actually killed, and what the order
@@ -812,6 +848,10 @@ class FixCodec
     {
       add(37, std::to_string(m->id));
       clOrd(m->clientOrderId);
+      if (m->origClientOrderId != 0)
+      {
+        add(41, std::to_string(m->origClientOrderId));  // what the replace took the name from
+      }
       add(150, "5");  // Replaced
       add(39, "5");
       add(151, qn(m->leavesQty));

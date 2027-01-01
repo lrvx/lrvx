@@ -101,6 +101,22 @@ class StopBook
     return out;
   }
 
+  // The same, one account's only.
+  std::vector<OrderId> idsOf(uint64_t account) const
+  {
+    std::vector<OrderId> out;
+    // order: sorted below, before the vector is handed out
+    for (const auto& [id, l] : loc_)
+    {
+      if (l.account == account)
+      {
+        out.push_back(id);
+      }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+  }
+
   // Enumerate every pending conditional order (its NewOrder + current trigger)
   // -- for account snapshots / reconnect reconciliation.
   template <class Fn>

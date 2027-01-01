@@ -226,7 +226,234 @@ void run(const std::function<Book()>& mk, const char* label)
   }
 }
 
+template <class Book>
+bool crossed(const Book& b)
+{
+  const auto bid = b.bestBid();
+  const auto ask = b.bestAsk();
+  return bid && ask && !(*bid < *ask);
+}
+
+// What prevention and the position limits take out of the book was counted when
+// the price was chosen. The orders left behind are priced again, so continuous
+// trading never opens on a crossed book.
+template <class Book>
+void leavesNothingCrossed(const std::function<Book()>& mk, const char* label)
+{
+  g_label = label;
+  std::printf("== auction ends uncrossed: %s ==\n", label);
+  for (const STPMode mode : {STPMode::CancelNewest, STPMode::CancelOldest, STPMode::CancelBoth,
+                             STPMode::Decrement})
+  {
+    Cap cap;
+    MatchingEngine<Book> eng(cfg(), cap.sink(), mk());
+    auto owned = [&](NewOrder o, uint64_t acct, STPMode m)
+    {
+      o.accountId = acct;
+      o.stp = m;
+      eng.submit(InboundCommand{o}, 0);
+    };
+    eng.beginPreOpen();
+    owned(limit(1, Side::BUY, 102, 20), 1, mode);
+    owned(limit(2, Side::BUY, 100, 5), 2, STPMode::None);
+    owned(limit(3, Side::SELL, 98, 1), 1, mode);
+    owned(limit(4, Side::SELL, 99, 5), 3, STPMode::None);
+    owned(limit(5, Side::SELL, 101, 10), 4, STPMode::None);
+    eng.openContinuous();
+    CHECK(!crossed(eng.book()));
+    if (mode == STPMode::CancelBoth)
+    {
+      // The big bid priced the first pass and is gone; the two orders that
+      // still cross trade with each other.
+      CHECK(cap.tradedQty() == qty(5));
+      CHECK(eng.book().find(2) == nullptr);
+      CHECK(eng.book().find(4) == nullptr);
+      CHECK(eng.book().find(5) != nullptr);
+    }
+  }
+  {  // A position limit does the same: account 1 may buy 2 of the 20 it asked
+     // for, and its bid was most of the demand.
+    SymbolConfig c = cfg();
+    c.baseAsset = 0;
+    c.quoteAsset = 1;
+    c.linearPerp = true;
+    c.initialMarginBps = 1000;
+    Cap cap;
+    Ledger ledger;
+    MatchingEngine<Book> eng(c, cap.sink(), mk());
+    for (uint64_t acct = 1; acct <= 4; ++acct)
+    {
+      ledger.deposit(acct, 1, amountOf(Volume::fromDouble(1e6)));
+    }
+    eng.setLedger(&ledger, 999);
+    SetAccountRiskLimits limits;
+    limits.symbol = SYM;
+    limits.account = 1;
+    limits.fields = AccountRiskMaxPosition;
+    limits.maxPositionQty = qty(2);
+    eng.submit(InboundCommand{limits}, 0);
+    auto owned = [&](NewOrder o, uint64_t acct)
+    {
+      o.accountId = acct;
+      eng.submit(InboundCommand{o}, 0);
+    };
+    eng.beginPreOpen();
+    owned(limit(1, Side::BUY, 102, 20), 1);
+    owned(limit(2, Side::BUY, 100, 5), 2);
+    owned(limit(4, Side::SELL, 99, 5), 3);
+    owned(limit(5, Side::SELL, 101, 10), 4);
+    eng.openContinuous();
+    CHECK(eng.positionQty(1) == qty(2).raw());
+    CHECK(eng.book().find(1) == nullptr);
+    CHECK(eng.positionQty(2) > 0);
+    CHECK(!crossed(eng.book()));
+  }
+}
+
+// Prevention trims an iceberg by its whole size and reports what it has left
+// and the part others see.
+template <class Book>
+void reportsTheVisiblePart(const std::function<Book()>& mk, const char* label)
+{
+  g_label = label;
+  std::printf("== auction trims an iceberg: %s ==\n", label);
+  struct Case
+  {
+    double sold;
+    double shown;
+  };
+  for (const Case c : {Case{3, 2}, Case{9, 1}})
+  {
+    Cap cap;
+    MatchingEngine<Book> eng(cfg(), cap.sink(), mk());
+    eng.beginPreOpen();
+    NewOrder iceberg = limit(1, Side::BUY, 100, 10);
+    iceberg.visibleQuantity = qty(2);
+    iceberg.stp = STPMode::Decrement;
+    eng.submit(InboundCommand{iceberg}, 0);
+    NewOrder own = limit(2, Side::SELL, 100, c.sold);
+    own.accountId = iceberg.accountId;
+    own.stp = STPMode::Decrement;
+    eng.submit(InboundCommand{own}, 0);
+    cap.ev.clear();
+    eng.openContinuous();
+
+    Quantity reported{};
+    Quantity remaining{};
+    for (const auto& e : cap.ev)
+    {
+      if (const auto* x = std::get_if<OrderModified>(&e); x && x->id == 1)
+      {
+        reported = x->displayLeaves;
+        remaining = x->leavesQty;
+        CHECK(reported <= iceberg.visibleQuantity);
+      }
+    }
+    CHECK(reported == qty(c.shown));
+    CHECK(remaining == qty(10 - c.sold));
+    CHECK(cap.trades() == 0);
+    const RestingOrder* left = eng.book().find(1);
+    CHECK(left != nullptr);
+    if (left != nullptr)
+    {
+      CHECK(left->leaves == qty(c.shown));
+      CHECK(left->leaves + left->hidden == qty(10 - c.sold));
+    }
+  }
+}
+
+// The uncross of a book where last-look holds are still open: they are answered
+// before prevention removes or trims the order they hold.
+template <class Book>
+void answersHoldsFirst(const std::function<Book()>& mk, const char* label)
+{
+  g_label = label;
+  std::printf("== auction over open holds: %s ==\n", label);
+  for (const STPMode mode : {STPMode::CancelNewest, STPMode::Decrement})
+  {
+    SymbolConfig c = cfg();
+    c.lastLookWindowNs = DurationNs{1'000'000'000};
+    Cap cap;
+    MatchingEngine<Book> eng(c, cap.sink(), mk());
+    auto send = [&](NewOrder o, uint64_t acct)
+    {
+      o.accountId = acct;
+      eng.submit(InboundCommand{o}, 1);
+    };
+    NewOrder maker = limit(1, Side::SELL, 100, 10);
+    maker.lastLook = true;
+    maker.stp = mode;
+    send(maker, 42);
+    NewOrder hit = limit(2, Side::BUY, 100, 4);
+    hit.tif = TimeInForce::IOC;
+    send(hit, 77);
+    CHECK(eng.openHolds() == 1);
+
+    eng.beginPreOpen();
+    send(limit(3, Side::BUY, 101, 8), 42);
+    cap.ev.clear();
+    eng.openContinuous();
+
+    // The hold is refused, its 4 are back, and prevention measures all 10.
+    CHECK(eng.openHolds() == 0);
+    CHECK(cap.trades() == 0);
+    int refused = -1;
+    int touched = -1;
+    Quantity left{};
+    for (size_t i = 0; i < cap.ev.size(); ++i)
+    {
+      if (std::get_if<FillRejected>(&cap.ev[i]))
+      {
+        refused = static_cast<int>(i);
+      }
+      if (const auto* x = std::get_if<OrderCanceled>(&cap.ev[i]); x && x->id == 1)
+      {
+        touched = static_cast<int>(i);
+        left = x->leavesQty;
+      }
+      if (const auto* x = std::get_if<OrderModified>(&cap.ev[i]); x && x->id == 1 && x->priorityKept)
+      {
+        touched = static_cast<int>(i);
+        left = x->leavesQty;
+      }
+    }
+    CHECK(refused >= 0 && touched > refused);
+    CHECK(left == (mode == STPMode::Decrement ? qty(2) : qty(10)));
+    CHECK(!crossed(eng.book()));
+  }
+}
+
 }  // namespace
+
+TEST(Auction, LeavesNothingCrossed)
+{
+  g_failures = 0;
+  leavesNothingCrossed<MatchingBook>([]
+                                     { return MatchingBook{}; }, "map-reference");
+  leavesNothingCrossed<LadderBook>([]
+                                   { return LadderBook{lc()}; }, "ladder-o1");
+  EXPECT_EQ(g_failures, 0);
+}
+
+TEST(Auction, ReportsTheVisiblePart)
+{
+  g_failures = 0;
+  reportsTheVisiblePart<MatchingBook>([]
+                                      { return MatchingBook{}; }, "map-reference");
+  reportsTheVisiblePart<LadderBook>([]
+                                    { return LadderBook{lc()}; }, "ladder-o1");
+  EXPECT_EQ(g_failures, 0);
+}
+
+TEST(Auction, AnswersHoldsFirst)
+{
+  g_failures = 0;
+  answersHoldsFirst<MatchingBook>([]
+                                  { return MatchingBook{}; }, "map-reference");
+  answersHoldsFirst<LadderBook>([]
+                                { return LadderBook{lc()}; }, "ladder-o1");
+  EXPECT_EQ(g_failures, 0);
+}
 
 TEST(Auction, EngineSuite)
 {

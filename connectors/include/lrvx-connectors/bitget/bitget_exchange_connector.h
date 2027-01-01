@@ -187,14 +187,6 @@ class BitgetExchangeConnector : public IExchangeConnector
   void subscribePrivateOrders();
   void pingLoop();
 
-  // Tells the tracker, if there is one, what the private stream has said.
-  void tellTracker(const OrderEvent& ev, std::string_view exchangeOrderId,
-                   std::optional<OrderId> clientId);
-
-  // Tells the tracker of the event, then publishes it.
-  void publishPrivate(OrderEvent ev, std::string_view exchangeOrderId,
-                      std::optional<OrderId> clientId);
-
   BitgetConfig _config;
 
   BookUpdateBus* _bookUpdateBus;
@@ -212,8 +204,10 @@ class BitgetExchangeConnector : public IExchangeConnector
   // The venue re-pushes an order's current state after every private
   // resubscribe, so the same fill can arrive more than once. accBaseVolume is
   // the order's cumulative filled quantity; publishing only what it adds makes
-  // the repeat a no-op instead of a second fill. See FillWatermark.
-  FillWatermark _reportedFill;
+  // the repeat a no-op instead of a second fill. Kept by the venue's orderId: a
+  // modify makes a new order, which can have the same id here, and its total
+  // starts at zero. See BasicFillWatermark.
+  BasicFillWatermark<std::string> _reportedFill;
 
   InstrumentSpecTable _specs;
   // Per-symbol book integrity. Bitget's books channel carries a "seq" that

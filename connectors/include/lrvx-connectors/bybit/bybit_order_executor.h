@@ -140,6 +140,7 @@ class BybitOrderExecutorT : public IOrderExecutor
   // An amend the venue refused, or that never reached it: REPLACE_REJECTED
   // with the order that stays live and the replacement that was refused.
   void publishReplaceRejected(const Order& order, const Order& newOrder, const std::string& reason);
+  void publishReplaced(const Order& order, const Order& newOrder);
 
   std::unique_ptr<AuthenticatedRestClient> _client;
   SymbolRegistry* _registry;

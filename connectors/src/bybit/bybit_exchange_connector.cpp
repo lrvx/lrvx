@@ -9,6 +9,7 @@
 
 #include "lrvx-connectors/bybit/bybit_exchange_connector.h"
 #include "lrvx-connectors/bybit/bybit_order_executor.h"
+#include "lrvx-connectors/execution/venue_order_events.h"
 #include "lrvx-connectors/net/ix_websocket_client.h"
 #include "lrvx-connectors/util/safe_parse.h"
 #include "lrvx/engine/symbol_registry.h"
@@ -972,6 +973,9 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           continue;
         }
         ev.order.id = static_cast<OrderId>(linkIdOpt ? *linkIdOpt : *orderIdOpt);
+        const VenueOrderName name{venueOrderId, linkIdOpt, {}};
+        const std::string key =
+            venueOrderId.empty() ? std::to_string(ev.order.id) : std::string(venueOrderId);
         ev.order.side = (d["side"].get_string().value() == "Buy") ? Side::BUY : Side::SELL;
 
         auto priceOpt = util::parsePrice(d["price"].get_string().value());
@@ -1047,16 +1051,15 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         const bool isEnd =
             (ev.status == OrderEventStatus::CANCELED || ev.status == OrderEventStatus::REJECTED ||
              ev.status == OrderEventStatus::EXPIRED);
-        const bool advancesFill =
-            ev.order.filledQuantity.raw() > _reportedFill.reported(ev.order.id).raw();
+        const bool advancesFill = ev.order.filledQuantity.raw() > _reportedFill.reported(key).raw();
         if (isFillStatus && advancesFill && !avgPriceReported)
         {
           if (ev.status == OrderEventStatus::FILLED)
           {
-            _reportedFill.expectTotal(ev.order.id, ev.order.filledQuantity);
+            _reportedFill.expectTotal(key, ev.order.filledQuantity);
           }
           ev.status = OrderEventStatus::ACCEPTED;
-          publishPrivate(std::move(ev), venueOrderId, linkIdOpt);
+          publishVenueEvent(_orderTracker, *_orderBus, name, std::move(ev));
           continue;
         }
 
@@ -1066,7 +1069,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         if (isFillStatus || (isEnd && advancesFill && avgPriceReported))
         {
           const auto fill =
-              _reportedFill.advanceToAverage(ev.order.id, ev.order.filledQuantity, ev.fillPrice);
+              _reportedFill.advanceToAverage(key, ev.order.filledQuantity, ev.fillPrice);
           if (isFillStatus)
           {
             ev.fillQty = fill.quantity;
@@ -1085,7 +1088,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
             last.status = OrderEventStatus::PARTIALLY_FILLED;
             last.fillQty = fill.quantity;
             last.fillPrice = fill.price;
-            publishPrivate(std::move(last), venueOrderId, linkIdOpt);
+            publishVenueEvent(_orderTracker, *_orderBus, name, std::move(last));
           }
         }
         // A Filled with nothing new in it is a repeat, unless nothing has said yet
@@ -1093,10 +1096,10 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         // amended down to what it has filled trades no more. It goes out with a
         // fill of zero then.
         const bool endsHere =
-            (isEnd || ev.status == OrderEventStatus::FILLED) && _reportedFill.complete(ev.order.id);
+            (isEnd || ev.status == OrderEventStatus::FILLED) && _reportedFill.complete(key);
         if (isFillStatus && ev.fillQty.isZero() && !endsHere)
         {
-          tellTracker(ev, venueOrderId, linkIdOpt);
+          publishVenueEvent(_orderTracker, *_orderBus, name, std::move(ev), false);
           continue;
         }
         // The venue ends a post-only order that would have taken with the status
@@ -1108,7 +1111,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           ev.rejectReason = reason;
         }
 
-        publishPrivate(std::move(ev), venueOrderId, linkIdOpt);
+        publishVenueEvent(_orderTracker, *_orderBus, name, std::move(ev));
       }
     }
     else if (topic == "execution")
@@ -1130,6 +1133,9 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           continue;
         }
         ev.order.id = static_cast<OrderId>(linkIdOpt ? *linkIdOpt : *orderIdOpt);
+        const VenueOrderName name{venueOrderId, linkIdOpt, {}};
+        const std::string key =
+            venueOrderId.empty() ? std::to_string(ev.order.id) : std::string(venueOrderId);
         ev.order.symbol = resolveSymbolId(d["symbol"].get_string().value());
         ev.order.side = d["side"].get_string().value() == "Buy" ? Side::BUY : Side::SELL;
 
@@ -1180,7 +1186,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           {
             execId = {};
           }
-          const Quantity traded = _reportedFill.addExecution(ev.order.id, execId, *qtyOpt);
+          const Quantity traded = _reportedFill.addExecution(key, execId, *qtyOpt);
 
           // Same rule as the order topic: a fill with no usable price is held,
           // not published. The venue always sends execPrice, so a zero is a
@@ -1191,7 +1197,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
             _logger->warn("[Bybit] Execution without a usable execPrice; not published as a fill");
             ev.status = OrderEventStatus::ACCEPTED;
             ev.fillQty = Quantity{};
-            publishPrivate(std::move(ev), venueOrderId, linkIdOpt);
+            publishVenueEvent(_orderTracker, *_orderBus, name, std::move(ev));
             continue;
           }
 
@@ -1202,21 +1208,21 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
             ev.order.quantity = *orderQty;
           }
           ev.order.filledQuantity = traded;
-          ev.fillQty = _reportedFill.advance(ev.order.id, traded, ev.fillPrice);
-          const bool isFull = (totalsAgree && leavesQty->isZero()) ||
-                              _reportedFill.reachedExpectedTotal(ev.order.id);
+          ev.fillQty = _reportedFill.advance(key, traded, ev.fillPrice);
+          const bool isFull =
+              (totalsAgree && leavesQty->isZero()) || _reportedFill.reachedExpectedTotal(key);
           if (isFull)
           {
             ev.status = OrderEventStatus::FILLED;
           }
-          const bool endsHere = isFull && _reportedFill.complete(ev.order.id);
+          const bool endsHere = isFull && _reportedFill.complete(key);
           if (ev.fillQty.isZero() && !endsHere)
           {
             continue;
           }
         }
 
-        publishPrivate(std::move(ev), venueOrderId, linkIdOpt);
+        publishVenueEvent(_orderTracker, *_orderBus, name, std::move(ev));
       }
     }
   }
@@ -1225,23 +1231,6 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
     LRVX_LOG_ERROR("[Bybit] simdjson private error: " << e.what());
     _logger->warn(std::string("[Bybit] simdjson private error: ") + e.what());
   }
-}
-
-void BybitExchangeConnector::tellTracker(const OrderEvent& ev, std::string_view exchangeOrderId,
-                                         std::optional<OrderId> clientId)
-{
-  if (_orderTracker)
-  {
-    _orderTracker->onVenueEvent(ev, exchangeOrderId, clientId);
-  }
-}
-
-void BybitExchangeConnector::publishPrivate(OrderEvent ev, std::string_view exchangeOrderId,
-                                            std::optional<OrderId> clientId)
-{
-  tellTracker(ev, exchangeOrderId, clientId);
-  ev.publishNs = nowMonoNanos();
-  _orderBus->publish(std::move(ev));
 }
 
 void BybitExchangeConnector::loadInstrumentSpecs()

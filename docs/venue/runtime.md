@@ -277,7 +277,7 @@ existed be named as version 0 rather than misread.
 A scale-checked build (`LRVX_SCALE_CHECKS`, the default without `NDEBUG`) is a
 different format under this rule, not a debugging variant of the same one. It
 widens `Decimal`, so `sizeof(Price)` goes 8 to 16 and every body holding a price
-or a quantity moves its fields. Those layouts carry version 18 and version 17
+or a quantity moves its fields. Those layouts carry version 26 and version 25
 respectively, so a journal from a debug venue is refused by name in a release
 one rather than read at the wrong offsets.
 
@@ -378,6 +378,19 @@ a recovered engine rebuilt every id with a rotation moment of 0 and
 silently disabled checkpoint recovery altogether. A file written by a build
 without the field carries no rotation moment to restore, so it is refused
 rather than read as though every window had just been created.
+
+Versions 23 and 24 were the pair before a round of corrections to matching and
+reporting. A journal is a list of commands, and this build gives other fills
+and other reports for some of them, so an older file replayed here could end in
+balances and positions that differ from what its clients were told. It is
+refused instead. What trades differently: an auction that repeats until no
+prices cross, a pro-rata level under a position limit, a fill-or-kill order
+that would meet one of its owner's own, a one-cancels-other group (it belongs
+to one account, and a price that runs through two of its stops fires one), a
+hold refused while its aggressor is still matching or after that aggressor was
+canceled, a price between two levels of the ladder book, and a quote with a
+fault in one leg. What is reported differently: an order trimmed by
+self-trade prevention, and an order with open last-look holds.
 
 Bumping the version is a deliberate edit, and the build stops you from
 forgetting it. The sizes of all 37 journaled command structs are folded into a
@@ -774,8 +787,8 @@ Time enters through `IClock`, so the same code runs on simulated and real time:
 - **`ResendBuffer`** keeps per-session outbound events for gap-fill, and
   `GapDetector` tells a client when it missed a sequence.
 - **`snapshotAccount`** returns an account's open orders (with the true
-  remaining quantity, hidden reserve included: the owner sees its whole order,
-  unlike the public feed), pending stops, and position, so a reconnecting
-  client can reconcile in one shot.
+  remaining quantity, hidden reserve and open last-look holds included: the
+  owner sees its whole order, unlike the public feed), pending stops, and
+  position, so a reconnecting client can reconcile in one shot.
 - **Cancel-on-disconnect** optionally pulls a session's resting orders when the
   connection drops.

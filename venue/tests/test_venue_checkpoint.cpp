@@ -712,7 +712,7 @@ TEST(VenueCheckpoint, CheckpointRestoresOpenStateAddressably)
   gtd.tif = TimeInForce::GTD;
   gtd.expiryNs = SeqNanos::fromRaw(5'000'000);
   s1->submit(InboundCommand{gtd});
-  NewOrder ocoBook = limit(5, Side::BUY, 98.00, 2.0, 2);
+  NewOrder ocoBook = limit(5, Side::BUY, 98.00, 2.0, 3);  // both legs on one account
   ocoBook.ocoGroup = 7;
   s1->submit(InboundCommand{ocoBook});
   NewOrder ocoStop = limit(6, Side::SELL, 0.0, 2.0, 3);
@@ -819,7 +819,7 @@ TEST(VenueCheckpoint, CheckpointRestoresOpenStateAddressably)
   EXPECT_TRUE(sawExpiry);
 
   // OCO across book and stop book: filling the book leg cancels the stop leg.
-  s2->submit(InboundCommand{limit(21, Side::SELL, 98.00, 2.0, 3)});
+  s2->submit(InboundCommand{limit(21, Side::SELL, 98.00, 2.0, 1)});
   s2->flush();
   bool sawOco = false;
   for (const auto& e : sink2.events)

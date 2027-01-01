@@ -1805,18 +1805,18 @@ void HyperliquidOrderExecutorT<Policies>::sendForResult(const A& action, const s
 }
 
 template <typename Policies>
-bool HyperliquidOrderExecutorT<Policies>::mayPublish(OrderId id, OrderEventStatus status)
+bool HyperliquidOrderExecutorT<Policies>::mayPublish(OrderId key, OrderEventStatus status)
 {
-  return _ledger->claimStatus(id, status) || !_ledger->knows(id);
+  return _ledger->claimStatus(key, status) || !_ledger->knows(key);
 }
 
 template <typename Policies>
-HyperliquidOrderLedger::Turn HyperliquidOrderExecutorT<Policies>::takeTurn(OrderId id)
+HyperliquidOrderLedger::Turn HyperliquidOrderExecutorT<Policies>::takeTurn(OrderId key)
 {
-  HyperliquidOrderLedger::Turn turn = _ledger->turn(id);
+  HyperliquidOrderLedger::Turn turn = _ledger->turn(key);
   if (!turn.held())
   {
-    _logger->warn("[HL] order " + std::to_string(id) +
+    _logger->warn("[HL] order " + std::to_string(_ledger->idOf(key)) +
                   ": the user stream held the order's publishing turn past the ledger's wait; "
                   "its events go out without it and may reach the bus out of order");
   }
@@ -1841,13 +1841,13 @@ void HyperliquidOrderExecutorT<Policies>::publishRejection(const Order& order,
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::publishRegisteredRejection(const Order& order,
-                                                                     const std::string& reason)
+void HyperliquidOrderExecutorT<Policies>::publishRegisteredRejection(
+    const HyperliquidLedgerOrder& order, const std::string& reason)
 {
-  const auto turn = takeTurn(order.id);
-  const bool first = _ledger->claimStatus(order.id, OrderEventStatus::REJECTED);
+  const auto turn = takeTurn(order.key);
+  const bool first = _ledger->claimStatus(order.key, OrderEventStatus::REJECTED);
   // Before the event: whoever hears it may send another order under this id.
-  complete(order.id);
+  complete(order.key);
   if (!first)
   {
     LRVX_LOG_WARN("[HL] " << reason << " (orderId=" << order.id
@@ -1858,35 +1858,37 @@ void HyperliquidOrderExecutorT<Policies>::publishRegisteredRejection(const Order
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::endRejected(const Order& order, const std::string& cloid,
+void HyperliquidOrderExecutorT<Policies>::endRejected(const HyperliquidLedgerOrder& order,
+                                                      const std::string& cloid,
                                                       const std::string& reason)
 {
-  const auto turn = takeTurn(order.id);
-  if (idReused(order.id, cloid))
+  const auto turn = takeTurn(order.key);
+  if (idReused(order.key, cloid))
   {
     return;
   }
-  _orderTracker->onRejected(order.id, reason);
+  _ledger->trackRejected(*_orderTracker, order.key, reason);
   publishRegisteredRejection(order, reason);
 }
 
 template <typename Policies>
-bool HyperliquidOrderExecutorT<Policies>::idReused(OrderId id, const std::string& cloid,
+bool HyperliquidOrderExecutorT<Policies>::idReused(OrderId key, const std::string& cloid,
                                                    std::optional<uint64_t> oid) const
 {
   bool reused = false;
   if (!cloid.empty())
   {
-    reused = _ledger->reused(id, cloid);
+    reused = _ledger->reused(key, cloid);
   }
-  else if (oid && _ledger->knows(id))
+  else if (oid && _ledger->knows(key))
   {
-    const std::optional<Order> owner = _ledger->findByOid(*oid);
-    reused = !owner || owner->id != id;
+    const auto owner = _ledger->findByOid(*oid);
+    reused = !owner || owner->key != key;
   }
   if (reused)
   {
-    _logger->info("[HL] a late answer about order " + std::to_string(id) + " (cloid " + cloid +
+    _logger->info("[HL] a late answer about order " + std::to_string(_ledger->idOf(key)) +
+                  " (cloid " + cloid +
                   ") is dropped: that order was rejected, and its id names "
                   "another one by now");
   }
@@ -1894,12 +1896,12 @@ bool HyperliquidOrderExecutorT<Policies>::idReused(OrderId id, const std::string
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::publishCancelRejected(const Order& order,
+void HyperliquidOrderExecutorT<Policies>::publishCancelRejected(const HyperliquidLedgerOrder& order,
                                                                 const std::string& reason)
 {
   LRVX_LOG_ERROR("[HL] cancel rejected: " << reason << " (orderId=" << order.id << ")");
-  const auto turn = takeTurn(order.id);
-  if (!_orderBus || _ledger->terminalStatus(order.id))
+  const auto turn = takeTurn(order.key);
+  if (!_orderBus || _ledger->terminalStatus(order.key))
   {
     return;
   }
@@ -1912,12 +1914,11 @@ void HyperliquidOrderExecutorT<Policies>::publishCancelRejected(const Order& ord
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::publishReplaceRejected(const Order& order,
-                                                                 const Order& newOrder,
-                                                                 const std::string& reason)
+void HyperliquidOrderExecutorT<Policies>::publishReplaceRejected(
+    const HyperliquidLedgerOrder& order, const Order& newOrder, const std::string& reason)
 {
   LRVX_LOG_ERROR("[HL] replace rejected: " << reason << " (orderId=" << order.id << ")");
-  const auto turn = takeTurn(order.id);
+  const auto turn = takeTurn(order.key);
   if (!_orderBus)
   {
     return;
@@ -1947,14 +1948,14 @@ void HyperliquidOrderExecutorT<Policies>::publishReplaced(const Order& order, co
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::publishDueReplaced(OrderId oldId)
+void HyperliquidOrderExecutorT<Policies>::publishDueReplaced(const HyperliquidLedgerOrder& old)
 {
-  std::optional<HyperliquidOrderLedger::Replace> replace = _ledger->takeReplace(oldId);
+  std::optional<HyperliquidOrderLedger::Replace> replace = _ledger->takeReplace(old.key);
   if (!replace)
   {
     return;
   }
-  _ledger->trackReplacement(*_orderTracker, oldId, replace->newOrder);
+  _ledger->trackReplacement(*_orderTracker, old.id, replace->newOrder.key);
   if (replace->submitted && _orderBus)
   {
     OrderEvent ev;
@@ -1971,11 +1972,12 @@ void HyperliquidOrderExecutorT<Policies>::publishDueReplaced(OrderId oldId)
 // OrderTracker -- unlike publishRejection there was no submission attempt to
 // mark rejected. Same shape as the Bitget executor's.
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::publishRateLimited(const Order& order, bool live)
+void HyperliquidOrderExecutorT<Policies>::publishRateLimited(const HyperliquidLedgerOrder& order,
+                                                             bool live)
 {
   LRVX_LOG_WARN("[HL] client-side rate limit refused orderId=" << order.id);
-  const auto turn = live ? takeTurn(order.id) : HyperliquidOrderLedger::Turn{};
-  if (!_orderBus || (live && !mayPublish(order.id, OrderEventStatus::REJECTED_RATE_LIMIT)))
+  const auto turn = live ? takeTurn(order.key) : HyperliquidOrderLedger::Turn{};
+  if (!_orderBus || (live && !mayPublish(order.key, OrderEventStatus::REJECTED_RATE_LIMIT)))
   {
     return;
   }
@@ -1988,11 +1990,12 @@ void HyperliquidOrderExecutorT<Policies>::publishRateLimited(const Order& order,
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::publishStatus(const Order& order, OrderEventStatus status,
+void HyperliquidOrderExecutorT<Policies>::publishStatus(const HyperliquidLedgerOrder& order,
+                                                        OrderEventStatus status,
                                                         const std::string& reason)
 {
-  const auto turn = takeTurn(order.id);
-  if (!_orderBus || !mayPublish(order.id, status))
+  const auto turn = takeTurn(order.key);
+  if (!_orderBus || !mayPublish(order.key, status))
   {
     return;
   }
@@ -2005,18 +2008,18 @@ void HyperliquidOrderExecutorT<Policies>::publishStatus(const Order& order, Orde
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::publishFill(const Order& order, Quantity fillQty,
-                                                      Price fillPrice, Quantity cumulative,
-                                                      bool complete)
+void HyperliquidOrderExecutorT<Policies>::publishFill(const HyperliquidLedgerOrder& order,
+                                                      Quantity fillQty, Price fillPrice,
+                                                      Quantity cumulative, bool complete)
 {
   if (!_orderBus)
   {
     return;
   }
-  const auto turn = takeTurn(order.id);
+  const auto turn = takeTurn(order.key);
   // A completing fill is FILLED unless another terminal status went out
   // first; then it still goes out, as PARTIALLY_FILLED.
-  const bool filled = complete && mayPublish(order.id, OrderEventStatus::FILLED);
+  const bool filled = complete && mayPublish(order.key, OrderEventStatus::FILLED);
   OrderEvent ev;
   ev.status = filled ? OrderEventStatus::FILLED : OrderEventStatus::PARTIALLY_FILLED;
   ev.order = order;
@@ -2032,13 +2035,14 @@ void HyperliquidOrderExecutorT<Policies>::publishFill(const Order& order, Quanti
 // missing avgPx is logged as a malformed response; the quantity still goes
 // out on the order, not as a position-moving fill.
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::publishUnpricedFill(const Order& order, Quantity filled)
+void HyperliquidOrderExecutorT<Policies>::publishUnpricedFill(const HyperliquidLedgerOrder& order,
+                                                              Quantity filled)
 {
   _logger->error(
       "[HL] venue reported a fill with no usable avgPx; publishing the order state without a "
       "fill rather than booking a position at price 0");
-  const auto turn = takeTurn(order.id);
-  if (!_orderBus || !mayPublish(order.id, OrderEventStatus::ACCEPTED))
+  const auto turn = takeTurn(order.key);
+  if (!_orderBus || !mayPublish(order.key, OrderEventStatus::ACCEPTED))
   {
     return;
   }
@@ -2051,31 +2055,63 @@ void HyperliquidOrderExecutorT<Policies>::publishUnpricedFill(const Order& order
 }
 
 template <typename Policies>
-std::optional<uint64_t> HyperliquidOrderExecutorT<Policies>::venueOid(
-    OrderId id, const std::string& exchangeOrderId) const
+std::optional<typename HyperliquidOrderExecutorT<Policies>::NamedOrder>
+HyperliquidOrderExecutorT<Policies>::named(OrderId id) const
 {
-  if (auto oid = parseOid(exchangeOrderId))
+  const auto state = _orderTracker->get(id);
+  if (!state)
   {
-    return oid;
+    return std::nullopt;
   }
-  return _ledger->oidOf(id);
+  NamedOrder out;
+  if (const auto known = _ledger->findById(id); known && known->key != id)
+  {
+    // A replacement that kept the id. The tracker may still hold the order it
+    // replaced: a user stream without a tracker leaves that to the executor.
+    out.order = *known;
+    out.oid = _ledger->oidOf(known->key);
+    out.cloid = _ledger->cloidOf(known->key);
+  }
+  else
+  {
+    out.order = HyperliquidLedgerOrder(state->localOrder);
+    out.oid = parseOid(state->exchangeOrderId);
+    if (!out.oid)
+    {
+      // Learnt since, from the user stream.
+      out.oid = _ledger->oidOf(id);
+    }
+    out.cloid = state->clientOrderId;
+  }
+  out.replaced = state->status == OrderEventStatus::REPLACED || _ledger->replaced(out.order.key);
+  return out;
 }
 
 template <typename Policies>
-bool HyperliquidOrderExecutorT<Policies>::registerOrder(const Order& order,
+HyperliquidLedgerOrder HyperliquidOrderExecutorT<Policies>::namedNow(
+    const HyperliquidLedgerOrder& order) const
+{
+  const auto now = _ledger->findByCloid(_ledger->cloidOf(order.key));
+  return now && now->id == order.id && now->key != order.key ? *now : order;
+}
+
+template <typename Policies>
+bool HyperliquidOrderExecutorT<Policies>::registerOrder(HyperliquidLedgerOrder& order,
                                                         const std::string& cloid,
                                                         std::string_view venueCloid)
 {
   // A late answer about an earlier order under this id sees both or neither.
-  const auto turn = takeTurn(order.id);
+  const auto turn = takeTurn(order.key);
   // The user stream resolves fills through the ledger: an order it does not
   // know would have its fills reported as someone else's.
-  if (!_ledger->registerOrder(cloid, order))
+  const std::optional<OrderId> key = _ledger->registerOrder(cloid, order);
+  if (!key)
   {
     publishRejection(order, "order id " + std::to_string(order.id) +
                                 " is already registered in the order ledger");
     return false;
   }
+  order.key = *key;
   if (!_orderTracker->onSubmitted(order, "", venueCloid))
   {
     publishRegisteredRejection(order, _orderTracker->exists(order.id)
@@ -2088,11 +2124,12 @@ bool HyperliquidOrderExecutorT<Policies>::registerOrder(const Order& order,
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::learnOwnOid(const Order& order, uint64_t oid)
+void HyperliquidOrderExecutorT<Policies>::learnOwnOid(const HyperliquidLedgerOrder& order,
+                                                      uint64_t oid)
 {
-  if (_ledger->bindOwnOid(order.id, oid) || !_ledger->findByOid(oid))
+  if (_ledger->bindOwnOid(order.key, oid) || !_ledger->findByOid(oid))
   {
-    _ledger->trackOid(*_orderTracker, order.id, oid);
+    _ledger->trackOid(*_orderTracker, order.key, oid);
   }
 }
 
@@ -2107,7 +2144,7 @@ void HyperliquidOrderExecutorT<Policies>::submitOrder(const Order& order)
       },
       [this, order]
       {
-        publishRateLimited(order, false);
+        publishRateLimited(HyperliquidLedgerOrder(order), false);
       });
 }
 
@@ -2130,7 +2167,7 @@ void HyperliquidOrderExecutorT<Policies>::sendSubmitOrder(const Order& order)
     publishRejection(order, why);
     return;
   }
-  OrderLeg leg{order, {}, genCloid128()};
+  OrderLeg leg{HyperliquidLedgerOrder(order), {}, genCloid128()};
   auto built =
       buildOrderWire(order, ref.info, ref.assetClass, ref.asset, ref.szDecimals, leg.cloid);
   if (!built.error.empty())
@@ -2164,7 +2201,7 @@ void HyperliquidOrderExecutorT<Policies>::submitOrders(std::span<const Order> or
       {
         for (const auto& order : batch)
         {
-          publishRateLimited(order, false);
+          publishRateLimited(HyperliquidLedgerOrder(order), false);
         }
       });
 }
@@ -2193,7 +2230,7 @@ void HyperliquidOrderExecutorT<Policies>::sendSubmitOrders(const std::vector<Ord
       publishRejection(order, why);
       continue;
     }
-    OrderLeg leg{order, {}, genCloid128()};
+    OrderLeg leg{HyperliquidLedgerOrder(order), {}, genCloid128()};
     auto built =
         buildOrderWire(order, ref.info, ref.assetClass, ref.asset, ref.szDecimals, leg.cloid);
     if (!built.error.empty())
@@ -2334,12 +2371,12 @@ void HyperliquidOrderExecutorT<Policies>::onOrderAnswer(const std::vector<OrderL
 template <typename Policies>
 void HyperliquidOrderExecutorT<Policies>::onOrderStatus(const OrderLeg& leg, const hl::Json& status)
 {
-  const Order& order = leg.order;
+  const HyperliquidLedgerOrder& order = leg.order;
   const bool trigger = isTriggerType(order.type);
   // All of the answer's events for the order go out under one turn, so the
   // stream's events come entirely before or after them.
-  const auto turn = takeTurn(order.id);
-  if (idReused(order.id, leg.cloid))
+  const auto turn = takeTurn(order.key);
+  if (idReused(order.key, leg.cloid))
   {
     return;
   }
@@ -2405,13 +2442,13 @@ void HyperliquidOrderExecutorT<Policies>::onOrderStatus(const OrderLeg& leg, con
     }
     // The bus and the tracker get only what the user stream has not
     // published already.
-    if (auto inc = _ledger->onInlineTotal(order.id, *qty, *avgPx))
+    if (auto inc = _ledger->onInlineTotal(order.key, *qty, *avgPx))
     {
-      _ledger->trackFills(*_orderTracker, order.id);
+      _ledger->trackFills(*_orderTracker, order.key);
       publishFill(order, inc->qty, inc->price, inc->cumulative, inc->complete);
       if (inc->complete)
       {
-        complete(order.id);
+        complete(order.key);
       }
     }
     return;
@@ -2464,9 +2501,9 @@ bool HyperliquidOrderExecutorT<Policies>::settleLostOrder(const OrderLeg& leg,
                                                           const std::string& error,
                                                           const hl::OrderStatusResponse& answer)
 {
-  const Order& order = leg.order;
-  const auto turn = takeTurn(order.id);
-  if (idReused(order.id, leg.cloid))
+  const HyperliquidLedgerOrder& order = leg.order;
+  const auto turn = takeTurn(order.key);
+  if (idReused(order.key, leg.cloid))
   {
     return true;
   }
@@ -2487,30 +2524,30 @@ bool HyperliquidOrderExecutorT<Policies>::settleLostOrder(const OrderLeg& leg,
   const std::string& status = found.status;
   const uint64_t oid = found.order.oid;
   // With a modify in flight the cloid may name its replacement already.
-  if (sentAtItsPrice(order) && _ledger->replacePending(order.id) && !_ledger->oidOf(order.id) &&
+  if (sentAtItsPrice(order) && _ledger->replacePending(order.key) && !_ledger->oidOf(order.key) &&
       !looksLike(found.order.limitPx, found.order.origSz, order))
   {
     return false;
   }
   // Once replaced, the cloid names the replacement in the ledger: a bind
   // through it would hand this order's oid to the replacement.
-  if (!_ledger->replaced(order.id))
+  if (!_ledger->replaced(order.key))
   {
     _ledger->bindOid(leg.cloid, oid);
   }
   // A modify went through while the answer was lost (possibly committed by
   // the bind above). The order's end is the replace; the status under the
   // cloid is the replacement's, not this order's.
-  if (_ledger->replaced(order.id))
+  if (_ledger->replaced(order.key))
   {
     _logger->info("[HL] order " + std::to_string(order.id) +
                   " whose answer was lost has been replaced");
-    publishDueReplaced(order.id);
+    publishDueReplaced(order);
     return true;
   }
   // The venue keeps naming that order under the cloid, so asking by it again
   // cannot tell more; only an oid of the order's own can.
-  if (const auto owner = _ledger->findByOid(oid); !owner || owner->id != order.id)
+  if (const auto owner = _ledger->findByOid(oid); !owner || owner->key != order.key)
   {
     const std::string named =
         "(cloid " + leg.cloid + "): orderStatus by its cloid names oid " + std::to_string(oid) +
@@ -2519,7 +2556,7 @@ bool HyperliquidOrderExecutorT<Policies>::settleLostOrder(const OrderLeg& leg,
              ? "order " + std::to_string(owner->id) + "'s"
              : std::string{"refused for this order by the ledger (a modify of it was given up)"}) +
         ", not this order's";
-    if (const auto own = _ledger->oidOf(order.id))
+    if (const auto own = _ledger->oidOf(order.key))
     {
       _logger->warn("[HL] order " + std::to_string(order.id) + " " + named +
                     "; asking for it by its own oid " + std::to_string(*own));
@@ -2530,7 +2567,7 @@ bool HyperliquidOrderExecutorT<Policies>::settleLostOrder(const OrderLeg& leg,
                    "; it has no oid of its own to ask by and stays pending");
     return true;
   }
-  if (mayBeReplaced(order.id, status))
+  if (mayBeReplaced(order.key, status))
   {
     return false;
   }
@@ -2560,17 +2597,17 @@ template <typename Policies>
 bool HyperliquidOrderExecutorT<Policies>::settleLostOrderByOid(
     const OrderLeg& leg, uint64_t oid, const hl::OrderStatusResponse& answer)
 {
-  const Order& order = leg.order;
-  const auto turn = takeTurn(order.id);
-  if (idReused(order.id, leg.cloid))
+  const HyperliquidLedgerOrder& order = leg.order;
+  const auto turn = takeTurn(order.key);
+  if (idReused(order.key, leg.cloid))
   {
     return true;
   }
-  if (_ledger->replaced(order.id))
+  if (_ledger->replaced(order.key))
   {
     _logger->info("[HL] order " + std::to_string(order.id) +
                   " whose answer was lost has been replaced");
-    publishDueReplaced(order.id);
+    publishDueReplaced(order);
     return true;
   }
   if (!answer.order || answer.order->order.oid != oid)
@@ -2580,7 +2617,7 @@ bool HyperliquidOrderExecutorT<Policies>::settleLostOrderByOid(
                   (answer.raw.text.empty() ? answer.status : answer.raw.text));
     return false;
   }
-  if (mayBeReplaced(order.id, answer.order->status))
+  if (mayBeReplaced(order.key, answer.order->status))
   {
     return false;
   }
@@ -2589,13 +2626,14 @@ bool HyperliquidOrderExecutorT<Policies>::settleLostOrderByOid(
 }
 
 template <typename Policies>
-bool HyperliquidOrderExecutorT<Policies>::mayBeReplaced(OrderId id, const std::string& status) const
+bool HyperliquidOrderExecutorT<Policies>::mayBeReplaced(OrderId key,
+                                                        const std::string& status) const
 {
-  return isCancelStatus(status) && _ledger->replacePending(id);
+  return isCancelStatus(status) && _ledger->replacePending(key);
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::applyLostOrderStatus(const Order& order,
+void HyperliquidOrderExecutorT<Policies>::applyLostOrderStatus(const HyperliquidLedgerOrder& order,
                                                                const std::string& cloid,
                                                                const hl::OrderWithStatus& found)
 {
@@ -2610,7 +2648,7 @@ void HyperliquidOrderExecutorT<Policies>::applyLostOrderStatus(const Order& orde
     return;
   }
 
-  _ledger->trackOid(*_orderTracker, order.id, oid);
+  _ledger->trackOid(*_orderTracker, order.key, oid);
   publishStatus(order, OrderEventStatus::SUBMITTED);
   if (status == "open")
   {
@@ -2625,22 +2663,23 @@ void HyperliquidOrderExecutorT<Policies>::applyLostOrderStatus(const Order& orde
   }
   else if (isCancelStatus(status))
   {
-    _orderTracker->onCanceled(order.id);
+    _ledger->trackCanceled(*_orderTracker, order.key);
     publishStatus(order, OrderEventStatus::CANCELED, status);
-    complete(order.id);
+    complete(order.key);
   }
   else if (status == "filled")
   {
     const auto orig = found.order.origSz.quantity();
     const auto left = found.order.sz.quantity();
     publishUnpricedFill(order, orig && left ? *orig - *left : order.quantity);
-    complete(order.id);
+    complete(order.key);
   }
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::sendTrailingStop(const Order& order)
+void HyperliquidOrderExecutorT<Policies>::sendTrailingStop(const Order& submitted)
 {
+  HyperliquidLedgerOrder order(submitted);
   const AssetRef ref = resolveAsset(order.symbol);
   if (!ref.error.empty())
   {
@@ -2740,8 +2779,8 @@ void HyperliquidOrderExecutorT<Policies>::sendTrailingStop(const Order& order)
                 endRejected(order, cloid, answer.error);
                 return;
               }
-              const auto turn = takeTurn(order.id);
-              if (idReused(order.id, cloid))
+              const auto turn = takeTurn(order.key);
+              if (idReused(order.key, cloid))
               {
                 return;
               }
@@ -2779,7 +2818,7 @@ void HyperliquidOrderExecutorT<Policies>::placePosTpsl(SymbolId symbol, Side pos
           o.triggerPrice = trigger;
           o.quantity = qty;
           o.flags.reduceOnly = 1;
-          publishRateLimited(o, false);
+          publishRateLimited(HyperliquidLedgerOrder(o), false);
         };
         if (slTrigger.raw() > 0)
         {
@@ -2811,7 +2850,7 @@ void HyperliquidOrderExecutorT<Policies>::sendPlacePosTpsl(SymbolId symbol, Side
     o.triggerPrice = trigger;
     o.quantity = qty;
     o.flags.reduceOnly = 1;
-    legs.push_back(OrderLeg{o, {}, genCloid128()});
+    legs.push_back(OrderLeg{HyperliquidLedgerOrder(o), {}, genCloid128()});
   };
   // SL first, then TP.
   if (slTrigger.raw() > 0)
@@ -2913,11 +2952,11 @@ void HyperliquidOrderExecutorT<Policies>::cancelOrders(std::span<const OrderId> 
   // that order live. An unknown order goes through the gate as well: its
   // submit may still be waiting there.
   std::vector<OrderId> batch(ids.begin(), ids.end());
-  std::vector<Order> locals;
+  std::vector<HyperliquidLedgerOrder> locals;
   for (OrderId id : batch)
   {
-    const auto target = _orderTracker->get(id);
-    locals.push_back(target ? target->localOrder : unknownOrder(id));
+    const auto target = named(id);
+    locals.push_back(target ? target->order : HyperliquidLedgerOrder(unknownOrder(id)));
   }
   const OrderId gateId = batch.front();
   _policies.rateLimit.gate(
@@ -2930,7 +2969,7 @@ void HyperliquidOrderExecutorT<Policies>::cancelOrders(std::span<const OrderId> 
       {
         for (const auto& local : locals)
         {
-          publishRateLimited(local, true);
+          publishRateLimited(namedNow(local), true);
         }
       });
 }
@@ -2943,10 +2982,10 @@ void HyperliquidOrderExecutorT<Policies>::sendCancels(const std::vector<OrderId>
   std::vector<CancelTarget> groups[2][2];
   for (OrderId id : localIds)
   {
-    auto state = _orderTracker->get(id);
-    if (!state)
+    const auto target = named(id);
+    if (!target)
     {
-      publishCancelRejected(unknownOrder(id),
+      publishCancelRejected(HyperliquidLedgerOrder(unknownOrder(id)),
                             _ledger->replacePending(id)
                                 ? "the modify that places it is not confirmed yet: cancel the "
                                   "order it replaces, or wait for REPLACED"
@@ -2954,7 +2993,7 @@ void HyperliquidOrderExecutorT<Policies>::sendCancels(const std::vector<OrderId>
       continue;
     }
     CancelTarget t;
-    t.order = state->localOrder;
+    t.order = target->order;
     const AssetRef ref = resolveAsset(t.order.symbol);
     if (!ref.error.empty())
     {
@@ -2962,12 +3001,13 @@ void HyperliquidOrderExecutorT<Policies>::sendCancels(const std::vector<OrderId>
       continue;
     }
     t.asset = ref.asset;
-    t.cloid = state->clientOrderId;
+    t.cloid = target->cloid;
+    t.modifying = _ledger->replacePending(t.order.key);
     // While a modify is unanswered, the order or its replacement may be the
     // live one: the cloid names whichever is.
-    if (t.cloid.empty() || !_ledger->replacePending(id))
+    if (t.cloid.empty() || !t.modifying)
     {
-      t.oid = venueOid(id, state->exchangeOrderId);
+      t.oid = target->oid;
     }
     if (!t.oid && t.cloid.empty())
     {
@@ -3048,10 +3088,10 @@ void HyperliquidOrderExecutorT<Policies>::sendCancelGroup(std::vector<CancelTarg
          }
          auto refuse = [this](const CancelTarget& t, const std::string& reason)
          {
-           const auto turn = takeTurn(t.order.id);
-           if (!idReused(t.order.id, t.cloid, t.oid))
+           const auto turn = takeTurn(t.order.key);
+           if (!idReused(t.order.key, t.cloid, t.oid))
            {
-             publishCancelRejected(t.order, reason);
+             publishCancelRejected(namedNow(t.order), reason);
            }
          };
          if (!raw)
@@ -3074,6 +3114,7 @@ void HyperliquidOrderExecutorT<Policies>::sendCancelGroup(std::vector<CancelTarg
            return;
          }
          const auto& statuses = answer.value.statuses;
+         std::vector<CancelTarget> byLedgerCloid;
          for (size_t i = 0; i < targets.size(); ++i)
          {
            const auto& t = targets[i];
@@ -3084,15 +3125,16 @@ void HyperliquidOrderExecutorT<Policies>::sendCancelGroup(std::vector<CancelTarg
            }
            if (statuses[i].isSuccess())
            {
-             const auto turn = takeTurn(t.order.id);
-             if (idReused(t.order.id, t.cloid, t.oid))
+             const auto turn = takeTurn(t.order.key);
+             if (idReused(t.order.key, t.cloid, t.oid))
              {
                continue;
              }
              // The cloid has passed to the replacement when a modify sent
              // before this cancel went through.
              const std::optional<OrderId> ended =
-                 byOid ? std::optional{t.order.id} : _ledger->cancelConfirmed(t.order.id, t.cloid);
+                 byOid ? std::optional{t.order.key}
+                       : _ledger->cancelConfirmed(t.order.key, t.cloid);
              if (!ended)
              {
                _logger->info("[HL] cancel of order " + std::to_string(t.order.id) +
@@ -3100,15 +3142,27 @@ void HyperliquidOrderExecutorT<Policies>::sendCancelGroup(std::vector<CancelTarg
                              "known once the modify is");
                continue;
              }
-             _policies.timeout.clearPending(*ended);
-             _orderTracker->onCanceled(*ended);
+             _policies.timeout.clearPending(_ledger->idOf(*ended));
+             _ledger->trackCanceled(*_orderTracker, *ended);
              complete(*ended);
+           }
+           else if (std::string cloid = byOid && t.modifying ? _ledger->cloidOf(t.order.key) : "";
+                    !cloid.empty())
+           {
+             // A trailing stop rests under no cloid, so the cancel named its oid;
+             // the modify sent before it went through and placed an order under
+             // this one.
+             CancelTarget again = t;
+             again.oid.reset();
+             again.cloid = std::move(cloid);
+             byLedgerCloid.push_back(std::move(again));
            }
            else
            {
              refuse(t, statuses[i].error);
            }
          }
+         sendCancelGroup(std::move(byLedgerCloid), false, false);
        });
 }
 
@@ -3117,11 +3171,11 @@ void HyperliquidOrderExecutorT<Policies>::replaceOrder(OrderId oldLocalId, const
 {
   // An unknown order goes through the gate as well: its submit may still be
   // waiting there.
-  Order local = n;
+  HyperliquidLedgerOrder local(n, oldLocalId);
   local.id = oldLocalId;
-  if (const auto target = _orderTracker->get(oldLocalId))
+  if (const auto target = named(oldLocalId))
   {
-    local = target->localOrder;
+    local = target->order;
   }
   _policies.rateLimit.gate(
       oldLocalId,
@@ -3131,42 +3185,44 @@ void HyperliquidOrderExecutorT<Policies>::replaceOrder(OrderId oldLocalId, const
       },
       [this, local]
       {
-        publishRateLimited(local, true);
+        publishRateLimited(namedNow(local), true);
       });
 }
 
 template <typename Policies>
 void HyperliquidOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldLocalId, const Order& n)
 {
-  auto orderState = _orderTracker->get(oldLocalId);
-  if (!orderState)
+  const auto target = named(oldLocalId);
+  if (!target)
   {
-    Order unknown = n;
+    HyperliquidLedgerOrder unknown(n, oldLocalId);
     unknown.id = oldLocalId;
     publishReplaceRejected(unknown, n, kRejectUnknownOrder);
     return;
   }
 
-  const std::string exId = orderState->exchangeOrderId;
-  const std::string cloid = orderState->clientOrderId;
-  const Order current = orderState->localOrder;
+  const HyperliquidLedgerOrder& current = target->order;
   // The replacement answers for it by now, under the same cloid at the venue.
-  if (orderState->status == OrderEventStatus::REPLACED || _ledger->replaced(oldLocalId))
+  if (target->replaced)
   {
     publishReplaceRejected(current, n, kRejectUnknownOrder);
     return;
   }
 
-  // The tracker and the ledger tell the old order from its replacement by
-  // engine id. An id the ledger alone holds is the replacement of a modify in
-  // flight, or a finished order whose late fills still resolve to it.
-  if (_orderTracker->get(n.id) || _ledger->knows(n.id))
+  // An id the ledger alone holds is the replacement of a modify in flight, or a
+  // finished order whose late fills still resolve to it.
+  if (n.id != oldLocalId && (_orderTracker->get(n.id) || _ledger->knows(n.id)))
   {
     publishReplaceRejected(current, n,
-                           "replaceOrder: the replacement needs an engine order id of its own; " +
-                               std::to_string(n.id) + " already names an order");
+                           "replaceOrder: the replacement takes the id of the order it replaces or "
+                           "one of its own; " +
+                               std::to_string(n.id) + " already names another order");
     return;
   }
+
+  // A trailing stop rests at the venue under no cloid. Its replacement goes out
+  // under the one the ledger keeps the stop by.
+  const std::string cloid = target->cloid.empty() ? _ledger->cloidOf(current.key) : target->cloid;
 
   // HL's modify without always_place takes a non-trigger order only, with
   // tif Alo or a Gtc that would not execute, which the venue overrides to
@@ -3204,16 +3260,15 @@ void HyperliquidOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldLocalId, c
 
   hl::action::Modify action;
   action.order = std::move(built.wire);
-  const std::optional<uint64_t> oldOid = venueOid(oldLocalId, exId);
-  if (oldOid)
+  if (target->oid)
   {
-    action.oid = *oldOid;
+    action.oid = *target->oid;
   }
-  else if (!cloid.empty())
+  else if (!target->cloid.empty())
   {
     // A leg the venue acknowledged without an oid (a bare "waitingForFill",
     // or a status shape this connector does not know) is addressed by cloid.
-    action.oid = cloid;
+    action.oid = target->cloid;
   }
   else
   {
@@ -3226,12 +3281,18 @@ void HyperliquidOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldLocalId, c
 
   // Announced before the request leaves: the venue's frame for the modify
   // can come before its answer, and its new oid must reach the replacement.
-  if (!cloid.empty() && !_ledger->beginReplace(cloid, oldLocalId, n))
+  HyperliquidLedgerOrder replacement(n);
+  if (const auto key =
+          cloid.empty() ? std::optional{n.id} : _ledger->beginReplace(cloid, current.key, n))
+  {
+    replacement.key = *key;
+  }
+  else
   {
     // The user stream can have reported an earlier modify carried out just now.
     publishReplaceRejected(
         current, n,
-        _ledger->replaced(oldLocalId)
+        _ledger->replaced(current.key)
             ? std::string{kRejectUnknownOrder}
             : "replaceOrder: the order ledger cannot take the replacement of localId " +
                   std::to_string(oldLocalId) +
@@ -3244,7 +3305,7 @@ void HyperliquidOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldLocalId, c
   {
     if (!cloid.empty())
     {
-      _ledger->abortReplace(cloid, n.id);
+      _ledger->abortReplace(cloid, replacement.key);
     }
     publishReplaceRejected(current, n, body.error);
     return;
@@ -3255,7 +3316,8 @@ void HyperliquidOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldLocalId, c
 
   const auto wait = _policies.timeout.trackReplace(oldLocalId);
 
-  ModifyRequest modify{current, n, cloid, oldOid, dexOf(ref.assetClass, ref.info.symbol)};
+  ModifyRequest modify{current, replacement, cloid, target->oid,
+                       dexOf(ref.assetClass, ref.info.symbol)};
   postOrder(std::move(body.value),
             [this, modify = std::move(modify), wait](hl::Result<std::string> raw, bool sent)
             {
@@ -3264,7 +3326,8 @@ void HyperliquidOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldLocalId, c
               {
                 const std::string error = transportError(raw.error);
                 const auto http = readHttpError(raw.error);
-                // Without a cloid nothing ties the replacement to this modify.
+                // For an order the ledger does not know nothing ties the
+                // replacement to this modify.
                 if (!sent || modify.cloid.empty() || (http && isHttpRefusal(*http)))
                 {
                   rejectModify(modify, error);
@@ -3290,15 +3353,15 @@ template <typename Policies>
 bool HyperliquidOrderExecutorT<Policies>::rejectModify(const ModifyRequest& modify,
                                                        const std::string& reason)
 {
-  const auto turn = takeTurn(modify.order.id);
-  if (idReused(modify.order.id, modify.cloid, modify.oid))
+  const auto turn = takeTurn(modify.order.key);
+  if (idReused(modify.order.key, modify.cloid, modify.oid))
   {
     publishReplaceRejected(modify.order, modify.replacement, reason);
     return false;
   }
   // A replacement known all the same was committed by the user stream.
-  if (!modify.cloid.empty() && !_ledger->abortReplace(modify.cloid, modify.replacement.id) &&
-      _ledger->knows(modify.replacement.id))
+  if (!modify.cloid.empty() && !_ledger->abortReplace(modify.cloid, modify.replacement.key) &&
+      _ledger->knows(modify.replacement.key))
   {
     _logger->warn("[HL] modify localId=" + std::to_string(modify.order.id) +
                   " newLocalId=" + std::to_string(modify.replacement.id) + ": " + reason +
@@ -3307,10 +3370,10 @@ bool HyperliquidOrderExecutorT<Policies>::rejectModify(const ModifyRequest& modi
     return false;
   }
   publishReplaceRejected(modify.order, modify.replacement, reason);
-  if (_ledger->canceled(modify.order.id))
+  if (_ledger->canceled(modify.order.key))
   {
-    _orderTracker->onCanceled(modify.order.id);
-    _ledger->complete(modify.order.id);
+    _ledger->trackCanceled(*_orderTracker, modify.order.key);
+    _ledger->complete(modify.order.key);
   }
   return true;
 }
@@ -3318,21 +3381,21 @@ bool HyperliquidOrderExecutorT<Policies>::rejectModify(const ModifyRequest& modi
 template <typename Policies>
 void HyperliquidOrderExecutorT<Policies>::leaveModifyOpen(const ModifyRequest& modify)
 {
-  _ledger->leaveReplaceOpen(modify.order.id, modify.replacement.id);
-  publishFailedReplace(modify.order.id);
+  _ledger->leaveReplaceOpen(modify.order.key, modify.replacement.key);
+  publishFailedReplace(modify.order.key);
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::complete(OrderId id)
+void HyperliquidOrderExecutorT<Policies>::complete(OrderId key)
 {
-  _ledger->complete(id);
-  publishFailedReplace(id);
+  _ledger->complete(key);
+  publishFailedReplace(key);
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::publishFailedReplace(OrderId id)
+void HyperliquidOrderExecutorT<Policies>::publishFailedReplace(OrderId key)
 {
-  if (const auto failed = _ledger->takeFailedReplace(id))
+  if (const auto failed = _ledger->takeFailedReplace(key))
   {
     publishReplaceRejected(failed->order, failed->newOrder, HyperliquidOrderLedger::kFailedReplace);
   }
@@ -3341,40 +3404,41 @@ void HyperliquidOrderExecutorT<Policies>::publishFailedReplace(OrderId id)
 template <typename Policies>
 void HyperliquidOrderExecutorT<Policies>::finishModify(const ModifyRequest& modify)
 {
-  const OrderId oldId = modify.order.id;
-  const Order& n = modify.replacement;
+  const HyperliquidLedgerOrder& old = modify.order;
+  const HyperliquidLedgerOrder& n = modify.replacement;
   // Both turns: a REPLACED the stream published is out first, and no event of
   // the replacement goes out before the REPLACED published here.
   {
-    const auto oldTurn = takeTurn(oldId);
-    const auto newTurn = takeTurn(n.id);
-    if (idReused(oldId, modify.cloid, modify.oid))
+    const auto oldTurn = takeTurn(old.key);
+    const auto newTurn = takeTurn(n.key);
+    if (idReused(old.key, modify.cloid, modify.oid))
     {
-      publishReplaceRejected(modify.order, n, "the order it replaces was rejected");
+      publishReplaceRejected(old, n, "the order it replaces was rejected");
       return;
     }
     if (modify.cloid.empty())
     {
-      _orderTracker->onReplaced(oldId, n, "", "");
-      publishReplaced(modify.order, n);
+      _orderTracker->onReplaced(old.id, n, "", "");
+      publishReplaced(old, n);
     }
     else
     {
-      _ledger->commitReplace(modify.cloid, n.id);
-      _ledger->trackReplacement(*_orderTracker, oldId, n);
-      publishDueReplaced(oldId);
+      _ledger->commitReplace(modify.cloid, n.key);
+      _ledger->trackReplacement(*_orderTracker, old.id, n.key);
+      publishDueReplaced(old);
     }
   }
   if (modify.cloid.empty())
   {
-    _logger->error("[HL] modify localId=" + std::to_string(oldId) +
+    _logger->error("[HL] modify localId=" + std::to_string(old.id) +
                    " newLocalId=" + std::to_string(n.id) +
-                   ": the order had no cloid, so its replacement has neither an oid nor a cloid "
-                   "here and cannot be cancelled through this executor");
+                   ": this executor did not send the order and knows no cloid of it, so the "
+                   "replacement has neither an oid nor a cloid here and cannot be cancelled "
+                   "through this executor");
     return;
   }
   // The modify's answer carries no oid; the stream may have bound it already.
-  if (!_ledger->oidOf(n.id))
+  if (!_ledger->oidOf(n.key))
   {
     learnReplacementOid(modify);
   }
@@ -3400,14 +3464,14 @@ void HyperliquidOrderExecutorT<Policies>::onLostModifyAnswer(const ModifyRequest
     return;
   }
 
-  auto ask = [ledger = _ledger, oldId = modify.order.id, sentOid = modify.oid,
+  auto ask = [ledger = _ledger, oldKey = modify.order.key, sentOid = modify.oid,
               byCloid = hl::info::OrderStatus{user, modify.cloid},
               open = hl::info::OpenOrders{user, modify.dex}](hl::InfoClient& info)
   {
     // By the old order's own oid once it is known: under the cloid the venue
     // may name either.
     hl::info::OrderStatus old = byCloid;
-    if (const auto own = ledger->oidOf(oldId); own || sentOid)
+    if (const auto own = ledger->oidOf(oldKey); own || sentOid)
     {
       old.oid = own ? *own : *sentOid;
     }
@@ -3467,9 +3531,9 @@ void HyperliquidOrderExecutorT<Policies>::onLostModifyAnswer(const ModifyRequest
       },
       [this, modify, error, unsettled, what](const std::string& last)
       {
-        const auto turn = takeTurn(modify.order.id);
-        if (idReused(modify.order.id, modify.cloid, modify.oid) ||
-            _ledger->replaced(modify.order.id))
+        const auto turn = takeTurn(modify.order.key);
+        if (idReused(modify.order.key, modify.cloid, modify.oid) ||
+            _ledger->replaced(modify.order.key))
         {
           finishModify(modify);
           return;
@@ -3496,10 +3560,10 @@ bool HyperliquidOrderExecutorT<Policies>::settleLostModify(
     const ModifyRequest& modify, const std::string& error, const ModifyTrace& trace,
     std::optional<hl::OrderWithStatus>& unsettled)
 {
-  const OrderId oldId = modify.order.id;
-  const OrderId newId = modify.replacement.id;
-  const auto turn = takeTurn(oldId);
-  if (idReused(oldId, modify.cloid, modify.oid) || _ledger->replaced(oldId))
+  const OrderId oldKey = modify.order.key;
+  const OrderId newKey = modify.replacement.key;
+  const auto turn = takeTurn(oldKey);
+  if (idReused(oldKey, modify.cloid, modify.oid) || _ledger->replaced(oldKey))
   {
     finishModify(modify);
     return true;
@@ -3511,15 +3575,17 @@ bool HyperliquidOrderExecutorT<Policies>::settleLostModify(
       rejectModify(modify, notCarriedOut(error, trace.old.status));
       return true;
     }
-    _logger->warn("[HL] orderStatus of order " + std::to_string(oldId) +
+    _logger->warn("[HL] orderStatus of order " + std::to_string(modify.order.id) +
                   " answered in a shape this connector does not know: " + trace.old.raw.text);
     return false;
   }
 
   auto carriedOut = [&](uint64_t oid, const hl::OrderWithStatus* status)
   {
-    _ledger->commitReplace(modify.cloid, newId);
-    _ledger->bindOwnOid(newId, oid);
+    // Nothing of the replacement goes out before its REPLACED.
+    const auto newTurn = takeTurn(newKey);
+    _ledger->commitReplace(modify.cloid, newKey);
+    _ledger->bindOwnOid(newKey, oid);
     finishModify(modify);
     if (status)
     {
@@ -3532,13 +3598,13 @@ bool HyperliquidOrderExecutorT<Policies>::settleLostModify(
   if (!owner && (trace.resting || trace.named))
   {
     // The venue has placed another order under the cloid since.
-    owner = oldId;
+    owner = oldKey;
   }
-  if (owner == newId)
+  if (owner == newKey)
   {
     return carriedOut(told.oid, &*trace.old.order);
   }
-  if (owner == oldId)
+  if (owner == oldKey)
   {
     learnOwnOid(modify.order, told.oid);
     // The venue had the order, whether or not its own answer was lost too.
@@ -3547,11 +3613,11 @@ bool HyperliquidOrderExecutorT<Policies>::settleLostModify(
   if (const auto& o = trace.resting)
   {
     const auto restingOwner = ownerOf(modify, o->oid, o->limitPx, o->origSz);
-    if (restingOwner == newId)
+    if (restingOwner == newKey)
     {
       return carriedOut(o->oid, nullptr);
     }
-    if (restingOwner == oldId)
+    if (restingOwner == oldKey)
     {
       learnOwnOid(modify.order, o->oid);
       publishStatus(modify.order, OrderEventStatus::SUBMITTED);
@@ -3560,11 +3626,11 @@ bool HyperliquidOrderExecutorT<Policies>::settleLostModify(
     }
   }
   if (const auto& o = trace.named;
-      o && ownerOf(modify, o->order.oid, o->order.limitPx, o->order.origSz) == newId)
+      o && ownerOf(modify, o->order.oid, o->order.limitPx, o->order.origSz) == newKey)
   {
     return carriedOut(o->order.oid, &*o);
   }
-  if (owner != oldId)
+  if (owner != oldKey)
   {
     // An earlier order, or one of the two that nothing tells apart yet.
     return false;
@@ -3585,22 +3651,22 @@ std::optional<OrderId> HyperliquidOrderExecutorT<Policies>::ownerOf(const Modify
                                                                     const hl::Decimal& limitPx,
                                                                     const hl::Decimal& origSz) const
 {
-  const OrderId oldId = modify.order.id;
-  const OrderId newId = modify.replacement.id;
-  const std::optional<Order> known = _ledger->find(modify.cloid, oid);
+  const OrderId oldKey = modify.order.key;
+  const OrderId newKey = modify.replacement.key;
+  const auto known = _ledger->find(modify.cloid, oid);
   if (!known)
   {
-    return newId;
+    return newKey;
   }
-  if (known->id != oldId || _ledger->oidOf(oldId))
+  if (known->key != oldKey || _ledger->oidOf(oldKey))
   {
-    return known->id;
+    return known->key;
   }
   if (!looksLike(limitPx, origSz, modify.replacement))
   {
-    return oldId;
+    return oldKey;
   }
-  return looksLike(limitPx, origSz, modify.order) ? std::nullopt : std::optional{newId};
+  return looksLike(limitPx, origSz, modify.order) ? std::nullopt : std::optional{newKey};
 }
 
 template <typename Policies>
@@ -3617,35 +3683,36 @@ void HyperliquidOrderExecutorT<Policies>::learnReplacementOid(const ModifyReques
   }
   pollVenue(
       hl::info::OpenOrders{user, modify.dex},
-      [this, id, modify](const hl::Result<std::vector<hl::OpenOrder>>& answer)
+      [this, id, key = modify.replacement.key,
+       modify](const hl::Result<std::vector<hl::OpenOrder>>& answer)
       {
-        const auto turn = takeTurn(id);
-        if (idReused(id, modify.cloid))
+        const auto turn = takeTurn(key);
+        if (idReused(key, modify.cloid))
         {
           return true;
         }
-        if (const auto bound = _ledger->oidOf(id))
+        if (const auto bound = _ledger->oidOf(key))
         {
-          _ledger->trackOid(*_orderTracker, id, *bound);
+          _ledger->trackOid(*_orderTracker, key, *bound);
           return true;
         }
         const auto state = _orderTracker->get(id);
-        if (!state || state->isTerminal())
+        if (!state || state->isTerminal() || _ledger->replaced(key))
         {
           return true;
         }
         // With the next modify in flight the row may be its replacement's.
-        if (!answer || _ledger->replacePending(id))
+        if (!answer || _ledger->replacePending(key))
         {
           return false;
         }
         for (const auto& o : answer.value)
         {
           if (o.cloid == modify.cloid &&
-              ownerOf(modify, o.oid, o.limitPx, o.origSz) == std::optional{id} &&
-              _ledger->bindOwnOid(id, o.oid))
+              ownerOf(modify, o.oid, o.limitPx, o.origSz) == std::optional{key} &&
+              _ledger->bindOwnOid(key, o.oid))
           {
-            _ledger->trackOid(*_orderTracker, id, o.oid);
+            _ledger->trackOid(*_orderTracker, key, o.oid);
             _logger->info("[HL] replacement " + std::to_string(id) + " is oid " +
                           std::to_string(o.oid) + " (openOrders)");
             return true;

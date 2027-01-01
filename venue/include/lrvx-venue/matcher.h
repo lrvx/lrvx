@@ -11,9 +11,11 @@
 #include "lrvx-venue/event_sink.h"
 #include "lrvx-venue/messages.h"
 #include "lrvx/book/resting_order.h"
+#include "lrvx/util/base/scale_check.h"
 
 #include <algorithm>
 #include <functional>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -45,7 +47,10 @@ struct FillLimit
   Quantity takerQty{};
   bool makerBlocked{false};
   bool takerBlocked{false};
+  // The limit behind `qty`, and the one behind `takerQty` on its own: when the
+  // maker is the tighter leg the two differ.
   CancelReason reason{CancelReason::ReduceOnlyNotReducing};
+  CancelReason takerReason{CancelReason::ReduceOnlyNotReducing};
 };
 
 // One bite an all-or-none precheck has approved, in the order it walked the
@@ -138,7 +143,12 @@ class Matcher
   // put restored quantity back on the book and the level must be re-peeked.
   // Every other path that removes an order resolves its holds first; the
   // matcher-owned removals reach that discipline through this hook.
-  using RestingHoldHook = std::function<bool(OrderId resting)>;
+  //
+  // `taker` is the aggressor of the sweep under way. A hold this very sweep
+  // took gives its quantity back to `leaves` and not to the book: the
+  // aggressor is still matching, and it rests or ends once, when the sweep does.
+  using RestingHoldHook =
+      std::function<bool(OrderId resting, OrderId taker, Quantity& leaves)>;
   void setRestingHoldHook(RestingHoldHook hook) { onRestingHolds_ = std::move(hook); }
 
   // Called when a resting order is trimmed in place (STP decrement) with the
@@ -247,6 +257,7 @@ class Matcher
     bool takerCanceledBySTP = false;
     bool takerRiskBlocked = false;
     CancelReason takerRiskReason = CancelReason::ReduceOnlyNotReducing;
+    std::optional<OrderId> lastHeld;  // the maker the previous pass took a hold from
 
     while (!leaves.isZero())
     {
@@ -310,7 +321,7 @@ class Matcher
             const OrderId blockedId = m->id;
             const uint64_t blockedAcct = m->accountId;
             const uint64_t blockedClOrd = m->clientOrderId;
-            if (onRestingHolds_ && onRestingHolds_(blockedId))
+            if (onRestingHolds_ && onRestingHolds_(blockedId, order.id, leaves))
             {
               continue;  // hook may have reshaped the book -- re-peek
             }
@@ -327,9 +338,15 @@ class Matcher
 
       // Last look: the maker holds this fill pending its decision. Reserve the
       // hit size out of the book and hand it to the engine; no trade yet.
+      //
+      // A hold moves no position, so the limit that cut the bite short would cut
+      // the next one to the same size, down to one unit at a time. The first hold
+      // on a maker is what the limit allows now; if the same maker is up again,
+      // the second is all of the rest, and the accept measures it once more.
       if (m->lastLook && onLastLook_)
       {
-        const Quantity heldQty = allowed;
+        const Quantity heldQty = (lastHeld == m->id) ? want : allowed;
+        lastHeld = m->id;
         onLastLook_(*m, heldQty, order, priorCumQty + out.filled);
         book.fillBest(restingSide, heldQty);
         leaves -= heldQty;
@@ -420,7 +437,9 @@ class Matcher
   //
   // Three classes of depth are visible in the book and cannot fill the order:
   //   - same-STP-scope makers, which the sweep cancels or decrements instead of
-  //     trading;
+  //     trading. Under every mode but CancelOldest such a maker also ends the
+  //     sweep: the aggressor is canceled, or trimmed by what the maker holds,
+  //     so nothing at or behind it can fill the rest of the order;
   //   - last-look makers, which are non-firm -- they can only be held, never
   //     guaranteed. One inside the crossing range is enough to refuse the order
   //     outright: the sweep is strict price-time, so it could be hit before the
@@ -458,14 +477,45 @@ class Matcher
     const int64_t wantRaw = order.quantity.raw();
     int64_t planned = 0;
     bool riskConstrained = false;
+    const bool stpEndsSweep = stpActive && order.stp != STPMode::CancelOldest;
+    bool sweepEnded = false;
+    // How much of the level being walked the sweep gets to only after it has
+    // met every order queued there. An iceberg's reserve goes to the tail of
+    // the level each time its peak is taken; pro-rata settles self-trades over
+    // the whole level before it allocates any of it.
+    Price levelPrice{};
+    int64_t levelBehind = 0;
+    bool levelReached = false;  // the plan was still short when it came to this level
 
     auto measure = [&](const RestingOrder& m)
     {
-      if ((lastLookActive && m.lastLook) || skipStp(m))
+      if (m.price.raw() != levelPrice.raw())
       {
+        levelPrice = m.price;
+        levelBehind = 0;
+        levelReached = planned < wantRaw;
+      }
+      if (skipStp(m))
+      {
+        if (stpEndsSweep && !sweepEnded)
+        {
+          sweepEnded = true;
+          planned -= levelBehind;
+        }
         return true;  // excluded from the total entirely
       }
-      const bool covered = (planned >= wantRaw);
+      if (lastLookActive && m.lastLook)
+      {
+        return true;
+      }
+      if (sweepEnded)
+      {
+        return false;
+      }
+      // Price-time stops at the maker that covers the order. Pro-rata trades
+      // with the whole level that does.
+      const bool reached =
+          (policy_ == MatchPolicy::ProRata) ? levelReached : (planned < wantRaw);
       const Quantity total = m.leaves + m.hidden;
       PlannedBite bite;
       bite.maker = m.id;
@@ -482,7 +532,7 @@ class Matcher
         bite.reason = lim.reason;
         riskConstrained = riskConstrained || (bite.allowedRaw < total.raw());
       }
-      if (bite.allowedRaw > 0 && !covered)
+      if (bite.allowedRaw > 0 && reached)
       {
         // Past the point where the plan covers the order the aggressor stops
         // moving: it will not take more than it asked for. Adding simulated
@@ -494,6 +544,9 @@ class Matcher
         deltas.add(order.accountId, order.side == Side::BUY ? signedQty : -signedQty);
       }
       planned += bite.allowedRaw;
+      levelBehind += (policy_ == MatchPolicy::ProRata)
+                         ? bite.allowedRaw
+                         : std::max<int64_t>(0, bite.allowedRaw - m.leaves.raw());
       plan_.push_back(bite);
       return false;
     };
@@ -636,7 +689,7 @@ class Matcher
     {
       return StpOutcome::NotApplicable;
     }
-    if (onRestingHolds_ && onRestingHolds_(m.id))
+    if (onRestingHolds_ && onRestingHolds_(m.id, order.id, leaves))
     {
       return StpOutcome::RePeek;
     }
@@ -672,12 +725,19 @@ class Matcher
         }
         else  // incoming smaller: reduce resting, incoming fully decremented
         {
-          const int64_t trimmedTo = restTotal.raw() - dec.raw();
-          book.reduceTotal(m.id, Quantity::fromRaw(trimmedTo));
+          // The trim is the only thing that happens to this order, so it is
+          // reported: the owner and the public book both carry its size. What
+          // is copied out here `m` may no longer say after the reduce.
+          const Quantity trimmedTo = restTotal - dec;
+          const OrderModified trimmed{m.id, order.symbol, m.price, trimmedTo, true,
+                                      m.accountId, m.clientOrderId, m.cumQty,
+                                      qmin(m.leaves, trimmedTo)};
+          book.reduceTotal(trimmed.id, trimmedTo);
           if (onRestingReduced_)
           {
-            onRestingReduced_(m.id, restTotal.raw(), trimmedTo);
+            onRestingReduced_(trimmed.id, restTotal.raw(), trimmedTo.raw());
           }
+          sink(trimmed);
         }
         leaves = Quantity::fromRaw(leaves.raw() - dec.raw());
         return leaves.isZero() ? StpOutcome::CancelTaker : StpOutcome::RePeek;
@@ -742,7 +802,13 @@ class Matcher
     // Per-participant allocable size: the resting quantity, cut to what the
     // fill-time risk limit allows that maker right now (0 = excluded).
     static thread_local std::vector<int64_t> allocable;
+    // What the makers of one account take on together, against the limit that
+    // each of them was measured by.
+    static thread_local std::vector<int64_t> makerRoom;
+    static thread_local std::unordered_map<uint64_t, int64_t> accountTakes;
     bool takerCanceledBySTP = false;
+    bool takerRiskBlocked = false;
+    CancelReason takerRiskReason = CancelReason::ReduceOnlyNotReducing;
     while (!leaves.isZero())
     {
       RestingOrder* top = book.peekBest(restingSide);
@@ -795,14 +861,29 @@ class Matcher
       //
       // Fill-time risk (perp reduce-only / position cap) cuts each participant
       // to what it may still trade; a participant left with nothing is excluded
-      // and counted (pro-rata cannot cancel a maker mid-allocation, and leaving
-      // it out is what keeps the allocation from opening a position the maker's
-      // reduce-only flag forbids). The aggressor's own limit bounds the LEVEL
-      // total below -- one bound over the whole level is exactly right, since
-      // every fill in it moves the taker's position the same way.
-      int64_t tot = 0;
+      // and counted, and pulled below once it is all the level has left. The
+      // aggressor's own limit bounds what it takes from the level's other
+      // accounts together, since each of those fills moves its position the same
+      // way; a print against an order of its own moves none. Every limit is asked
+      // about the whole level, or the whole order when that is more: no account
+      // has more to trade here, so an answer below the question is a limit, and
+      // not the size of one order, which its account's next one would be cut to.
+      const auto own = [&](size_t i)
+      { return level[i].accountId == order.accountId; };
       int64_t takerRoom = leaves.raw();
+      Quantity asked = leaves;
+      if (onFillLimit_)
+      {
+        int64_t displayed = 0;
+        for (const RestingOrder& m : level)
+        {
+          displayed += m.leaves.raw();
+        }
+        asked = Quantity::fromRaw(std::max(displayed, leaves.raw()));
+      }
+      bool makerLimited = false;
       allocable.assign(level.size(), 0);
+      makerRoom.assign(level.size(), 0);
       for (size_t i = 0; i < level.size(); ++i)
       {
         if (level[i].lastLook)
@@ -826,9 +907,15 @@ class Matcher
         }
         else if (onFillLimit_)
         {
-          const FillLimit lim = onFillLimit_(level[i], order, Quantity::fromRaw(sz));
+          const FillLimit lim = onFillLimit_(level[i], order, asked);
+          makerLimited = makerLimited || lim.makerQty < asked;
+          makerRoom[i] = lim.makerQty.raw();
           sz = std::min(sz, lim.makerQty.raw());
-          takerRoom = std::min(takerRoom, lim.takerQty.raw());
+          if (lim.takerQty.raw() < takerRoom)
+          {
+            takerRoom = lim.takerQty.raw();
+            takerRiskReason = lim.takerReason;
+          }
           if (sz <= 0)
           {
             ++skippedRiskProRata_;
@@ -836,39 +923,91 @@ class Matcher
           }
         }
         allocable[i] = sz;
-        tot += sz;
       }
-      if (tot == 0 || takerRoom <= 0)
+      if (makerLimited)
       {
-        break;  // nothing firm and allocable here, or the aggressor may take no more
+        // Every order was measured against the position as it stands. Orders of
+        // one account move the same position, so each gets what the ones queued
+        // before it leave.
+        accountTakes.clear();
+        for (size_t i = 0; i < level.size(); ++i)
+        {
+          if (allocable[i] > 0 && !own(i))
+          {
+            int64_t& takes = accountTakes[level[i].accountId];
+            allocable[i] = std::min(allocable[i], std::max<int64_t>(0, makerRoom[i] - takes));
+            takes += allocable[i];
+          }
+        }
       }
-      const int64_t want = std::min<int64_t>(takerRoom, tot);
-
-      alloc.assign(level.size(), 0);  // reuses capacity across levels/aggressors
-      int64_t assigned = 0;
+      int64_t totOwn = 0;
+      int64_t totOthers = 0;
       for (size_t i = 0; i < level.size(); ++i)
       {
-        if (allocable[i] <= 0)
-        {
-          continue;  // excluded participant keeps alloc 0
-        }
-        alloc[i] = static_cast<int64_t>(static_cast<__int128>(want) * allocable[i] / tot);
-        assigned += alloc[i];
+        (own(i) ? totOwn : totOthers) += allocable[i];
       }
-      int64_t leftover = want - assigned;  // deterministic FIFO remainder
-      for (size_t i = 0; i < level.size() && leftover > 0; ++i)
+      const int64_t tot = totOwn + totOthers;
+      if (tot == 0)
       {
-        if (allocable[i] <= 0)
+        if (pullBlockedMakers(order, level, book, sink))
         {
           continue;
         }
-        const int64_t room = allocable[i] - alloc[i];
-        if (room > 0)
+        break;  // nothing firm here
+      }
+      if (takerRoom <= 0)
+      {
+        takerRiskBlocked = true;  // the aggressor is the blocked leg: stop the sweep
+        break;
+      }
+      const int64_t want = std::min<int64_t>(leaves.raw(), tot);
+
+      alloc.assign(level.size(), 0);  // reuses capacity across levels/aggressors
+      int64_t othersRoom = takerRoom;
+      // `give` in proportion to size over the participants that take part, whose
+      // sizes add up to `of`; what the rounding leaves goes in queue order.
+      const auto share = [&](int64_t give, int64_t of, auto&& takesPart)
+      {
+        int64_t left = give;
+        const auto add = [&](size_t i, int64_t raw)
         {
-          const int64_t add = std::min(room, leftover);
-          alloc[i] += add;
-          leftover -= add;
+          alloc[i] += raw;
+          left -= raw;
+          othersRoom -= own(i) ? 0 : raw;
+        };
+        for (size_t i = 0; i < level.size(); ++i)
+        {
+          if (allocable[i] > 0 && takesPart(i))
+          {
+            add(i, mulDivI64(give, allocable[i], of));
+          }
         }
+        for (size_t i = 0; i < level.size() && left > 0; ++i)
+        {
+          if (allocable[i] > 0 && takesPart(i))
+          {
+            const int64_t room = allocable[i] - alloc[i];
+            add(i, std::min({room, left, own(i) ? room : othersRoom}));
+          }
+        }
+      };
+      if (static_cast<__int128>(want) * totOthers > static_cast<__int128>(takerRoom) * tot)
+      {
+        // The aggressor's limit runs out inside this level. The others get all
+        // that is left of it, its own orders the same fraction of their size, and
+        // the next pass finds the aggressor blocked.
+        share(takerRoom, totOthers, [&](size_t i)
+              { return !own(i); });
+        if (totOwn > 0)
+        {
+          share(mulDivI64(takerRoom, totOwn, totOthers), totOwn,
+                own);
+        }
+      }
+      else
+      {
+        share(want, tot, [](size_t)
+              { return true; });
       }
 
       for (size_t i = 0; i < level.size(); ++i)
@@ -900,10 +1039,6 @@ class Matcher
         sink(OrderExecuted{order.id, order.symbol, fill, leaves, true, leaves.isZero(), levelPrice,
                            leaves, order.accountId, order.clientOrderId, priorCumQty + out.filled});
       }
-      if (want < tot)
-      {
-        break;  // level partially consumed; aggressor exhausted
-      }
     }
 
     out.leaves = leaves;
@@ -911,6 +1046,14 @@ class Matcher
     {
       out.residualCanceled = true;
       out.residualCancelReason = CancelReason::SelfTradePrevention;
+    }
+    else if (takerRiskBlocked)
+    {
+      // Killed with the reason it earned, as under price-time: resting here
+      // would lay the residual across the very orders it was not allowed to
+      // trade with.
+      out.residualCanceled = true;
+      out.residualCancelReason = takerRiskReason;
     }
     else if (leaves.isZero())
     {
@@ -938,6 +1081,39 @@ class Matcher
       out.residualRests = true;
     }
     return out;
+  }
+
+  // Pull every order of a level that a fill-time risk limit leaves nothing to
+  // trade, with the reason it earned -- what price-time does with such a maker
+  // when it reaches one. Pro-rata waits until the level holds nothing else, so
+  // the split is never computed over a level that is changing under it. False:
+  // no order here was blocked.
+  bool pullBlockedMakers(const NewOrder& order, const std::vector<RestingOrder>& level, Book& book,
+                         const EventSink& sink) const
+  {
+    if (!planActive_ && !onFillLimit_)
+    {
+      return false;
+    }
+    bool pulled = false;
+    for (const RestingOrder& m : level)
+    {
+      if (m.lastLook)
+      {
+        continue;
+      }
+      const FillLimit lim = planActive_ ? plannedFillLimit(m, order, m.leaves)
+                                        : onFillLimit_(m, order, m.leaves);
+      if (!lim.makerQty.isZero())
+      {
+        continue;
+      }
+      sink(OrderCanceled{m.id, order.symbol, lim.reason, m.accountId, m.clientOrderId,
+                         m.leaves + m.hidden, m.cumQty});
+      book.cancel(m.id);
+      pulled = true;
+    }
+    return pulled;
   }
 
   MatchPolicy policy_;
