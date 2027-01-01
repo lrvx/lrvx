@@ -6,7 +6,9 @@ import math
 import sys
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
+import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 for cand in ("build/python", "build-py312/python"):
@@ -46,6 +48,7 @@ class TWAPTests(unittest.TestCase):
             duration_ns=10_000_000_000,  # 10s
             slice_count=5,
             start_time_ns=0,
+            first_order_id=1, lot_size=None,
         )
         ex = _RecordingExecutor()
         # Tick at 0: first slice fires.
@@ -64,6 +67,7 @@ class TWAPTests(unittest.TestCase):
             target_qty=8.0, side="sell", symbol=1,
             duration_ns=4_000_000_000, slice_count=4,
             start_time_ns=1_000_000_000,
+            first_order_id=1, lot_size=None,
         )
         ex = _RecordingExecutor()
         # Advance well past the duration; all 4 slices should fire at once.
@@ -75,7 +79,8 @@ class TWAPTests(unittest.TestCase):
     def _hourly(self, **kwargs):
         return ea.TWAPExecutor(
             target_qty=10.0, side="buy", symbol=1,
-            duration_ns=3_600_000_000_000, slice_count=12, **kwargs,
+            duration_ns=3_600_000_000_000, slice_count=12,
+            first_order_id=1, lot_size=None, **kwargs,
         )
 
     def test_without_a_start_time_begins_at_the_first_step(self) -> None:
@@ -112,22 +117,20 @@ class TWAPTests(unittest.TestCase):
 
     def test_interval_and_average_slice(self) -> None:
         algo = ea.TWAPExecutor(target_qty=10.0, side="buy", symbol=1,
-                               duration_ns=11, slice_count=4)
+                               duration_ns=11, slice_count=4,
+                               first_order_id=1, lot_size=None)
         self.assertEqual((algo.slice_interval_ns, algo.slice_size), (2, 2.5))
 
     def test_validates_args(self) -> None:
-        with self.assertRaises(ValueError):
-            ea.TWAPExecutor(target_qty=-1.0, side="buy", symbol=1,
-                            duration_ns=1_000, slice_count=1)
-        with self.assertRaises(ValueError):
-            ea.TWAPExecutor(target_qty=1.0, side="upside", symbol=1,
-                            duration_ns=1_000, slice_count=1)
-        with self.assertRaises(ValueError):
-            ea.TWAPExecutor(target_qty=1.0, side="buy", symbol=1,
-                            duration_ns=0, slice_count=1)
-        with self.assertRaises(ValueError):
-            ea.TWAPExecutor(target_qty=1.0, side="buy", symbol=1,
-                            duration_ns=1_000, slice_count=0)
+        good = {"target_qty": 1.0, "side": "buy", "symbol": 1,
+                "duration_ns": 1_000, "slice_count": 1,
+                "first_order_id": 1, "lot_size": None}
+        ea.TWAPExecutor(**good)
+        for bad in ({"target_qty": -1.0}, {"side": "upside"},
+                    {"duration_ns": 0}, {"slice_count": 0}):
+            with self.subTest(**bad):
+                with self.assertRaises(ValueError):
+                    ea.TWAPExecutor(**{**good, **bad})
 
 
 # ── VWAP ──────────────────────────────────────────────────────────
@@ -144,6 +147,7 @@ class VWAPTests(unittest.TestCase):
                 (3_000, 100.0),
                 (4_000, 100.0),
             ],
+            first_order_id=1, lot_size=None,
         )
         ex = _RecordingExecutor()
         algo.step(5_000, ex)  # past every bar
@@ -159,6 +163,7 @@ class VWAPTests(unittest.TestCase):
         algo = ea.VWAPExecutor(
             target_qty=200.0, side="sell", symbol=1,
             volume_curve=[(100, 100.0), (200, 0.0), (300, 100.0)],
+            first_order_id=1, lot_size=None,
         )
         ex = _RecordingExecutor()
         algo.step(1_000, ex)
@@ -167,12 +172,14 @@ class VWAPTests(unittest.TestCase):
     def test_empty_curve_rejected(self) -> None:
         with self.assertRaises(ValueError):
             ea.VWAPExecutor(target_qty=1.0, side="buy", symbol=1,
-                            volume_curve=[])
+                            volume_curve=[],
+                            first_order_id=1, lot_size=None)
 
     def test_negative_volume_rejected(self) -> None:
         with self.assertRaises(ValueError):
             ea.VWAPExecutor(target_qty=1.0, side="buy", symbol=1,
-                            volume_curve=[(1, -1.0)])
+                            volume_curve=[(1, -1.0)],
+                            first_order_id=1, lot_size=None)
 
 
 # ── Iceberg ───────────────────────────────────────────────────────
@@ -183,6 +190,7 @@ class IcebergTests(unittest.TestCase):
         algo = ea.IcebergExecutor(
             target_qty=10.0, side="buy", symbol=1,
             visible_qty=2.0,
+            first_order_id=1, lot_size=None,
         )
         ex = _RecordingExecutor()
         # First step submits one visible slice.
@@ -201,6 +209,7 @@ class IcebergTests(unittest.TestCase):
         algo = ea.IcebergExecutor(
             target_qty=5.0, side="sell", symbol=1,
             visible_qty=2.0,
+            first_order_id=1, lot_size=None,
         )
         ex = _RecordingExecutor()
         algo.step(0, ex); algo.report_fill(2.0)
@@ -214,10 +223,12 @@ class IcebergTests(unittest.TestCase):
     def test_visible_qty_validation(self) -> None:
         with self.assertRaises(ValueError):
             ea.IcebergExecutor(target_qty=1.0, side="buy", symbol=1,
-                               visible_qty=0)
+                               visible_qty=0,
+                               first_order_id=1, lot_size=None)
         with self.assertRaises(ValueError):
             ea.IcebergExecutor(target_qty=1.0, side="buy", symbol=1,
-                               visible_qty=2.0)  # exceeds target
+                               visible_qty=2.0,  # exceeds target
+                               first_order_id=1, lot_size=None)
 
 
 # ── POV ───────────────────────────────────────────────────────────
@@ -228,6 +239,7 @@ class POVTests(unittest.TestCase):
         algo = ea.POVExecutor(
             target_qty=10.0, side="buy", symbol=1,
             participation_rate=0.10, min_slice_qty=0.0,
+            first_order_id=1, lot_size=None,
         )
         ex = _RecordingExecutor()
         # No volume yet, no slice.
@@ -249,6 +261,7 @@ class POVTests(unittest.TestCase):
         algo = ea.POVExecutor(
             target_qty=10.0, side="buy", symbol=1,
             participation_rate=0.10, min_slice_qty=2.0,
+            first_order_id=1, lot_size=None,
         )
         ex = _RecordingExecutor()
         algo.observe_volume(15.0)  # would-be slice = 1.5, below 2.0
@@ -261,10 +274,12 @@ class POVTests(unittest.TestCase):
     def test_participation_rate_validation(self) -> None:
         with self.assertRaises(ValueError):
             ea.POVExecutor(target_qty=1.0, side="buy", symbol=1,
-                           participation_rate=0.0)
+                           participation_rate=0.0,
+                           first_order_id=1, lot_size=None)
         with self.assertRaises(ValueError):
             ea.POVExecutor(target_qty=1.0, side="buy", symbol=1,
-                           participation_rate=1.5)
+                           participation_rate=1.5,
+                           first_order_id=1, lot_size=None)
 
 
 # ── Common ─────────────────────────────────────────────────────────
@@ -275,6 +290,7 @@ class FillReportingTests(unittest.TestCase):
         algo = ea.TWAPExecutor(
             target_qty=4.0, side="buy", symbol=1,
             duration_ns=1_000, slice_count=2, start_time_ns=0,
+            first_order_id=1, lot_size=None,
         )
         algo.report_fill(1.5)
         self.assertAlmostEqual(algo.filled_qty, 1.5)
@@ -283,6 +299,7 @@ class FillReportingTests(unittest.TestCase):
         algo = ea.TWAPExecutor(
             target_qty=4.0, side="buy", symbol=1,
             duration_ns=1_000, slice_count=2, start_time_ns=0,
+            first_order_id=1, lot_size=None,
         )
         with self.assertRaises(ValueError):
             algo.report_fill(-1.0)
@@ -296,16 +313,23 @@ _FIVE_CHILDREN = {
 }
 
 
+def _algo(name: str, **kwargs: Any) -> Any:
+    """Ten units in five children, one a step, unless `kwargs` say otherwise."""
+    cls, shape = _FIVE_CHILDREN[name]
+    return cls(**{"target_qty": 10.0, "side": "buy", "symbol": 1,
+                  "first_order_id": 1, "lot_size": None, **shape, **kwargs})
+
+
 class ChildOrderTests(unittest.TestCase):
     NOW = 1_700_000_000_000_000_000
 
     def test_it_is_submitted_and_returned_as_asked(self) -> None:
         own = {"twap": {"start_time_ns": self.NOW},
                "vwap": {"volume_curve": [(self.NOW, 1.0), (self.NOW + 1, 4.0)]}}
-        for name, (cls, shape) in _FIVE_CHILDREN.items():
+        for name in _FIVE_CHILDREN:
             with self.subTest(name):
-                algo = cls(target_qty=10.0, side="SELL", symbol=7, type="Limit", price=99.5,
-                           first_order_id=5, **{**shape, **own.get(name, {})})
+                algo = _algo(name, side="SELL", symbol=7, type="Limit", price=99.5,
+                             first_order_id=5, **own.get(name, {}))
                 if name == "pov":
                     algo.observe_volume(4.0)
                 ex = _RecordingExecutor()
@@ -315,20 +339,18 @@ class ChildOrderTests(unittest.TestCase):
                                              "type": "limit", "symbol": 7}])
 
     def test_an_unknown_side_or_type_is_refused(self) -> None:
-        for name, (cls, shape) in _FIVE_CHILDREN.items():
+        for name in _FIVE_CHILDREN:
             for param, kwargs in (("side", {"side": "upside"}), ("type", {"type": "stop"})):
                 with self.subTest(name, param=param):
                     with self.assertRaisesRegex(ValueError, f"^{param} must be one of"):
-                        cls(**{"target_qty": 10.0, "side": "buy", "symbol": 1,
-                               "price": 99.5, **shape, **kwargs})
+                        _algo(name, price=99.5, **kwargs)
 
 
 class FirstOrderIdTests(unittest.TestCase):
     """Each algo cuts 10 units into five children, one a step."""
 
-    def _run(self, name: str, ex: Any, **kwargs: Any) -> List[int]:
-        cls, shape = _FIVE_CHILDREN[name]
-        algo = cls(target_qty=10.0, side="buy", symbol=1, **shape, **kwargs)
+    def _run(self, name: str, ex: Any, first: int) -> List[int]:
+        algo = _algo(name, first_order_id=first)
         ids: List[int] = []
         for now in range(1, 9):
             if name == "pov":
@@ -337,15 +359,8 @@ class FirstOrderIdTests(unittest.TestCase):
                 ids.append(child.order_id)
                 algo.report_fill(child.qty)
         self.assertTrue(algo.is_done())
-        self.assertEqual(algo.first_order_id, kwargs.get("first_order_id", 1))
+        self.assertEqual(algo.first_order_id, first)
         return ids
-
-    def test_children_are_numbered_from_one_by_default(self) -> None:
-        for name in _FIVE_CHILDREN:
-            with self.subTest(name):
-                ex = _RecordingExecutor()
-                self.assertEqual(self._run(name, ex), [1, 2, 3, 4, 5])
-                self.assertEqual([c["id"] for c in ex.calls], [1, 2, 3, 4, 5])
 
     def test_children_are_numbered_from_the_first_order_id(self) -> None:
         for name in _FIVE_CHILDREN:
@@ -353,61 +368,125 @@ class FirstOrderIdTests(unittest.TestCase):
                 with self.subTest(name, first=first):
                     ex = _RecordingExecutor()
                     expected = list(range(first, first + 5))
-                    self.assertEqual(self._run(name, ex, first_order_id=first), expected)
+                    self.assertEqual(self._run(name, ex, first), expected)
                     self.assertEqual([c["id"] for c in ex.calls], expected)
 
     def test_a_first_order_id_that_is_not_positive_is_refused(self) -> None:
-        for name, (cls, shape) in _FIVE_CHILDREN.items():
+        for name in _FIVE_CHILDREN:
             for first in (0, -1, -(2**40)):
                 with self.subTest(name, first=first):
                     with self.assertRaisesRegex(ValueError, "first_order_id"):
-                        cls(target_qty=10.0, side="buy", symbol=1,
-                            first_order_id=first, **shape)
+                        _algo(name, first_order_id=first)
 
     def test_a_first_order_id_that_is_not_a_whole_number_is_refused(self) -> None:
-        for name, (cls, shape) in _FIVE_CHILDREN.items():
+        for name in _FIVE_CHILDREN:
             for first in (1.7, 2.0, "3", None):
                 with self.subTest(name, first=first):
                     with self.assertRaises(TypeError):
-                        cls(target_qty=10.0, side="buy", symbol=1,
-                            first_order_id=first, **shape)
+                        _algo(name, first_order_id=first)
 
     def test_algos_with_ranges_of_their_own_share_an_executor(self) -> None:
         ex = _RecordingExecutor()
         for i, name in enumerate(_FIVE_CHILDREN):
-            self._run(name, ex, first_order_id=100 * (i + 1))
+            self._run(name, ex, 100 * (i + 1))
         ids = [c["id"] for c in ex.calls]
         self.assertEqual(len(ids), 20)
         self.assertEqual(len(set(ids)), 20)
 
 
-class FirstOrderIdIsTheLastParameterTests(unittest.TestCase):
-    """What was positional before `first_order_id` came keeps its place."""
+class RequiredArgumentTests(unittest.TestCase):
+    """The caller always names `first_order_id` and `lot_size`."""
 
-    def test_the_parameters_before_it_keep_their_places(self) -> None:
-        now = 1_000
-        cases = {
-            # The second slice is due at 1_005.
-            "twap": (ea.TWAPExecutor, (10, 2, now), 0.0, [5.0]),
-            "vwap": (ea.VWAPExecutor, ([(now, 1.0), (now + 1, 3.0)],), 0.0, [2.5]),
-            "iceberg": (ea.IcebergExecutor, (4.0,), 0.0, [4.0]),
-            # 3 of 6 is below the smallest slice, 5 of 10 is not.
-            "pov": (ea.POVExecutor, (0.5, 5.0), 10.0, [5.0]),
-        }
-        for name, (cls, own, volume, sizes) in cases.items():
-            for first, tail in ((1, ()), (70, (70,))):
-                with self.subTest(name, first=first):
-                    algo = cls(10.0, "buy", 1, "limit", 99.0, *own, *tail)
-                    if name == "pov":
-                        algo.observe_volume(6.0)
-                        self.assertEqual(algo.step(now, _RecordingExecutor()), [])
-                        algo.observe_volume(volume - 6.0)
-                    ex = _RecordingExecutor()
-                    self.assertEqual(algo.step(now - 1, ex) if name in ("twap", "vwap") else [], [])
-                    algo.step(now, ex)
-                    self.assertEqual([(c["id"], c["qty"]) for c in ex.calls],
-                                     [(first + i, q) for i, q in enumerate(sizes)])
-                    self.assertEqual(algo.first_order_id, first)
+    NOW = 1_000
+    # What each algo takes after the price, by position.
+    OWN = {
+        "twap": (10, 2, NOW),
+        "vwap": ([(NOW, 1.0), (NOW + 1, 3.0)],),
+        "iceberg": (4.0,),
+        "pov": (0.5, 5.0),
+    }
+    DEFAULTS = {
+        "twap": [("duration_ns", 0), ("slice_count", 0), ("start_time_ns", 0)],
+        "vwap": [("volume_curve", None)],
+        "iceberg": [("visible_qty", 0.0)],
+        "pov": [("participation_rate", 0.0), ("min_slice_qty", 0.0)],
+    }
+    BOTH = {"first_order_id": 70, "lot_size": 0.5}
+
+    def _by_position(self, name: str, *more: Any, **kwargs: Any) -> Any:
+        return _FIVE_CHILDREN[name][0](10.0, "buy", 1, "limit", 99.0,
+                                       *self.OWN[name], *more, **kwargs)
+
+    def test_leaving_one_out_is_refused_by_its_name(self) -> None:
+        for name in _FIVE_CHILDREN:
+            for missing in self.BOTH:
+                with self.subTest(name, missing=missing):
+                    given = {k: v for k, v in self.BOTH.items() if k != missing}
+                    with self.assertRaisesRegex(
+                            TypeError,
+                            f"missing 1 required keyword-only argument: '{missing}'"):
+                        self._by_position(name, **given)
+
+    def test_leaving_both_out_is_refused_by_their_names(self) -> None:
+        for name in _FIVE_CHILDREN:
+            with self.subTest(name):
+                with self.assertRaisesRegex(
+                        TypeError, "missing 2 required keyword-only arguments: "
+                                   "'first_order_id' and 'lot_size'"):
+                    self._by_position(name)
+
+    def test_neither_is_taken_by_position(self) -> None:
+        for name in _FIVE_CHILDREN:
+            for more, kwargs in (((70, 0.5), {}), ((70,), {"lot_size": 0.5}),
+                                 ((70,), self.BOTH), ((70, 0.5), self.BOTH)):
+                with self.subTest(name, more=more, kwargs=kwargs):
+                    with self.assertRaisesRegex(TypeError, r"takes from 4 to \d+ positional"):
+                        self._by_position(name, *more, **kwargs)
+
+    def test_the_other_parameters_keep_their_places_and_defaults(self) -> None:
+        none = inspect.Parameter.empty
+        for name, (cls, _) in _FIVE_CHILDREN.items():
+            with self.subTest(name):
+                parameters = inspect.signature(cls).parameters.values()
+                self.assertEqual(
+                    [(p.name, p.default) for p in parameters
+                     if p.kind is p.POSITIONAL_OR_KEYWORD],
+                    [("target_qty", none), ("side", none), ("symbol", none),
+                     ("type", "market"), ("price", 0.0), *self.DEFAULTS[name]])
+                self.assertEqual(
+                    [(p.name, p.default) for p in parameters if p.kind is p.KEYWORD_ONLY],
+                    [("first_order_id", none), ("lot_size", none)])
+
+    def test_what_is_given_by_position_is_used(self) -> None:
+        # The second slice of the twap is due at 1_005. For the pov 3 of 6 is
+        # below the smallest slice, 5 of 10 is not.
+        sizes = {"twap": 5.0, "vwap": 2.5, "iceberg": 4.0, "pov": 5.0}
+        for name, size in sizes.items():
+            with self.subTest(name):
+                algo = self._by_position(name, **self.BOTH)
+                ex = _RecordingExecutor()
+                if name == "pov":
+                    algo.observe_volume(6.0)
+                if name != "iceberg":
+                    self.assertEqual(algo.step(self.NOW - 1, ex), [])
+                if name == "pov":
+                    algo.observe_volume(4.0)
+                algo.step(self.NOW, ex)
+                self.assertEqual(ex.calls, [{"id": 70, "side": "buy", "price": 99.0, "qty": size,
+                                             "type": "limit", "symbol": 1}])
+                self.assertEqual((algo.first_order_id, algo.lot_size), (70, 0.5))
+
+    def test_the_native_classes_have_no_default_either(self) -> None:
+        from lrvx import _lrvx
+
+        for name, (cls, shape) in _FIVE_CHILDREN.items():
+            native = getattr(_lrvx, f"_{cls.__name__}Native")
+            given = {"target_qty": 10.0, "side": _lrvx._ExecSide.Buy, **shape, **self.BOTH}
+            self.assertEqual(native(**given).target_qty, 10.0)
+            for missing in (["first_order_id"], ["lot_size"], list(self.BOTH)):
+                with self.subTest(name, missing=missing):
+                    with self.assertRaises(TypeError):
+                        native(**{k: v for k, v in given.items() if k not in missing})
 
 
 class _FailOnceExecutor(_RecordingExecutor):
@@ -431,6 +510,7 @@ class SubmitFailureTests(unittest.TestCase):
             target_qty=4.0, side="buy", symbol=1,
             duration_ns=4_000_000_000, slice_count=4,
             start_time_ns=1_000_000_000,
+            first_order_id=1, lot_size=None,
         )
         ex = _FailOnceExecutor(fail_order_id=fail_id)
 
@@ -457,6 +537,7 @@ class SubmitFailureTests(unittest.TestCase):
         algo = ea.TWAPExecutor(
             target_qty=4.0, side="buy", symbol=1,
             duration_ns=4_000_000_000, slice_count=4, start_time_ns=0,
+            first_order_id=1, lot_size=None,
         )
         ex = _FailOnceExecutor(fail_order_id=4)
 
@@ -483,6 +564,7 @@ class SubmitFailureTests(unittest.TestCase):
             target_qty=4.0, side="buy", symbol=1,
             duration_ns=4_000_000_000, slice_count=4,
             start_time_ns=1_000_000_000,
+            first_order_id=1, lot_size=None,
         )
         ex = _FailOnceExecutor(fail_order_id=2)
 
@@ -506,6 +588,7 @@ class SubmitFailureTests(unittest.TestCase):
                 (3_000, 200.0),
                 (4_000, 100.0),
             ],
+            first_order_id=1, lot_size=None,
         )
         ex = _FailOnceExecutor(fail_order_id=fail_id)
 
@@ -531,7 +614,7 @@ class SubmitFailureTests(unittest.TestCase):
                 algo = ea.TWAPExecutor(
                     target_qty=10.0, side="buy", symbol=1,
                     duration_ns=12, slice_count=12, start_time_ns=1,
-                    lot_size=0.001,
+                    first_order_id=1, lot_size=0.001,
                 )
                 ex = _FailOnceExecutor(fail_order_id=fail_id)
                 with self.assertRaises(RuntimeError):
@@ -549,7 +632,8 @@ class SubmitFailureTests(unittest.TestCase):
     def test_queued_orders_go_before_what_was_reported_unfilled(self) -> None:
         algo = ea.TWAPExecutor(
             target_qty=10.0, side="buy", symbol=1,
-            duration_ns=4, slice_count=4, start_time_ns=1, lot_size=0.5,
+            duration_ns=4, slice_count=4, start_time_ns=1,
+            first_order_id=1, lot_size=0.5,
         )
         ex = _FailOnceExecutor(fail_order_id=2)
         with self.assertRaises(RuntimeError):
@@ -562,7 +646,8 @@ class SubmitFailureTests(unittest.TestCase):
     def test_a_late_fill_leaves_the_queued_orders_in_place(self) -> None:
         algo = ea.TWAPExecutor(
             target_qty=10.0, side="buy", symbol=1,
-            duration_ns=4, slice_count=4, start_time_ns=1, lot_size=0.5,
+            duration_ns=4, slice_count=4, start_time_ns=1,
+            first_order_id=1, lot_size=0.5,
         )
         ex = _FailOnceExecutor(fail_order_id=2)
         with self.assertRaises(RuntimeError):
@@ -576,10 +661,9 @@ class SubmitFailureTests(unittest.TestCase):
 
 class LotSizeTests(unittest.TestCase):
     def test_every_algo_cuts_to_the_lot(self) -> None:
-        for name, (cls, shape) in _FIVE_CHILDREN.items():
+        for name in _FIVE_CHILDREN:
             with self.subTest(name):
-                algo = cls(target_qty=10.5, side="buy", symbol=1,
-                           first_order_id=7, lot_size=1.0, **shape)
+                algo = _algo(name, target_qty=10.5, first_order_id=7, lot_size=1.0)
                 ex = _RecordingExecutor()
                 for now in range(1, 9):
                     if name == "pov":
@@ -592,23 +676,19 @@ class LotSizeTests(unittest.TestCase):
                 self.assertEqual(algo.remaining_qty, 0.5)
                 self.assertEqual((algo.target_qty, algo.lot_size), (10.5, 1.0))
 
-    def test_it_is_the_last_parameter_and_none_by_default(self) -> None:
-        for name, (cls, shape) in _FIVE_CHILDREN.items():
-            with self.subTest(name):
-                last = list(inspect.signature(cls).parameters.values())[-1]
-                self.assertEqual((last.name, last.default), ("lot_size", None))
-                self.assertIsNone(cls(target_qty=10.0, side="buy", symbol=1, **shape).lot_size)
-                for lot in (0, 1):
-                    algo = cls(target_qty=10.0, side="buy", symbol=1, lot_size=lot, **shape)
-                    self.assertEqual(repr(algo.lot_size), repr(float(lot)))
+    def test_it_is_kept_as_a_float_or_none(self) -> None:
+        for name in _FIVE_CHILDREN:
+            for lot, kept in ((None, "None"), (0, "0.0"), (1, "1.0"), (0.001, "0.001")):
+                with self.subTest(name, lot=lot):
+                    self.assertEqual(repr(_algo(name, lot_size=lot).lot_size), kept)
 
     def test_none_and_zero_mean_the_unit_of_the_engine(self) -> None:
-        for kwargs in ({}, {"lot_size": None}, {"lot_size": 0}, {"lot_size": 0.0},
-                       {"lot_size": 1e-8}):
-            with self.subTest(**kwargs):
+        for lot in (None, 0, 0.0, 1e-8):
+            with self.subTest(lot=lot):
                 algo = ea.TWAPExecutor(
                     target_qty=1.0, side="buy", symbol=1,
-                    duration_ns=3, slice_count=3, start_time_ns=1, **kwargs,
+                    duration_ns=3, slice_count=3, start_time_ns=1,
+                    first_order_id=1, lot_size=lot,
                 )
                 self.assertEqual([o.qty for o in algo.step(3, _RecordingExecutor())],
                                  [0.33333333, 0.33333333, 0.33333334])
@@ -624,9 +704,9 @@ class ReportUnfilledTests(unittest.TestCase):
             "iceberg": [2.0] * 6,
             "pov": with_the_next_slice,
         }
-        for name, (cls, shape) in _FIVE_CHILDREN.items():
+        for name in _FIVE_CHILDREN:
             with self.subTest(name):
-                algo = cls(target_qty=10.0, side="buy", symbol=1, **shape)
+                algo = _algo(name)
                 ex = _RecordingExecutor()
                 for now in range(1, 9):
                     if name == "pov":
@@ -648,9 +728,9 @@ class ReportUnfilledTests(unittest.TestCase):
                 self.assertTrue(algo.is_done())
 
     def test_a_late_fill_is_not_sent_again(self) -> None:
-        for name, (cls, shape) in _FIVE_CHILDREN.items():
+        for name in _FIVE_CHILDREN:
             with self.subTest(name):
-                algo = cls(target_qty=10.0, side="buy", symbol=1, **shape)
+                algo = _algo(name)
                 ex = _RecordingExecutor()
                 for now in range(1, 9):
                     if name == "pov":
@@ -665,9 +745,9 @@ class ReportUnfilledTests(unittest.TestCase):
                 self.assertEqual(algo.filled_qty, 10.0)
 
     def test_a_late_fill_with_another_child_open_is_not_sent_again(self) -> None:
-        for name, (cls, shape) in _FIVE_CHILDREN.items():
+        for name in _FIVE_CHILDREN:
             with self.subTest(name):
-                algo = cls(target_qty=10.0, side="buy", symbol=1, **shape)
+                algo = _algo(name)
                 ex = _RecordingExecutor()
                 filled = 0.0
                 for now in range(1, 9):
@@ -689,7 +769,8 @@ class ReportUnfilledTests(unittest.TestCase):
                 self.assertTrue(algo.is_done())
 
     def test_an_algo_that_was_done_goes_on(self) -> None:
-        algo = ea.IcebergExecutor(target_qty=3.0, side="buy", symbol=1, visible_qty=3.0)
+        algo = ea.IcebergExecutor(target_qty=3.0, side="buy", symbol=1, visible_qty=3.0,
+                                  first_order_id=1, lot_size=None)
         ex = _RecordingExecutor()
         algo.step(1, ex)
         self.assertTrue(algo.is_done())
@@ -712,7 +793,7 @@ class BadNumberTests(unittest.TestCase):
             "iceberg": ("visible_qty", lambda bad: bad),
             "pov": ("min_slice_qty", lambda bad: bad),
         }
-        for name, (cls, shape) in _FIVE_CHILDREN.items():
+        for name in _FIVE_CHILDREN:
             for bad in self.BAD:
                 cases = [("target_qty", {"target_qty": bad}), ("price", {"price": bad}),
                          ("lot_size", {"lot_size": bad})]
@@ -724,23 +805,23 @@ class BadNumberTests(unittest.TestCase):
                 for param, kwargs in cases:
                     with self.subTest(name, param=param, bad=bad):
                         with self.assertRaisesRegex(ValueError, f"^{param}"):
-                            cls(**{"target_qty": 10.0, "side": "buy", "symbol": 1,
-                                   **shape, **kwargs})
+                            _algo(name, **kwargs)
 
     def test_lots(self) -> None:
-        for name, (cls, shape) in _FIVE_CHILDREN.items():
+        for name in _FIVE_CHILDREN:
             for param, lot in (("lot_size", -0.001), ("target_qty", 10.5)):
                 with self.subTest(name, lot=lot):
                     with self.assertRaisesRegex(ValueError, f"^{param}"):
-                        cls(target_qty=10.0, side="buy", symbol=1, lot_size=lot, **shape)
+                        _algo(name, lot_size=lot)
 
     def test_a_curve_out_of_order(self) -> None:
         with self.assertRaisesRegex(ValueError, "^volume_curve"):
             ea.VWAPExecutor(target_qty=10.0, side="buy", symbol=1,
-                            volume_curve=[(2, 1.0), (1, 1.0)])
+                            volume_curve=[(2, 1.0), (1, 1.0)],
+                            first_order_id=1, lot_size=None)
 
     def test_reports_change_nothing(self) -> None:
-        algo = ea.POVExecutor(target_qty=10.0, side="buy", symbol=1, participation_rate=0.5)
+        algo = _algo("pov")
         ex = _RecordingExecutor()
         algo.observe_volume(4.0)
         algo.step(1, ex)
@@ -761,6 +842,34 @@ class BadNumberTests(unittest.TestCase):
             algo.report_late_fill(0.001)
         self.assertEqual((algo.submitted_qty, algo.filled_qty), (2.0, 0.5))
         self.assertEqual(algo.step(2, ex), [])
+
+
+class _OnBars(lrvx.Strategy):
+    """Sends the children of an algo as market orders of a backtest."""
+
+    def __init__(self, algo: Any) -> None:
+        super().__init__([algo.symbol])
+        self.algo = algo
+        self.now = 0
+        self.ended: List[Any] = []
+
+    def on_bar(self, ctx, bar) -> None:
+        self.now += 1
+        if self.now > 20:
+            return
+        sent = _RecordingExecutor()
+        if isinstance(self.algo, ea.POVExecutor):
+            self.algo.observe_volume(4.0)
+        self.algo.step(self.now, sent)
+        for call in sent.calls:
+            self.market_buy(call["qty"])
+
+    def on_order_update(self, ctx, ev) -> None:
+        if ev.status == "REJECTED":
+            self.ended.append(ev.reject_reason)
+
+    def on_fill(self, ctx, ev) -> None:
+        self.ended.append("FILLED")
 
 
 class SimulatorTests(unittest.TestCase):
@@ -786,11 +895,12 @@ class SimulatorTests(unittest.TestCase):
         """In whole numbers of 1e-8."""
         return sum(round(f["quantity"] * 1e8) for f in self.sim.fills_list())
 
-    def _run(self, name: str, **kwargs: Any) -> Any:
+    def _run(self, name: str, lot_size: Optional[float]) -> Any:
         self.setUp()
         self.sim.on_book_snapshot(self.symbol, [(99.0, 1e6)], [(100.0, 1e6)])
         cls, shape = self.SHAPES[name]
-        algo = cls(target_qty=10.0, side="buy", symbol=self.symbol, **shape, **kwargs)
+        algo = cls(target_qty=10.0, side="buy", symbol=self.symbol,
+                   first_order_id=1, lot_size=lot_size, **shape)
         for now in range(1, 21):
             if name == "pov":
                 algo.observe_volume(4.0)
@@ -803,7 +913,7 @@ class SimulatorTests(unittest.TestCase):
     def test_with_the_lot_of_the_registry_all_of_it_is_bought(self) -> None:
         for name in self.SHAPES:
             with self.subTest(name):
-                algo = self._run(name, lot_size=self.registry.lot_size(self.symbol))
+                algo = self._run(name, self.registry.lot_size(self.symbol))
                 self.assertEqual(self._bought(), 10 * 10**8)
                 self.assertTrue(algo.is_done())
                 self.assertEqual(algo.filled_qty, 10.0)
@@ -813,15 +923,75 @@ class SimulatorTests(unittest.TestCase):
         bought = {"twap": 0, "vwap": 5 * 10**8, "iceberg": 0, "pov": 0}
         for name in self.SHAPES:
             with self.subTest(name):
-                algo = self._run(name)
+                algo = self._run(name, None)
                 self.assertGreater(algo.submitted_qty, 0.0)
                 self.assertFalse(self.sim.order_is_live(1))
                 self.assertEqual(self._bought(), bought[name])
 
+    def test_the_reason_of_the_rejection_is_the_lot(self) -> None:
+        minute = 60_000_000_000
+        start = 1_700_000_000_000_000_000 + np.arange(25, dtype=np.int64) * minute
+        prices = {k: np.full(25, 100.0) for k in ("open", "high", "low", "close")}
+        # The last child of the curve is on the lot without being cut to it.
+        for name, without in (("twap", {"quantity_off_lot"}),
+                              ("vwap", {"quantity_off_lot", "FILLED"}),
+                              ("pov", {"quantity_off_lot"})):
+            for lot, ended in ((None, without), (0.001, {"FILLED"})):
+                with self.subTest(name, lot=lot):
+                    cls, shape = self.SHAPES[name]
+                    algo = cls(target_qty=10.0, side="buy", symbol=self.symbol,
+                               first_order_id=1, lot_size=lot, **shape)
+                    strategy = _OnBars(algo)
+                    runner = lrvx.BacktestRunner(self.registry, fee_rate=0.0,
+                                                 initial_capital=100_000.0)
+                    runner.set_strategy(strategy)
+                    runner.run_bars(start_time_ns=start, end_time_ns=start + minute,
+                                    volume=np.full(25, 1e6), symbol="BTCUSDT", **prices)
+                    self.assertEqual(set(strategy.ended), ended)
+
+    def _live(self) -> List[int]:
+        return [i for i in range(100, 300) if self.sim.order_is_live(i)]
+
+    def _resting(self, name: str, **kwargs: Any) -> Any:
+        algo = _algo(name, symbol=self.symbol, type="limit",
+                     lot_size=self.registry.lot_size(self.symbol), **kwargs)
+        if name == "pov":
+            algo.observe_volume(4.0)
+        return algo
+
+    def test_algos_with_ranges_of_their_own_leave_each_others_children_alone(self) -> None:
+        for name in _FIVE_CHILDREN:
+            with self.subTest(name):
+                self.setUp()
+                self.sim.on_book_snapshot(self.symbol, [(99.0, 1e6)], [(101.0, 1e6)])
+                buy = self._resting(name, side="buy", price=90.0, first_order_id=100)
+                sell = self._resting(name, side="sell", price=110.0, first_order_id=200)
+                # Late: the twap and the vwap send all five at once.
+                sent = [c.order_id for algo in (buy, sell) for c in algo.step(5, self.sim)]
+                count = 5 if name in ("twap", "vwap") else 1
+                self.assertEqual(sent, [*range(100, 100 + count), *range(200, 200 + count)])
+                self.assertEqual(self._live(), sent)
+
+                self.sim.cancel_order(100)
+                self.assertEqual(self._live(), sent[1:])
+
+    def test_a_child_sent_again_does_not_take_the_id_of_the_first(self) -> None:
+        for name in _FIVE_CHILDREN:
+            with self.subTest(name):
+                self.setUp()
+                self.sim.on_book_snapshot(self.symbol, [(99.0, 1e6)], [(101.0, 1e6)])
+                algo = self._resting(name, price=90.0, first_order_id=100)
+                for now, order_id in ((1, 100), (2, 101), (3, 102)):
+                    [child] = algo.step(now, self.sim)
+                    self.assertEqual(child.order_id, order_id)
+                    self.assertEqual(self._live(), [order_id])
+                    self.sim.cancel_order(order_id)
+                    algo.report_unfilled(child.qty)
+
     def test_a_symbol_without_a_lot(self) -> None:
         plain = self.registry.add_symbol("binance", "ETHUSDT", tick_size=0.01)
         algo = ea.TWAPExecutor(target_qty=1.0, side="buy", symbol=plain,
-                               duration_ns=3, slice_count=3,
+                               duration_ns=3, slice_count=3, first_order_id=1,
                                lot_size=self.registry.lot_size(plain))
         self.assertIsNone(algo.lot_size)
         self.sim.on_book_snapshot(plain, [(99.0, 1e6)], [(100.0, 1e6)])
@@ -832,7 +1002,8 @@ class SimulatorTests(unittest.TestCase):
     def test_a_child_cancelled_in_part_is_made_up_for(self) -> None:
         algo = ea.IcebergExecutor(
             target_qty=10.0, side="buy", symbol=self.symbol, type="limit", price=100.0,
-            visible_qty=4.0, lot_size=self.registry.lot_size(self.symbol),
+            visible_qty=4.0, first_order_id=1,
+            lot_size=self.registry.lot_size(self.symbol),
         )
         # 1.503 for sale at the limit: the rest of the child stays on the book.
         self.sim.on_book_snapshot(self.symbol, [(99.0, 1e6)], [(100.0, 1.503)])

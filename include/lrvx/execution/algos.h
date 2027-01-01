@@ -49,19 +49,21 @@ struct ChildOrder
 // dispatches to its own executor, then calls `clearPending()` before
 // the next step.
 //
-// Child orders are numbered from `first_order_id` up. Algos that share an
-// executor need ranges that do not overlap.
+// Child orders are numbered from `first_order_id` up, each with an id of its
+// own, one that is sent again too. Give every algo on an executor a range that
+// no other algo and no order of yours reaches.
 //
 // Every child is a whole number of `lot_size`, and so is their sum: what a
 // child loses to rounding goes into the next one. A target that is not a whole
-// number of lots is rounded down to one. A lot of 0 means the lot is not known
-// and children are whole numbers of 1e-8, the unit of Quantity.
+// number of lots is rounded down to one. A lot of 0 says that the symbol has no
+// step: children are whole numbers of 1e-8, the unit of Quantity, and an
+// exchange with a larger step rejects them all.
 class ExecutionAlgo
 {
  public:
   ExecutionAlgo(double target_qty, Side side, uint32_t symbol,
-                OrderType type, double limit_price, uint64_t first_order_id = 1,
-                double lot_size = 0.0);
+                OrderType type, double limit_price, uint64_t first_order_id,
+                double lot_size);
   virtual ~ExecutionAlgo() = default;
 
   virtual void step(int64_t now_ns) = 0;
@@ -137,8 +139,8 @@ class TWAPExecutor final : public ExecutionAlgo
   TWAPExecutor(double target_qty, Side side, uint32_t symbol,
                OrderType type, double limit_price,
                int64_t duration_ns, uint32_t slice_count,
-               int64_t start_time_ns, uint64_t first_order_id = 1,
-               double lot_size = 0.0);
+               int64_t start_time_ns, uint64_t first_order_id,
+               double lot_size);
 
   void step(int64_t now_ns) override;
 
@@ -167,7 +169,7 @@ class VWAPExecutor final : public ExecutionAlgo
   VWAPExecutor(double target_qty, Side side, uint32_t symbol,
                OrderType type, double limit_price,
                std::vector<std::pair<int64_t, double>> volume_curve,
-               uint64_t first_order_id = 1, double lot_size = 0.0);
+               uint64_t first_order_id, double lot_size);
 
   void step(int64_t now_ns) override;
 
@@ -183,8 +185,8 @@ class IcebergExecutor final : public ExecutionAlgo
  public:
   IcebergExecutor(double target_qty, Side side, uint32_t symbol,
                   OrderType type, double limit_price,
-                  double visible_qty, uint64_t first_order_id = 1,
-                  double lot_size = 0.0);
+                  double visible_qty, uint64_t first_order_id,
+                  double lot_size);
 
   void step(int64_t now_ns) override;
 
@@ -198,7 +200,7 @@ class POVExecutor final : public ExecutionAlgo
   POVExecutor(double target_qty, Side side, uint32_t symbol,
               OrderType type, double limit_price,
               double participation_rate, double min_slice_qty,
-              uint64_t first_order_id = 1, double lot_size = 0.0);
+              uint64_t first_order_id, double lot_size);
 
   void step(int64_t now_ns) override;
   void observeVolume(double qty) override;
