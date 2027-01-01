@@ -1,5 +1,6 @@
 # Connectors
 
+- A stop cancel the venue lists under `failureList` is taken as done. The tracker drops the stop while the venue still holds it.
 lrvx ships native exchange connectors as part of the same repo. They live under [`connectors/`](https://github.com/lrvx/lrvx/tree/main/connectors) and build into a single `lrvx::connectors` static library that links against `lrvx::lrvx`.
 
 The module is gated by `LRVX_BUILD_CONNECTORS` in CMake. It is **off** by default — backtest-only and research builds skip the dependency cost (OpenSSL, libcurl, zlib, plus ixwebsocket and simdjson via FetchContent at configure time).
@@ -67,7 +68,6 @@ Give the Bybit or Bitget connector the tracker of the executor with `setOrderTra
 
 **Bitget**
 
-- A stop cancel the venue lists under `failureList` is taken as done. The tracker drops the stop while the venue still holds it.
 - The private stream carries regular orders only, so nothing reports what a conditional order or a position TP/SL did after the venue took it. The tracker entry of a conditional order stays live until the order is cancelled through the executor.
 - `cancelOrder` of a position TP/SL goes to the endpoint of regular orders, which does not know it. Cancel it at the venue.
 - A change of a conditional order goes to the endpoint of regular orders too, which does not know it. Cancel the order and submit a new one.
@@ -260,10 +260,17 @@ callbacks once and hears about all four venues the same way.
 | Event | Every connector raises it when |
 |---|---|
 | `onDisconnect` | The WebSocket closed. Delivered from the socket's own close handler through the connector's public `handleDisconnect(code, reason)`; the reason carries both the close code and the venue's text. Both the public market-data socket and, where a venue has one, the private order stream report — losing the private stream stops fills reaching the engine. |
-| `onSequenceGap` | The venue's own continuity field broke, so the local book is no longer a valid continuation of the venue's: Bybit's orderbook update id `u` skipped, Bitget's `seq` skipped, or a Bitget snapshot failed its checksum. In every case the offending frame is dropped, further deltas are suppressed, and the topic is re-subscribed so the venue re-sends a snapshot — the event never replaces the invalidation, it reports it. | A checksum of 0 is the venue saying it computed none for that push, which is how the depth-limited channels carry the field; such a snapshot is accepted unverified.
+| `onSequenceGap` | The venue's own continuity field broke, so the local book is no longer a valid continuation of the venue's: Bybit's orderbook update id `u` skipped, a Bitget delta does not follow the frame before it, or a Bitget snapshot failed its checksum. In every case the offending frame is dropped, further deltas are suppressed, and the topic is re-subscribed so the venue re-sends a snapshot — the event never replaces the invalidation, it reports it. | A checksum of 0 is the venue saying it computed none for that push, which is how the depth-limited channels carry the field; such a snapshot is accepted unverified.
 | `onStaleData` | A subscribed symbol stopped ticking. This is the failure a close handler cannot catch: the socket stays open and the data stops. |
 
-A gap event carries `(expected, received)` update ids. A Bitget checksum
+A gap event carries `(expected, received)` update ids. On Bitget contracts
+`expected` is the `seq` of the last frame taken and `received` the `pseq` of the
+new one: the `seq` of the push the venue sent before it. `seq` grows by any
+amount, so only `pseq` shows that a push was lost, and the spot channel does
+not have it. On spot a lost frame is not detected; a gap there is a frame with a
+lower `seq` than the last one, which is then `received`.
+
+A Bitget checksum
 failure means the same thing — the book is wrong and must be re-baselined —
 and rides the same callback carrying the computed and received CRC32 values
 instead; the log line at `error` level says which of the two fired.
