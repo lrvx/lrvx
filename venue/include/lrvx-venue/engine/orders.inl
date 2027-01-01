@@ -173,6 +173,7 @@ void MatchingEngine<Book>::processTriggers()
       return ref.has_value();
     };
     sink_(OrderTriggered{agg->id, cfg_.id, *ref, agg->accountId});
+    settlePeak(*agg);
     // Perp risk gates: a triggered stop re-enters matching HERE, not through
     // onNew, so it must run the same reduce-only cap + position-limit checks --
     // else a reduce-only stop opens an uncollateralized (im=0) position and a
@@ -187,7 +188,6 @@ void MatchingEngine<Book>::processTriggers()
       }
       continue;
     }
-    settlePeak(*agg);
     // Reserve buying power now that the stop is a live aggressor -- else an
     // underfunded triggered stop would settle via unchecked debit and create
     // value (buyer receives base it can't pay for).
@@ -270,7 +270,7 @@ std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::op
   if (ro != nullptr)
   {
     open = OpenOrder{ro->accountId, ro->side, ro->price, ro->leaves + ro->hidden,
-                     ro->cumQty, ro->reduceOnly, ro->clientOrderId};
+                     ro->cumQty, ro->reduceOnly, ro->clientOrderId, ro->peak};
   }
   if (!hasHoldsFor(id))
   {
@@ -301,7 +301,8 @@ std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::op
                              Quantity{},
                              filled,
                              maker ? h.makerReduceOnly : h.takerReduceOnly,
-                             maker ? h.makerClientOrderId : h.takerClientOrderId};
+                             maker ? h.makerClientOrderId : h.takerClientOrderId,
+                             maker ? h.makerPeak : h.takerPeak};
           }
           else if (filled < open->filled)
           {
@@ -466,6 +467,12 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   // Measured after the reduce-only cap, as it is for a new order.
   NewOrder sized = re;
   (void)perpRiskGate(sized);
+  if (const RejectReason r = shrinks ? RejectReason::None : peakRefusal(was->peak, sized.quantity);
+      r != RejectReason::None)
+  {
+    refuse(r);
+    return;
+  }
   if (const RejectReason r = shrinks ? RejectReason::None : sizeLimitRefusal(sized);
       r != RejectReason::None)
   {

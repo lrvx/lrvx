@@ -323,7 +323,7 @@ class ControlRequest
 struct ControlVerb
 {
   std::string_view name;
-  std::array<std::string_view, 9> fields;
+  std::array<std::string_view, 10> fields;
 };
 
 inline constexpr ControlVerb kControlVerbs[] = {
@@ -336,7 +336,7 @@ inline constexpr ControlVerb kControlVerbs[] = {
     {"setStpGroup", {"symbol", "account", "group"}},
     {"setRiskLimits",
      {"symbol", "luldBps", "luldHaltNs", "maxOrderQty", "maxOrderNotional", "maxOpenOrders",
-      "maxPositionQty", "initialMarginBps", "maintenanceMarginBps"}},
+      "maxIcebergPeaks", "maxPositionQty", "initialMarginBps", "maintenanceMarginBps"}},
     {"delist", {"symbol", "delisted"}},
     {"setAdmissionProfile",
      {"symbol", "account", "allowedTypes", "allowedTif", "denyResting", "denyAmend", "denyCancel",
@@ -601,6 +601,7 @@ class ControlApi
       int64_t luldBps = 0;
       int64_t luldHaltNs = 0;
       uint64_t maxOpenOrders = 0;
+      uint64_t maxIcebergPeaks = 0;
       uint64_t imBps = 0;
       uint64_t mmBps = 0;
       if (req.present("luldBps") || req.present("luldHaltNs"))
@@ -632,6 +633,16 @@ class ControlApi
         }
         r.fields |= RiskLimitField::RiskMaxOpenOrders;
         r.maxOpenOrders = static_cast<uint32_t>(maxOpenOrders);
+      }
+      if (req.present("maxIcebergPeaks"))
+      {
+        if (!req.u64Field("maxIcebergPeaks", maxIcebergPeaks) ||
+            maxIcebergPeaks > (std::numeric_limits<uint32_t>::max)())
+        {
+          return err("bad_field");
+        }
+        r.fields |= RiskLimitField::RiskIcebergPeaks;
+        r.maxIcebergPeaks = static_cast<uint32_t>(maxIcebergPeaks);
       }
       if (req.present("maxPositionQty"))
       {

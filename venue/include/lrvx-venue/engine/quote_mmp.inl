@@ -107,16 +107,22 @@ RejectReason MatchingEngine<Book>::quoteRefusal(const std::array<NewOrder, 2>& l
       credit_.countAdmissionReject();
       return r;
     }
-    bool cut = false;
+    Quantity size = leg.quantity;
     if (cfg_.linearPerp && leg.reduceOnly)
     {
       NewOrder sized = leg;
       (void)perpRiskGate(sized);
-      cut = sized.quantity != leg.quantity;
+      size = sized.quantity;
     }
+    const bool cut = size != leg.quantity;
     if (cut && leg.lastLook && matcher_.policy() == MatchPolicy::ProRata)
     {
       return RejectReason::LastLookUnsupported;
+    }
+    if (const RejectReason r = cut ? peakRefusal(leg.visibleQuantity, size) : RejectReason::None;
+        r != RejectReason::None)
+    {
+      return r;
     }
     if (const RejectReason r = cut ? priceRefusal(leg.price) : validateTerms(leg);
         r != RejectReason::None)

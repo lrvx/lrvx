@@ -424,6 +424,10 @@ void MatchingEngine<Book>::applyRiskLimits(const SetRiskLimits& r) noexcept
   {
     cfg_.maxOpenOrders = r.maxOpenOrders;
   }
+  if ((r.fields & RiskLimitField::RiskIcebergPeaks) != 0)
+  {
+    cfg_.maxIcebergPeaks = r.maxIcebergPeaks;
+  }
   if ((r.fields & RiskLimitField::RiskMaxPosition) != 0)
   {
     cfg_.maxPositionQty = r.maxPositionQty;
@@ -443,12 +447,13 @@ SetRiskLimits MatchingEngine<Book>::riskLimits() const noexcept
   r.symbol = cfg_.id;
   r.fields = RiskLimitField::RiskLuld | RiskLimitField::RiskFatFinger |
              RiskLimitField::RiskMaxOpenOrders | RiskLimitField::RiskMaxPosition |
-             RiskLimitField::RiskMargin;
+             RiskLimitField::RiskMargin | RiskLimitField::RiskIcebergPeaks;
   r.luldBps = cfg_.luldBps;
   r.luldHaltNs = cfg_.luldHaltNs;
   r.maxOrderQty = cfg_.maxOrderQty;
   r.maxOrderNotional = cfg_.maxOrderNotional;
   r.maxOpenOrders = cfg_.maxOpenOrders;
+  r.maxIcebergPeaks = cfg_.maxIcebergPeaks;
   r.maxPositionQty = cfg_.maxPositionQty;
   r.initialMarginBps = cfg_.initialMarginBps;
   r.maintenanceMarginBps = cfg_.maintenanceMarginBps;
@@ -491,6 +496,12 @@ template <class Book>
 void MatchingEngine<Book>::setMaxOpenOrders(uint32_t n) noexcept
 {
   cfg_.maxOpenOrders = n;
+}
+
+template <class Book>
+void MatchingEngine<Book>::setMaxIcebergPeaks(uint32_t n) noexcept
+{
+  cfg_.maxIcebergPeaks = n;
 }
 
 template <class Book>
