@@ -64,6 +64,7 @@ void publishVenueEvent(OrderTracker* tracker, OrderExecutionBus& bus, const Venu
       return;
     }
     ev.status = OrderEventStatus::PARTIALLY_FILLED;
+    ev.isOfEarlierOrder = report.isOfEarlierOrder;
   }
   publish(bus, std::move(ev));
 }
