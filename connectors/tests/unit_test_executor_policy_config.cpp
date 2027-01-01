@@ -8,7 +8,8 @@
  *
  * An executor with a rate limit is not created without one. A RateLimitConfig
  * with a capacity or a refillRate of 0 used to leave no limiter at all, and
- * every order went out at once, with nothing in the log.
+ * every order went out at once, with nothing in the log. In the same way one
+ * time of 0 in an OrderTimeoutConfig switched all of its timeouts off.
  */
 
 #include "fake_venue.h"
@@ -47,6 +48,17 @@ std::string refusal(uint32_t capacity, uint32_t refillRate)
          "WithTimeout";
 }
 
+std::string refusal(const OrderTimeoutConfig& c)
+{
+  return "OrderTimeoutConfig: every time must be above 0, got submitTimeoutMs " +
+         std::to_string(c.submitTimeoutMs) + ", cancelTimeoutMs " +
+         std::to_string(c.cancelTimeoutMs) + ", replaceTimeoutMs " +
+         std::to_string(c.replaceTimeoutMs) + " and checkIntervalMs " +
+         std::to_string(c.checkIntervalMs) +
+         ". To send without timeouts, use an executor whose policies have none: NoPolicies or "
+         "WithRateLimit";
+}
+
 // What the constructor throws, "created" if it does not.
 template <typename Make>
 std::string outcomeOf(Make&& make)
@@ -79,7 +91,8 @@ struct HyperliquidClientsRoute : HyperliquidBase
 {
   template <typename Policies>
   static auto make(ITransport& transport, SymbolRegistry& registry, OrderTracker& tracker,
-                   std::optional<RateLimitConfig> limit = std::nullopt)
+                   std::optional<RateLimitConfig> limit = std::nullopt,
+                   std::optional<OrderTimeoutConfig> timeout = std::nullopt)
   {
     // The venue outlives the executor.
     const std::shared_ptr<ITransport> shared(&transport,
@@ -88,6 +101,7 @@ struct HyperliquidClientsRoute : HyperliquidBase
                                              });
     HyperliquidExecutorOptions options;
     options.rateLimit = std::move(limit);
+    options.timeout = std::move(timeout);
     return std::make_unique<HyperliquidOrderExecutorT<Policies>>(
         std::make_shared<hl::ExchangeClient>(shared, "https://venue.invalid",
                                              hl::makeDaemonSigner("0x01"), false),
@@ -220,4 +234,50 @@ TYPED_TEST(RateLimitNextToTimeouts, TheLimitIsNeededThereToo)
                                               OrderTimeoutConfig{}),
             "created");
   EXPECT_EQ(this->template make<WithTimeout>(OrderTimeoutConfig{}), "created");
+}
+
+TYPED_TEST(RateLimitNextToTimeouts, ATimeoutOfZeroIsRefused)
+{
+  for (int OrderTimeoutConfig::*time :
+       {&OrderTimeoutConfig::submitTimeoutMs, &OrderTimeoutConfig::cancelTimeoutMs,
+        &OrderTimeoutConfig::replaceTimeoutMs, &OrderTimeoutConfig::checkIntervalMs})
+  {
+    for (const int value : {0, -1})
+    {
+      OrderTimeoutConfig config;
+      config.*time = value;
+      const std::string expected = refusal(config);
+      SCOPED_TRACE(expected);
+      EXPECT_EQ(this->template make<FullPolicies>(limitOf(10, 10, RateLimitPolicy::REJECT),
+                                                  std::move(config)),
+                expected);
+
+      OrderTimeoutConfig alone;
+      alone.*time = value;
+      EXPECT_EQ(this->template make<WithTimeout>(std::move(alone)), expected);
+    }
+  }
+
+  OrderTimeoutConfig shortest;
+  shortest.submitTimeoutMs = shortest.cancelTimeoutMs = shortest.replaceTimeoutMs = 1;
+  shortest.checkIntervalMs = 1;
+  EXPECT_EQ(this->template make<WithTimeout>(std::move(shortest)), "created");
+}
+
+TEST(HyperliquidTimeouts, ATimeoutOfZeroIsRefused)
+{
+  FakeVenue venue;
+  SymbolRegistry registry;
+  OrderTracker tracker;
+  OrderTimeoutConfig config;
+  config.cancelTimeoutMs = 0;
+  const std::string expected = refusal(config);
+  EXPECT_EQ(outcomeOf(
+                [&]
+                {
+                  HyperliquidClientsRoute::make<WithTimeout>(venue, registry, tracker, std::nullopt,
+                                                             std::move(config));
+                }),
+            expected);
+  EXPECT_EQ(venue.count(), 0u) << "a refused executor has asked the venue for something";
 }

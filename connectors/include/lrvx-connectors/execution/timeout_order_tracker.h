@@ -34,6 +34,7 @@ enum class TimeoutPolicy
   RECONCILE  // Request order status from exchange (requires reconcile callback)
 };
 
+// Every time must be above 0: an executor refuses a config in which one is not.
 struct OrderTimeoutConfig
 {
   int submitTimeoutMs{5000};

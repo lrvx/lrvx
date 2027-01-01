@@ -374,12 +374,22 @@ class ActiveTimeoutPolicy
   static constexpr bool enabled = true;
   using Wait = TimeoutOrderTracker::Wait;
 
+  // Throws std::invalid_argument for a config that is not valid: no request
+  // would be watched.
   void init(OrderTimeoutConfig config)
   {
-    if (config.isValid())
+    if (!config.isValid())
     {
-      _tracker = std::make_unique<TimeoutOrderTracker>(std::move(config));
+      throw std::invalid_argument(
+          "OrderTimeoutConfig: every time must be above 0, got submitTimeoutMs " +
+          std::to_string(config.submitTimeoutMs) + ", cancelTimeoutMs " +
+          std::to_string(config.cancelTimeoutMs) + ", replaceTimeoutMs " +
+          std::to_string(config.replaceTimeoutMs) + " and checkIntervalMs " +
+          std::to_string(config.checkIntervalMs) +
+          ". To send without timeouts, use an executor whose policies have none: NoPolicies or "
+          "WithRateLimit");
     }
+    _tracker = std::make_unique<TimeoutOrderTracker>(std::move(config));
   }
 
   void start()
