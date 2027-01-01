@@ -219,6 +219,55 @@ void appendOrderRef(std::string& body, OrderId id, const OrderState& state)
       .append("\"");
 }
 
+// The answer to a cancel of a plan order lists the orders it cancelled and the
+// ones it did not, both under the code of success.
+VenueAck readPlanCancelAck(std::string_view resp, OrderId id, const OrderState& state)
+{
+  VenueAck out = readBitgetAck(resp);
+  if (!out.accepted())
+  {
+    return out;
+  }
+  const std::string clientOid =
+      state.clientOrderId.empty() ? std::to_string(id) : state.clientOrderId;
+  simdjson::dom::parser parser;
+  simdjson::padded_string padded(resp);
+  const auto data = parser.parse(padded)["data"];
+  const auto find = [&](std::string_view list) -> std::optional<simdjson::dom::element>
+  {
+    simdjson::dom::array entries;
+    if (data[list].get_array().get(entries))
+    {
+      return std::nullopt;
+    }
+    for (auto entry : entries)
+    {
+      std::string_view value;
+      if ((!entry["orderId"].get_string().get(value) && !value.empty() &&
+           value == state.exchangeOrderId) ||
+          (!entry["clientOid"].get_string().get(value) && value == clientOid))
+      {
+        return entry;
+      }
+    }
+    return std::nullopt;
+  };
+
+  if (const auto refused = find("failureList"))
+  {
+    std::string_view why;
+    (void)(*refused)["errorMsg"].get_string().get(why);
+    out.outcome = RequestOutcome::Refused;
+    out.reason = why.empty() ? "the venue did not cancel the order" : std::string(why);
+  }
+  else if (!find("successList"))
+  {
+    out.outcome = RequestOutcome::Unknown;
+    out.reason = "the answer does not name the order: " + std::string(resp.substr(0, 200));
+  }
+  return out;
+}
+
 bool isPlanOrder(OrderType type)
 {
   return type == OrderType::STOP_MARKET || type == OrderType::TAKE_PROFIT_MARKET ||
@@ -943,7 +992,8 @@ void BitgetOrderExecutorT<Policies>::sendCancelOrder(OrderId id)
     return;
   }
 
-  std::string_view endpoint = isPlanOrder(target.type) ? kPathCancelPlan : kPathCancel;
+  const bool isPlan = isPlanOrder(target.type);
+  const std::string_view endpoint = isPlan ? kPathCancelPlan : kPathCancel;
 
   std::string body;
   body.reserve(128);
@@ -957,16 +1007,27 @@ void BitgetOrderExecutorT<Policies>::sendCancelOrder(OrderId id)
       .append(_params.marginCoin)
       .append("\",");
 
-  appendOrderRef(body, id, request.order);
-  body.append("}");
+  if (isPlan)
+  {
+    // Without the list the venue cancels every plan order of the symbol.
+    body.append("\"planType\":\"normal_plan\",\"orderIdList\":[{");
+    appendOrderRef(body, id, request.order);
+    body.append("}]}");
+  }
+  else
+  {
+    appendOrderRef(body, id, request.order);
+    body.append("}");
+  }
 
   const auto wait = _policies.timeout.trackCancel(id);
 
   _client->post(std::string(endpoint), body,
                 guarded(_lifeline,
-                        [this, order = request.order, wait](std::string_view resp)
+                        [this, id, isPlan, order = request.order, wait](std::string_view resp)
                         {
-                          const VenueAck ack = readBitgetAck(resp);
+                          const VenueAck ack =
+                              isPlan ? readPlanCancelAck(resp, id, order) : readBitgetAck(resp);
                           if (ack.accepted())
                           {
                             _policies.timeout.clearPending(order.localOrder.id);
