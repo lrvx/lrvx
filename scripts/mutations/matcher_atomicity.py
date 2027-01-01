@@ -320,6 +320,7 @@ MUTATIONS: list[Mutation] = [
   // leg, each carrying every field the quote carried (engine::QuoteLegs).
   std::array<NewOrder, 2> legs;
   const uint8_t n = engine::QuoteLegs::build(q, cfg_.id, legs);
+  const uint32_t asked = termsVersion_;
   if (const RejectReason r = quoteRefusal(legs, n); r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
@@ -349,6 +350,7 @@ MUTATIONS: list[Mutation] = [
   // leg, each carrying every field the quote carried (engine::QuoteLegs).
   std::array<NewOrder, 2> legs;
   const uint8_t n = engine::QuoteLegs::build(q, cfg_.id, legs);
+  const uint32_t asked = termsVersion_;
   if (const RejectReason r = quoteRefusal(legs, n); r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
@@ -512,6 +514,7 @@ MUTATIONS: list[Mutation] = [
         file=DISPATCH,
         old="""    if (al->symbol == cfg_.id)
     {
+      ++termsVersion_;
       credit_.setAccountLimits(*al);  // sequenced -> journaled -> replayed
     }""",
         new="""    credit_.setAccountLimits(*al);  // sequenced -> journaled -> replayed""",
