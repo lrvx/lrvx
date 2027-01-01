@@ -306,7 +306,27 @@ protected:
   std::optional<OrderState> getOrder(OrderId orderId) const;
 ```
 
-Connect trackers:
+`getOrderStatus` and `getOrder` answer from the order events the strategy has received
+(`onOrderEvent`), before the hook for the same event runs. The strategy remembers every order that
+is still working and the last 1024 that ended; `nullopt` is an order it has heard nothing of, or one
+that ended before those. A modified order keeps its id and its status. `TRAILING_UPDATED`,
+`QUEUE_POSITION_UPDATED`, `MARKET_POSITION_CHANGED` and the `REPLACE_*` events do not change the
+status, nor does a refusal that comes after the last fill. A cancel the venue refuses leaves the
+order as it was before the cancel. After a replace `filled` counts anew, against the new quantity,
+and a late fill of the order before it is left out (`OrderEvent::isOfEarlierOrder`). A fill reported
+after its order has ended adds to `filled` and leaves the status. `SUBMITTED` or `ACCEPTED` reported
+after a fill leaves the order `PARTIALLY_FILLED`. `REJECTED_RATE_LIMIT` ends an order only when
+nothing but `REPLACED` was heard of it before, and the next event of that order other than
+`PENDING_CANCEL` or a refused cancel takes it back: the limit had refused a cancel, not the order.
+`REJECTED` with the reason `duplicate_order_id` is treated the same way: it is another order that
+was refused, for coming under the id of a working one. When a replace gives the order a new id, a
+cancel still on its way goes on to that id, and its refusal may name any id the order has had since.
+A cancel of an order that a replace on its way is still to bring does not make the order known: it
+shows `PENDING_CANCEL` from its `REPLACED` on. An order replaced back to an id it had before works
+under that id again; an order submitted under the id of one that has ended is not told from it.
+Events with the id 0 are not recorded.
+
+Connect trackers of your own; with an `OrderTracker` attached the two queries read it instead:
 
 ```cpp
 strategy.setOrderTracker(&orderTracker);

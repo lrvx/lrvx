@@ -19,6 +19,7 @@
 
 #include <lrvx/backtest/modified_order.h>
 #include <lrvx/execution/order_price_rule.h>
+#include <lrvx/strategy/own_orders.h>
 
 #include <gtest/gtest.h>
 
@@ -186,6 +187,19 @@ struct Changing : Rig<typename Stream::Route>
     }
     EXPECT_EQ(out.status, status);
     return out;
+  }
+
+  // What a strategy that gets the events takes the order to have filled.
+  Quantity filledAsHeard(OrderId id)
+  {
+    OwnOrders orders;
+    for (const OrderEvent& ev : this->drain())
+    {
+      orders.note(ev);
+    }
+    const auto state = orders.get(id);
+    EXPECT_TRUE(state.has_value());
+    return state ? state->filled : Quantity{};
   }
 };
 
@@ -396,6 +410,7 @@ TEST(ReplaceEventsBybit, AFillDuringTheChangeCountsTowardTheNewSize)
   r.send({BybitStream::orderFrame("EX-1", "1", "Filled", "2.3")});
   EXPECT_EQ(r.news(), Frames{"FILLED 1 +1.8"});
   EXPECT_EQ(r.tracker.activeOrderCount(), 0u);
+  EXPECT_EQ(r.filledAsHeard(1), Quantity::fromDouble(2.3));
 }
 
 // No stream reports to the tracker: what has filled is not known here, and the
@@ -804,6 +819,7 @@ TEST(ReplaceEventsBitget, ALateFillOfTheReplacedOrderIsPublished)
   {
     SCOPED_TRACE("id " + idText(newId));
     OnBitget r(newId);
+    EXPECT_FALSE(r.last(Status::PARTIALLY_FILLED).isOfEarlierOrder);
     r.accept();
     r.news();
 
@@ -811,8 +827,14 @@ TEST(ReplaceEventsBitget, ALateFillOfTheReplacedOrderIsPublished)
     r.send({late, late, bitgetFrame("EX-1", "1", "filled", 0.6, 1)});
 
     EXPECT_EQ(r.news(), (Frames{"PARTIALLY_FILLED 1 +0.1", "PARTIALLY_FILLED 1 +0.6"}));
+    EXPECT_EQ(r.last(Status::PARTIALLY_FILLED).isOfEarlierOrder, newId == 1);
     EXPECT_TRUE(r.tracker.isActive(newId));
     EXPECT_EQ(r.tracker.get(newId)->filled, Quantity{});
+    EXPECT_EQ(r.filledAsHeard(newId), Quantity{});
+
+    r.send({bitgetFrame("EX-2", r.newClientId(), "partially_filled", 0.2, 0.2)});
+    EXPECT_FALSE(r.last(Status::PARTIALLY_FILLED).isOfEarlierOrder);
+    EXPECT_EQ(r.filledAsHeard(newId), Quantity::fromDouble(0.2));
   }
 }
 

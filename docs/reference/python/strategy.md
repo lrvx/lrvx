@@ -240,15 +240,61 @@ Quantities are checked the same way when the symbol was registered with a quanti
 | `best_bid(symbol=None)` | `float \| None` | Best bid; `None` when the bid side has no level. A book may be quoted at exactly zero, so `0.0` is a price, never "no quote" |
 | `best_ask(symbol=None)` | `float \| None` | Best ask; `None` when the ask side has no level |
 | `mid_price(symbol=None)` | `float \| None` | Mid price; `None` unless both sides have a level |
-| `get_order_status(order_id)` | `int` | Order status (-1 if not found) |
+| `get_order_status(order_id)` | `int` | [Status code](#order-status-codes) of an order this strategy sent, -1 if not found |
 | `order_status(order_id)` | `int` | Alias of `get_order_status` |
 | `symbols` | `list[int]` | Subscribed symbol IDs (property) |
 | `symbol_names` | `list[str]` | Subscribed symbol names (property) |
 | `primary_symbol_name` | `str` | Name of the first subscribed symbol (property) |
 
 A strategy can be read after its runner is gone, or after the runner took
-another strategy: the position, the contexts and the closed bars stay as the
-run left them. An order it sends then goes nowhere, and the emit returns 0.
+another strategy: the position, the contexts, the closed bars and the status of
+its orders stay as the run left them. An order it sends then goes nowhere, and
+the emit returns 0.
+
+#### Order status codes
+
+`get_order_status` answers from the order events the strategy has received: those of the simulator
+in a backtest, those given to `on_order_event` on a `Runner`. A callback already sees the status its
+own event has set. -1 means that no event of the order has arrived yet, or that 1024 other orders
+have ended after it; an order that is still working is never forgotten.
+
+| Code | Status | Code | Status |
+|------|--------|------|--------|
+| 0 | `NEW` | 8 | `REJECTED` |
+| 1 | `SUBMITTED` | 9 | `REPLACED` |
+| 2 | `ACCEPTED` | 10 | `PENDING_TRIGGER` |
+| 3 | `PARTIALLY_FILLED` | 11 | `TRIGGERED` |
+| 4 | `FILLED` | 18 | `REJECTED_RATE_LIMIT` |
+| 5 | `PENDING_CANCEL` | 19 | `PENDING_ONCHAIN` |
+| 6 | `CANCELED` | 20 | `REVERTED` |
+| 7 | `EXPIRED` | 21 | `REPLACED_GAS` |
+
+Codes 12 to 17 are news about an order (its trailing stop, its place in the queue, a replace on its
+way) and leave the status as it was. So does `modify_order`: the order keeps its id, and a partly
+filled one stays 3. `REPLACED` is seen only for an order whose replacement got an id of its own. A
+fill reported after its order has ended leaves the status, and `SUBMITTED` or `ACCEPTED` reported
+after a fill leaves 3.
+
+A venue that refuses to cancel an order reports it as `REJECTED` with a reason that starts with
+`cancel rejected: `. The order is still working, so its status stays what it was before the cancel.
+
+An order refused with the reason `duplicate_order_id` came under the id of one that is still working,
+and that one keeps its status.
+
+18 does not say which request went over the limit. For an order already known it was a cancel or a
+modify, and the status stays. When it is the first news of an order, 18 is shown until the venue
+reports that order again: the refused request was then a cancel, and the order is working. A cancel
+on its way (5) or refused is not such a report and leaves 18 in place. An order that was modified
+before it was sent has no news of the venue yet, so 18 is shown for it in the same way.
+
+An order modified to an id it had before works under that id again. An order sent under the id of one
+that has ended is not told from it: the status stays that of the first. Events with the id 0, which
+is what the fills of somebody else's orders carry, are not recorded.
+
+A cancel sent before the order got a new id goes on to the new one: that order shows 5, and if the
+venue refuses the cancel, the status it would have had without it. A cancel of an order that a
+replace on its way is still to bring does not make the order known: `order_status()` stays -1 until
+the order has that id, and is 5 from then on.
 
 ### Closed-bar history
 
