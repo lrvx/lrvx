@@ -411,8 +411,9 @@ first and read and write every price and quantity at the scale of its instrument
 ([Per-symbol scale](clearing.md#per-symbol-scale)). A value with more digits than
 the instrument carries is refused, never rounded; zeros past the last digit are
 fine. Once any instrument has a scale of its own, a FIX `D` or `G` without
-`Symbol` (55) is refused, since its numbers have no meaning. The SBE codecs carry
-raws at the scale of the instrument.
+`Symbol` (55) is refused, since its numbers have no meaning. On the way out every
+`ExecutionReport` names its instrument in 55. The SBE codecs carry raws at the
+scale of the instrument.
 
 ## Hostile input
 

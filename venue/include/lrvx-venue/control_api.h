@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -81,7 +82,7 @@ class ControlRequest
   // never named a price. The REST codec next door states the rule these follow:
   // a field is what the caller wrote, never a guessed default.
   //
-  // The same accessors also bound the value. A double past the fixed-point
+  // The same accessors also bound the value. A number past the fixed-point
   // range has no representable answer, so it is rejected at the perimeter
   // rather than saturated into a limit nobody asked for. So is one finer than
   // the last digit: the smallest would round to zero, and a zero limit means no
@@ -111,27 +112,9 @@ class ControlRequest
     return true;
   }
 
-  // Digits with at most one point between them: what decwire reads. An exponent
-  // or a leading point is a number too, and goes the long way round.
-  static bool plainDecimal(std::string_view t)
-  {
-    const auto digit = [](char c)
-    { return c >= '0' && c <= '9'; };
-    size_t points = 0;
-    for (const char c : t)
-    {
-      points += c == '.' ? 1 : 0;
-      if (c != '.' && !digit(c))
-      {
-        return false;
-      }
-    }
-    return !t.empty() && digit(t.front()) && digit(t.back()) && points <= 1;
-  }
-
   // At `scale`, which for a price or a quantity is the one of its instrument. A
   // number with more digits than the instrument carries fails: rounding it would
-  // set a limit nobody wrote. A plain decimal is read exactly.
+  // set a limit nobody wrote.
   template <class D>
   bool decimalField(const char* k, D& out, int64_t scale) const
   {
@@ -141,35 +124,13 @@ class ControlRequest
       return false;
     }
     const bool negative = it->second.starts_with('-');
-    const std::string_view digits = std::string_view(it->second).substr(negative ? 1 : 0);
-    if (plainDecimal(digits))
-    {
-      int64_t raw = 0;
-      if (!decwire::parse(digits, raw, scale))
-      {
-        return false;
-      }
-      out = D::fromRaw(negative ? -raw : raw);
-      return true;
-    }
-    double v = 0.0;
-    if (!doubleField(k, v))
+    const bool sign = negative || it->second.starts_with('+');
+    int64_t raw = 0;
+    if (!exactRaw(std::string_view(it->second).substr(sign ? 1 : 0), raw, scale))
     {
       return false;
     }
-    const double scaled = v * static_cast<double>(scale);
-    if (!(scaled > -9223372036854775808.0 && scaled < 9223372036854775808.0))
-    {
-      return false;
-    }
-    // What is left past the last digit is either digits the instrument does not
-    // carry or the error of the double, which is smaller than this.
-    const double whole = std::round(scaled);
-    if (std::abs(scaled - whole) > std::abs(scaled) * 4 * std::numeric_limits<double>::epsilon())
-    {
-      return false;
-    }
-    out = D::fromRaw(static_cast<int64_t>(whole));
+    out = D::fromRaw(negative ? -raw : raw);
     return true;
   }
 
@@ -280,6 +241,78 @@ class ControlRequest
   }
 
  private:
+  // An unsigned number at `scale`, digit by digit: a double in between would
+  // round the last ones. Reads what decwire reads, and the other ways to write a
+  // number: an exponent, and a point with nothing on one side of it.
+  static bool exactRaw(std::string_view t, int64_t& raw, int64_t scale)
+  {
+    std::string digits;
+    int64_t power = decwire::fracDigitsOf(scale);  // the raw is digits * 10^power
+    bool number = false;
+    bool point = false;
+    size_t i = 0;
+    for (; i < t.size(); ++i)
+    {
+      if (t[i] == '.' && !point)
+      {
+        point = true;
+        continue;
+      }
+      if (t[i] < '0' || t[i] > '9')
+      {
+        break;
+      }
+      number = true;
+      power -= point ? 1 : 0;
+      if (t[i] != '0' || !digits.empty())
+      {
+        digits += t[i];
+      }
+    }
+    if (!number)
+    {
+      return false;
+    }
+    if (i < t.size())
+    {
+      if (t[i] != 'e' && t[i] != 'E')
+      {
+        return false;
+      }
+      std::string_view e = t.substr(i + 1);
+      if (e.starts_with('+') && !e.starts_with("+-"))
+      {
+        e.remove_prefix(1);
+      }
+      int32_t exponent = 0;
+      const auto [end, ec] = std::from_chars(e.data(), e.data() + e.size(), exponent);
+      if (ec == std::errc::invalid_argument || end != e.data() + e.size())
+      {
+        return false;
+      }
+      if (ec == std::errc::result_out_of_range && !digits.empty())
+      {
+        return false;  // only a zero is the same number under any exponent
+      }
+      power += exponent;
+    }
+    for (; power < 0 && digits.ends_with('0'); ++power)
+    {
+      digits.pop_back();
+    }
+    if (digits.empty())
+    {
+      raw = 0;
+      return true;
+    }
+    if (power < 0 || static_cast<int64_t>(digits.size()) + power > decwire::kMaxFracDigits + 1)
+    {
+      return false;  // digits the scale does not carry, or past the range
+    }
+    digits.append(static_cast<size_t>(power), '0');
+    return std::from_chars(digits.data(), digits.data() + digits.size(), raw).ec == std::errc{};
+  }
+
   const Fields& fields_;
   InstrumentRegistry& reg_;
   const CommandSink& sink_;

@@ -473,6 +473,8 @@ What trades differently:
   position.
 - An instrument with its own `priceScale` or `qtyScale` trades the quantity that
   was written. FIX, JSON and the control panel used to read every decimal at 1e8.
+  A lrvx FIX client of such an instrument needs its scales too, in
+  [`FixInitiatorConfig::scales`](fix-initiator.md#instruments-with-their-own-scale).
 - Collateral in a coin with its own `qtyScale` is worth what the coins are worth.
   It was divided by 1e8 as well: at 1e4 a deposit counted 10,000 times less, at
   1e10 a hundred times more.

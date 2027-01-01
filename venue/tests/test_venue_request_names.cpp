@@ -725,7 +725,7 @@ TYPED_TEST(VenueRequestNames, ACancelThatCallsItselfWhatItCallsTheOrderIsAnswere
   Desk<TypeParam> plain;
   plain.enter(A, Side::SELL, 100, 10);
   plain.enter(3, Side::BUY, 100, 4, TAKER);
-  EXPECT_EQ(said(plain, A), "8=FIX.4.4|9=37|35=8|37=1|11=1|150=4|39=4|151=6|14=4|10=082|");
+  EXPECT_EQ(said(plain, A), "8=FIX.4.4|9=42|35=8|37=1|11=1|55=1|150=4|39=4|151=6|14=4|10=039|");
   EXPECT_EQ(said(plain, A), "8=FIX.4.4|9=53|35=9|37=1|11=1|41=1|39=8|434=1|102=1|58=UnknownOrder|10=226|");
   for (const uint64_t orig : {A, B})
   {
@@ -733,7 +733,7 @@ TYPED_TEST(VenueRequestNames, ACancelThatCallsItselfWhatItCallsTheOrderIsAnswere
     Desk<TypeParam> d;
     d.enter(A, Side::SELL, 100, 10);
     d.replace(A, B, 100, 9);
-    EXPECT_EQ(said(d, orig), "8=FIX.4.4|9=40|35=8|37=1|11=1001|150=4|39=4|151=9|14=0|10=220|");
+    EXPECT_EQ(said(d, orig), "8=FIX.4.4|9=45|35=8|37=1|11=1001|55=1|150=4|39=4|151=9|14=0|10=186|");
   }
 }
 

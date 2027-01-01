@@ -657,7 +657,7 @@ std::vector<Report> reportsAt(const PriceRaws& p, const QtyRaws& q)
   canceled.clientOrderId = 51;
   canceled.leavesQty = Quantity::fromRaw(q.q700);
   canceled.cumQty = Quantity::fromRaw(q.q3);
-  all.push_back({"canceled", canceled, "35=8|37=7001|11=51|150=4|39=4|151=700|14=3|", ""});
+  all.push_back({"canceled", canceled, "35=8|37=7001|11=51|55=1|150=4|39=4|151=700|14=3|", ""});
 
   OrderRejected rejected;
   rejected.id = 7001;
@@ -666,7 +666,7 @@ std::vector<Report> reportsAt(const PriceRaws& p, const QtyRaws& q)
   rejected.reason = RejectReason::PositionLimitExceeded;
   rejected.cumQty = Quantity::fromRaw(q.q40);
   all.push_back(
-      {"rejected", rejected, "35=8|37=7001|11=51|150=8|39=8|58=no|151=0|14=40|", ""});
+      {"rejected", rejected, "35=8|37=7001|11=51|55=1|150=8|39=8|58=no|151=0|14=40|", ""});
 
   OrderModified modified;
   modified.id = 7001;
@@ -676,7 +676,7 @@ std::vector<Report> reportsAt(const PriceRaws& p, const QtyRaws& q)
   modified.leavesQty = Quantity::fromRaw(q.q700);
   modified.cumQty = Quantity::fromRaw(q.q3);
   all.push_back({"modified", modified,
-                 "35=8|37=7001|11=51|150=5|39=5|151=700|44=12.75|14=3|",
+                 "35=8|37=7001|11=51|55=1|150=5|39=5|151=700|44=12.75|14=3|",
                  R"({"type":"modified","id":7001,"clOrdId":51,"price":12.75,"leaves":700})"});
 
   FillHeld held;
@@ -805,7 +805,7 @@ TEST(InstrumentScaleOut, TheSmallestAndTheLargestRawAreWrittenInFull)
   m.leavesQty = Quantity::fromRaw(1);
   m.cumQty = Quantity::fromRaw(kMost);
   EXPECT_EQ(bodyOf(FixCodec::encode(scales, m)),
-            "35=8|37=7001|150=5|39=5|151=0.0000000001|44=0.000000000001|14=922337203.6854775807|");
+            "35=8|37=7001|55=1|150=5|39=5|151=0.0000000001|44=0.000000000001|14=922337203.6854775807|");
   EXPECT_EQ(RestJson::encode(scales, m),
             R"({"type":"modified","id":7001,"price":0.000000000001,"leaves":0.0000000001})");
 
@@ -825,13 +825,13 @@ TEST(InstrumentScaleOut, EachInstrumentIsReportedAtItsOwnScale)
   m.leavesQty = Quantity::fromRaw(30'000);
 
   m.symbol = 1;
-  EXPECT_EQ(bodyOf(FixCodec::encode(scales, m)), "35=8|37=7001|150=5|39=5|151=3|44=2.5|14=0|");
+  EXPECT_EQ(bodyOf(FixCodec::encode(scales, m)), "35=8|37=7001|55=1|150=5|39=5|151=3|44=2.5|14=0|");
   m.symbol = 2;
   EXPECT_EQ(bodyOf(FixCodec::encode(scales, m)),
-            "35=8|37=7001|150=5|39=5|151=30000|44=0.0000025|14=0|");
+            "35=8|37=7001|55=2|150=5|39=5|151=30000|44=0.0000025|14=0|");
   m.symbol = 3;  // not in the table
   EXPECT_EQ(bodyOf(FixCodec::encode(scales, m)),
-            "35=8|37=7001|150=5|39=5|151=0.0003|44=0.025|14=0|");
+            "35=8|37=7001|55=3|150=5|39=5|151=0.0003|44=0.025|14=0|");
 }
 
 TEST(InstrumentScaleOut, AJsonBalanceOfACoinIsInTheUnitsOfItsInstrumentAndMoneyIsMoney)
@@ -878,6 +878,8 @@ std::vector<std::pair<const char*, SymbolScales>> tablesAtOneHundredMillion()
           {"with a neighbour", tableOf({spot(kSymbol, k1e8, k1e8), spot(kOther, k1e6, k1e4)})}};
 }
 
+// But for Symbol (55) in the canceled, the rejected and the modified: FIX 4.4
+// requires it, and they did not carry it.
 TEST(InstrumentScaleStandard, EveryByteOfAFixReportIsWhatItWas)
 {
   const Price price = Price::fromRaw(5'000'050'000'000);
@@ -952,10 +954,10 @@ TEST(InstrumentScaleStandard, EveryByteOfAFixReportIsWhatItWas)
       {executed,
        "8=FIX.4.4|9=101|35=8|37=7001|11=51|55=1|150=F|39=1|32=0.00000001|31=50000.12345678|"
        "6=50000.12345678|151=1.25|14=0.75|10=122|"},
-      {canceled, "8=FIX.4.4|9=47|35=8|37=7001|11=51|150=4|39=4|151=1.25|14=0.75|10=069|"},
-      {rejected, "8=FIX.4.4|9=50|35=8|37=7001|11=51|150=8|39=8|58=no|151=0|14=0.75|10=057|"},
+      {canceled, "8=FIX.4.4|9=52|35=8|37=7001|11=51|55=1|150=4|39=4|151=1.25|14=0.75|10=026|"},
+      {rejected, "8=FIX.4.4|9=55|35=8|37=7001|11=51|55=1|150=8|39=8|58=no|151=0|14=0.75|10=023|"},
       {modified,
-       "8=FIX.4.4|9=58|35=8|37=7001|11=51|150=5|39=5|151=1.25|44=50000.5|14=0.75|10=071|"},
+       "8=FIX.4.4|9=63|35=8|37=7001|11=51|55=1|150=5|39=5|151=1.25|44=50000.5|14=0.75|10=028|"},
       {held,
        "8=FIX.4.4|9=84|35=8|37=7001|11=51|55=1|150=U|39=0|32=1.25|31=50000.5|20001=9001|"
        "20002=6001|14=0.75|10=248|"},

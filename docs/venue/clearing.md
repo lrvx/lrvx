@@ -175,7 +175,9 @@ The metrics do not take the table. `Metrics::setSymbolScales` sets the scale of
 an instrument there, and without it the traded volume is counted at 1e8.
 
 The binary protocols (SBE order entry and market data) carry raws, so their
-client needs the scale of each instrument from the venue.
+client needs the scale of each instrument from the venue. So does a client of the
+text protocols that wants the same raws: the FIX client of lrvx takes them in
+[`FixInitiatorConfig::scales`](fix-initiator.md#instruments-with-their-own-scale).
 
 ## Fees
 

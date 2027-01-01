@@ -37,6 +37,16 @@ static_assert(Price::Scale == Quantity::Scale, "shared fixed-point scale");
 
 inline constexpr int64_t kScale = Price::Scale;
 
+// What a scale has to be: any other one has no exact decimal.
+inline constexpr bool powerOfTen(int64_t v)
+{
+  while (v > 1 && v % 10 == 0)
+  {
+    v /= 10;
+  }
+  return v == 1;
+}
+
 // Digits after the point that a power-of-ten scale carries.
 inline constexpr int fracDigitsOf(int64_t scale)
 {

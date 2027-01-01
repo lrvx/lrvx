@@ -8,6 +8,7 @@
  */
 #pragma once
 
+#include "lrvx-venue/decimal_wire.h"
 #include "lrvx-venue/ledger.h"
 #include "lrvx-venue/symbol_config.h"
 #include "lrvx/common.h"
@@ -52,7 +53,7 @@ class SymbolScales
   SymbolScales& add(const SymbolConfig& c)
   {
     const SymbolScale s{c.priceScale, c.qtyScale};
-    if (!powerOfTen(s.price) || !powerOfTen(s.qty) || !scalesValid(s.price, s.qty))
+    if (!decwire::powerOfTen(s.price) || !decwire::powerOfTen(s.qty) || !scalesValid(s.price, s.qty))
     {
       refuse(c.id, "priceScale and qtyScale must be powers of ten");
     }
@@ -104,15 +105,6 @@ class SymbolScales
   bool standard() const noexcept { return standard_; }
 
  private:
-  static bool powerOfTen(int64_t v) noexcept
-  {
-    while (v > 1 && v % 10 == 0)
-    {
-      v /= 10;
-    }
-    return v == 1;
-  }
-
   bool agrees(AssetId asset, int64_t scale) const noexcept
   {
     const auto it = assets_.find(asset);

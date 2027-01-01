@@ -798,6 +798,10 @@ class FixCodec
     // identifier it chose, and on a reject there may never have been another
     // one to reconcile against. 37 stays the venue's own identifier; the two
     // are not the same field and this used to put 37's value in both.
+    //
+    // Symbol (55) on every one of them too. FIX 4.4 requires it, and a client
+    // that counts its instruments at different scales cannot turn the decimals
+    // of a report back into its own raws without knowing whose they are.
     auto clOrd = [&](uint64_t v)
     {
       if (v != 0)
@@ -845,6 +849,7 @@ class FixCodec
       {
         clOrd(c->clientOrderId);
       }
+      add(55, std::to_string(c->symbol));
       add(150, "4");  // Canceled
       add(39, "4");
       // The residual this cancel actually killed, and what the order
@@ -858,6 +863,7 @@ class FixCodec
     {
       add(37, std::to_string(j->id));
       clOrd(j->clientOrderId);
+      add(55, std::to_string(j->symbol));
       add(150, "8");  // Rejected
       add(39, "8");
       add(58, text.empty() ? std::string(toString(j->reason)) : std::string(text));
@@ -876,6 +882,7 @@ class FixCodec
       {
         add(41, std::to_string(m->origClientOrderId));  // what the replace took the name from
       }
+      add(55, std::to_string(m->symbol));
       add(150, "5");  // Replaced
       add(39, "5");
       add(151, qn(m->leavesQty));
