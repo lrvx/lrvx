@@ -856,34 +856,55 @@ constexpr int kManyLaps = kRing * 10;
 constexpr int kBatch = kRing / 4;
 constexpr auto kDeadline = std::chrono::seconds(10);
 constexpr auto kStandsStill = std::chrono::milliseconds(20);
+// A test that repeats a race stops here if the machine is too slow for all of
+// its runs.
+constexpr auto kLongEnough = std::chrono::seconds(4);
+
+// Takes `time`. sleep_for() ends on a tick of the system clock, every 15.6 ms
+// on Windows, so a test that slept for each event would take minutes there.
+void linger(std::chrono::microseconds time)
+{
+  const auto until = std::chrono::steady_clock::now() + time;
+  while (std::chrono::steady_clock::now() < until)
+  {
+    std::this_thread::yield();
+  }
+}
 
 template <typename Condition>
 bool reached(Condition condition)
 {
-  const auto deadline = std::chrono::steady_clock::now() + kDeadline;
+  const auto began = std::chrono::steady_clock::now();
   while (!condition())
   {
-    if (std::chrono::steady_clock::now() >= deadline)
+    const auto waited = std::chrono::steady_clock::now() - began;
+    if (waited >= kDeadline)
     {
       return condition();
     }
-    std::this_thread::sleep_for(std::chrono::microseconds(50));
+    if (waited < std::chrono::milliseconds(2))
+    {
+      std::this_thread::yield();
+    }
+    else
+    {
+      std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
   }
   return true;
 }
 
-// Ends the process if a stop() or a join() in the test never returns.
+// Ends the process, and says where the test stood, if a stop() or a join() in
+// it never returns. A test of many runs reports each step with at(): it may
+// take long, but no step may.
 class HangGuard
 {
  public:
-  HangGuard()
-      : _watch([over = _over.get_future()]
-               {
-                 if (over.wait_for(3 * kDeadline) == std::future_status::timeout)
-                 {
-                   std::fputs("the test hangs in stop() or join()\n", stderr);
-                   std::abort();
-                 } })
+  // `state` is called while the test stands still, so what it reads has to be
+  // atomic and to outlive the guard.
+  explicit HangGuard(std::function<std::string()> state = {})
+      : _state(std::move(state)), _watch([this, over = _over.get_future()]
+                                         { watch(over); })
   {
   }
   ~HangGuard()
@@ -894,7 +915,40 @@ class HangGuard
   HangGuard(const HangGuard&) = delete;
   HangGuard& operator=(const HangGuard&) = delete;
 
+  void at(int run, const char* phase)
+  {
+    _run = run;
+    _phase = phase;
+    ++_steps;
+  }
+
  private:
+  void watch(const std::future<void>& over)
+  {
+    uint64_t seen = 0;
+    auto since = std::chrono::steady_clock::now();
+    while (over.wait_for(kDeadline / 10) == std::future_status::timeout)
+    {
+      const auto now = std::chrono::steady_clock::now();
+      if (const uint64_t steps = _steps; steps != seen)
+      {
+        seen = steps;
+        since = now;
+      }
+      else if (now - since >= 3 * kDeadline)
+      {
+        const std::string state = _state ? _state() : std::string();
+        std::fprintf(stderr, "the test hangs in run %d, %s. %s\n", _run.load(), _phase.load(),
+                     state.c_str());
+        std::abort();
+      }
+    }
+  }
+
+  std::function<std::string()> _state;
+  std::atomic<int> _run{0};
+  std::atomic<const char*> _phase{"in stop() or join()"};
+  std::atomic<uint64_t> _steps{0};
   std::promise<void> _over;
   std::thread _watch;
 };
@@ -978,7 +1032,7 @@ class Probe final : public TrackedEvent::Listener
     }
     if (_plan.pace.count() != 0)
     {
-      std::this_thread::sleep_for(_plan.pace);
+      linger(_plan.pace);
       check();
     }
     if (int(seq) == _plan.dieAt)
@@ -1672,7 +1726,7 @@ class DiesAtTheEnd : public HealthTestEvent::Listener
   void onEvent(const HealthTestEvent& e) override
   {
     const uint64_t seq = e.tickSequence;
-    std::this_thread::sleep_for(std::chrono::microseconds(1));
+    linger(std::chrono::microseconds(5));
     if (seq == _expected && e.tickSequence == seq)
     {
       ++inOrder;
@@ -1697,12 +1751,11 @@ class DiesAtTheEnd : public HealthTestEvent::Listener
 // the consumer is about to read.
 TEST_F(EventBusOutOfService, APublisherRacingStartFindsTheRevivedConsumerProtected)
 {
-  constexpr int kRuns = 300;
+  constexpr int kRuns = 1000;
   constexpr int kPublishers = 2;
   constexpr int kPerPublisher = 6;
   constexpr int kEvents = kPublishers * kPerPublisher;
 
-  const HangGuard guard;
   const CapturedLog quiet;
   DiesAtTheEnd consumer(kEvents - 1);
   EventBus<HealthTestEvent, 1, 1> bus;
@@ -1713,6 +1766,12 @@ TEST_F(EventBusOutOfService, APublisherRacingStartFindsTheRevivedConsumerProtect
   std::atomic<int> done{0};
   std::atomic<int> accepted{0};
   std::atomic<bool> quit{false};
+  HangGuard guard([&]
+                  { return std::to_string(accepted) + " accepted, claimed through " +
+                           std::to_string(bus.claimedThrough()) + ", " +
+                           std::to_string(consumer.inOrder) + " handled in order, consumer " +
+                           (bus.consumerFailed(0) ? "dead, " : "alive, ") + std::to_string(ready) +
+                           " publishers ready, " + std::to_string(done) + " done"; });
   std::vector<std::thread> publishers;
   for (int p = 0; p < kPublishers; ++p)
   {
@@ -1743,9 +1802,11 @@ TEST_F(EventBusOutOfService, APublisherRacingStartFindsTheRevivedConsumerProtect
         });
   }
 
-  for (int i = 1; i <= kRuns && !HasFailure(); ++i)
+  const auto enough = std::chrono::steady_clock::now() + kLongEnough;
+  for (int i = 1; i <= kRuns && std::chrono::steady_clock::now() < enough && !HasFailure(); ++i)
   {
     SCOPED_TRACE(i);
+    guard.at(i, "before start()");
     consumer.arm();
     ready = 0;
     done = 0;
@@ -1753,14 +1814,21 @@ TEST_F(EventBusOutOfService, APublisherRacingStartFindsTheRevivedConsumerProtect
     run = i;
     EXPECT_TRUE(reached([&]
                         { return ready == kPublishers; }));
+    // Ready is said before the call of publish(). start() is to come while the
+    // publishers wait in it, at a different moment in each run.
+    linger(std::chrono::microseconds(i % 20));
+    guard.at(i, "in start()");
     bus.start();
+    guard.at(i, "while the publishers publish");
     EXPECT_TRUE(reached([&]
                         { return done == kPublishers && bus.consumerFailed(0); }));
+    guard.at(i, "in stop()");
     bus.stop();
     EXPECT_EQ(accepted, kEvents);
     EXPECT_EQ(consumer.inOrder, uint64_t(kEvents));
   }
   quit = true;
+  guard.at(kRuns, "in join()");
   for (auto& publisher : publishers)
   {
     publisher.join();
@@ -1900,7 +1968,6 @@ class EventBusLoopingPublishers : public testing::TestWithParam<Loopers>
   void loopAcross(int buses, int runs)
   {
     constexpr int kPerRun = 3 * kSteppedRing;
-    const HangGuard guard;
 
     std::vector<std::unique_ptr<SteppedBus>> all;
     for (int i = 0; i < buses; ++i)
@@ -1915,6 +1982,11 @@ class EventBusLoopingPublishers : public testing::TestWithParam<Loopers>
       }
     }
     _current = all.front().get();
+    HangGuard guard([this]
+                    {
+                      const SteppedBus* const bus = _current;
+                      return "claimed through " + std::to_string(bus->claimedThrough()) +
+                             (bus->running() ? ", running" : ", stopped"); });
     std::vector<std::thread> publishers;
     for (size_t who = 0; who < kLoopers; ++who)
     {
@@ -1922,19 +1994,25 @@ class EventBusLoopingPublishers : public testing::TestWithParam<Loopers>
                               { publishInALoop(who); });
     }
 
-    for (int b = 0; b < buses && !HasFailure(); ++b)
+    const auto enough = std::chrono::steady_clock::now() + kLongEnough;
+    const auto goOn = [&]
+    { return std::chrono::steady_clock::now() < enough && !HasFailure(); };
+    for (int b = 0; b < buses && goOn(); ++b)
     {
+      guard.at(b * runs, "before start()");
       SteppedBus& bus = *all[size_t(b)];
       _current = &bus;
       EXPECT_TRUE(reached([&]
                           { return std::all_of(_refusedBy.begin(), _refusedBy.end(),
                                                [&](const auto& by)
                                                { return by == &bus; }); }));
-      for (int run = 0; run < runs && !HasFailure(); ++run)
+      for (int run = 0; run < runs && goOn(); ++run)
       {
         SCOPED_TRACE("bus " + std::to_string(b) + ", run " + std::to_string(run));
         _ledger.runBegins();
+        guard.at(b * runs + run, "in start()");
         bus.start();
+        guard.at(b * runs + run, "while the publishers publish");
         EXPECT_TRUE(reached([&]
                             {
                               for (uint32_t c = 0; c < kStepped; ++c)
@@ -1944,12 +2022,14 @@ class EventBusLoopingPublishers : public testing::TestWithParam<Loopers>
                               return _ledger.inRun() >= kPerRun; }))
             << _ledger.inRun() << " events came, claimed through " << bus.claimedThrough();
         _ledger.runEnds();
+        guard.at(b * runs + run, "in stop()");
         bus.stop();
         EXPECT_EQ(_ledger.wrong(), 0);
       }
     }
 
     _quit = true;
+    guard.at(buses * runs, "in join()");
     for (auto& publisher : publishers)
     {
       publisher.join();
@@ -2043,7 +2123,6 @@ TEST(EventBusSequenceLine, TryPublishLoopingAcrossRestartsFillsOneRingAndWaits)
   constexpr uint32_t kConsumers = 1024;
   constexpr int kRestarts = 3000;
   const auto enough = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  const HangGuard guard;
   const auto bus = std::make_unique<EventBus<HealthTestEvent, kSteppedRing, kConsumers>>();
   bus->setOwnConsumerThreads(false);
   ReadsOneRing reader;
@@ -2054,6 +2133,9 @@ TEST(EventBusSequenceLine, TryPublishLoopingAcrossRestartsFillsOneRingAndWaits)
 
   std::atomic<bool> quit{false};
   std::atomic<int> refused{0};
+  HangGuard guard([&]
+                  { return "claimed through " + std::to_string(bus->claimedThrough()) + ", " +
+                           std::to_string(refused) + " refused"; });
   std::vector<std::thread> publishers;
   for (int p = 0; p < kLoopers; ++p)
   {
@@ -2071,6 +2153,7 @@ TEST(EventBusSequenceLine, TryPublishLoopingAcrossRestartsFillsOneRingAndWaits)
   {
     SCOPED_TRACE(run);
     const uint64_t publishedBefore = bus->stats().published;
+    guard.at(run, "from start() to stop()");
     bus->start();
     const auto deadline = std::chrono::steady_clock::now() + kDeadline;
     // A sleep here would bring the stop() too late to meet the publishers.
@@ -2101,6 +2184,7 @@ TEST(EventBusSequenceLine, TryPublishLoopingAcrossRestartsFillsOneRingAndWaits)
   }
 
   quit = true;
+  guard.at(kRestarts, "in join()");
   for (auto& publisher : publishers)
   {
     publisher.join();
