@@ -426,6 +426,10 @@ fill model crosses; `underlying_prices` is the per-expiry forward used for
 pricing and moneyness, as opposed to `index_prices` (spot index); `bid_ivs` /
 `ask_ivs` are the vol at each touch. Returns the count written.
 
+Zero means no quote. A NaN or an infinite value raises `LrvxError`
+[`E_VAL_002`](../../errors/E_VAL_002.md) with its column and row, and nothing
+is written: fill the gaps with `fillna(0)` first.
+
 #### `flush()`
 
 Flush buffered data to disk. Raises `LrvxError`
