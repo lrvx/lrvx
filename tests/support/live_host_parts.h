@@ -24,6 +24,7 @@
 #include <functional>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -94,6 +95,7 @@ class HookedStrategy : public IStrategy
   std::function<void(const BookUpdateEvent&)> whenBook;
   std::function<void(const BarEvent&)> whenBar;
   std::function<void(const OrderEvent&)> whenOrder;
+  std::function<void(SymbolId, std::optional<Price>)> whenPositionSet;
 
   void emit(const Signal& signal) { _signals->onSignal(signal); }
   Quantity position(SymbolId symbol) const { return _positions->getPosition(symbol); }
@@ -108,6 +110,10 @@ class HookedStrategy : public IStrategy
   void onBookUpdate(const BookUpdateEvent& event) override { call(whenBook, event); }
   void onBar(const BarEvent& event) override { call(whenBar, event); }
   void onOrderEvent(const OrderEvent& event) override { call(whenOrder, event); }
+  void onPositionSet(SymbolId symbol, std::optional<Price> entry) override
+  {
+    call(whenPositionSet, symbol, entry);
+  }
 
  private:
   template <typename Hook, typename... Args>

@@ -19,6 +19,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "lrvx/execution/multi_execution_listener.h"
@@ -530,6 +531,55 @@ TEST_F(GroupedModeTest, ClosePositionFlagNoTagDoesNotCreate)
   tracker.onOrderFilled(makeOrder(2, 100, Side::SELL, 120.0, 3.0, false, true));
 
   EXPECT_EQ(tracker.groups().openPositionCount(), before);
+}
+
+TEST(SetPosition, TakesThePlaceOfWhatIsHeldAndRealizesNothing)
+{
+  constexpr SymbolId kHeld = 1;
+  for (const auto mode : {PositionAggregationMode::NET, PositionAggregationMode::PER_SIDE,
+                          PositionAggregationMode::GROUPED})
+  {
+    for (const double position : {4.0, -4.0, 0.0})
+    {
+      SCOPED_TRACE(testing::Message() << static_cast<int>(mode) << " to " << position);
+      MultiModePositionTracker tracker{1, mode};
+      tracker.openLong(kHeld, Price::fromDouble(100.0), Quantity::fromDouble(3.0));
+      tracker.closeLong(kHeld, Price::fromDouble(110.0), Quantity::fromDouble(1.0));
+      tracker.openLong(kHeld, Price::fromDouble(130.0), Quantity::fromDouble(1.0));
+      tracker.openShort(kHeld, Price::fromDouble(140.0), Quantity::fromDouble(0.5));
+      tracker.openLong(kHeld + 1, Price::fromDouble(7.0), Quantity::fromDouble(2.0));
+      const Price realized = tracker.getRealizedPnl(kHeld);
+      ASSERT_GT(realized.toDouble(), 0.0);
+      // So that the finished pair of before is not what is read after.
+      ASSERT_FALSE(tracker.positionSnapshot(kHeld).position.isZero());
+      std::vector<std::pair<SymbolId, Quantity>> heard;
+      tracker.onPositionChange(
+          [&](SymbolId symbol, const MultiModePositionTracker::PositionSnapshot& snap)
+          { heard.emplace_back(symbol, snap.netQty()); });
+
+      tracker.setPosition(kHeld, Quantity::fromDouble(position), Price::fromDouble(120.0));
+
+      std::vector expected{std::pair{kHeld, Quantity::fromDouble(position)}};
+      EXPECT_EQ(heard, expected);
+      const auto now = tracker.positionSnapshot(kHeld);
+      EXPECT_EQ(now.position, Quantity::fromDouble(position));
+      EXPECT_EQ(now.avgEntryPrice,
+                position != 0.0 ? std::optional(Price::fromDouble(120.0)) : std::nullopt);
+      EXPECT_EQ(tracker.getLongPosition(kHeld), Quantity::fromDouble(std::max(position, 0.0)));
+      EXPECT_EQ(tracker.getShortPosition(kHeld), Quantity::fromDouble(std::max(-position, 0.0)));
+      EXPECT_EQ(tracker.getRealizedPnl(kHeld), realized);
+      EXPECT_EQ(tracker.getPosition(kHeld + 1), Quantity::fromDouble(2.0));
+
+      tracker.setPosition(kHeld, Quantity{}, Price{});
+      tracker.setPosition(kHeld, Quantity{}, Price{});
+      if (position != 0.0)
+      {
+        expected.emplace_back(kHeld, Quantity{});
+      }
+      EXPECT_EQ(heard, expected);
+      EXPECT_EQ(tracker.getRealizedPnl(kHeld), realized);
+    }
+  }
 }
 
 TEST(PositionGroupTrackerTest, OpenAndClosePosition)

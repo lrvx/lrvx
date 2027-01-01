@@ -926,6 +926,210 @@ TEST(Runner, APositionIsSeededOnceAndOnlyForAnAttachedStrategy)
   EXPECT_EQ(positions->getPosition(other), quantity(1.0));
 }
 
+TEST(Runner, ThePositionOfTheAccountTakesThePlaceOfTheOneHeld)
+{
+  struct Case
+  {
+    double held;
+    double position;
+    double entry;
+    double expectedEntry;
+  };
+  for (const Case& c : std::vector<Case>{{2.0, 3.0, 120.0, 120.0},
+                                         {2.0, 0.5, 120.0, 120.0},
+                                         {2.0, 3.0, 0.0, 100.0},
+                                         {-2.0, -0.5, 0.0, 100.0},
+                                         {2.0, -3.0, 120.0, 120.0},
+                                         {-2.0, 3.0, 120.0, 120.0},
+                                         {2.0, -3.0, 0.0, 0.0},
+                                         {0.0, 3.0, 120.0, 120.0},
+                                         {0.0, -3.0, 0.0, 0.0},
+                                         {2.0, 2.0, 120.0, 120.0}})
+  {
+    SCOPED_TRACE(testing::Message() << c.held << " -> " << c.position << " at " << c.entry);
+    HookedStrategy strategy(1);
+    int heard = 0;
+    strategy.whenOrder = [&](const OrderEvent&)
+    { ++heard; };
+    Runner runner;
+    runner.addStrategy(strategy);
+    runner.seedPosition(strategy, kSymbol, quantity(c.held), price(100.0));
+    runner.start();
+
+    runner.correctPosition(strategy, kSymbol, quantity(c.position), price(c.entry));
+
+    const auto positions = runner.positionsOf(strategy);
+    EXPECT_EQ(positions->getPosition(kSymbol), quantity(c.position));
+    EXPECT_EQ(positions->getAverageEntryPrice(kSymbol), price(c.expectedEntry));
+    EXPECT_EQ(positions->getRealizedPnl(kSymbol), price(0.0));
+    EXPECT_EQ(heard, 0);
+  }
+}
+
+TEST(Runner, AStrategyIsToldOfAPositionOnceItHoldsIt)
+{
+  struct Told
+  {
+    SymbolId symbol;
+    Quantity position;
+    std::optional<Price> entry;
+
+    bool operator==(const Told&) const = default;
+  };
+  std::vector<Told> told;
+  HookedStrategy strategy(1);
+  strategy.whenPositionSet = [&](SymbolId symbol, std::optional<Price> entry)
+  { told.push_back({symbol, strategy.position(symbol), entry}); };
+  Runner runner;
+  runner.addStrategy(strategy);
+
+  runner.seedPosition(strategy, kSymbol, quantity(2.0), price(100.0));
+  runner.start();
+  const auto correct = [&](double position, double entry)
+  { runner.correctPosition(strategy, kSymbol, quantity(position), price(entry)); };
+  correct(3.0, 120.0);
+  // The side is the same, and the strategy knows its entry.
+  correct(1.0, 0.0);
+  correct(0.0, 0.0);
+  correct(-1.0, 0.0);
+
+  EXPECT_EQ(told, (std::vector<Told>{{kSymbol, quantity(2.0), price(100.0)},
+                                     {kSymbol, quantity(3.0), price(120.0)},
+                                     {kSymbol, quantity(1.0), std::nullopt},
+                                     {kSymbol, quantity(0.0), price(0.0)},
+                                     {kSymbol, quantity(-1.0), price(0.0)}}));
+}
+
+TEST(Runner, AfterACorrectionOfThePositionTheRealizedPnlIsWhatItWas)
+{
+  HookedStrategy strategy(1);
+  Runner runner;
+  runner.addStrategy(strategy);
+  runner.start();
+  runner.onOrderEvent(fillOf(orderIdOf(1, 1), kSymbol, Side::BUY, 2.0, 100.0));
+  runner.onOrderEvent(fillOf(orderIdOf(1, 2), kSymbol, Side::BUY, 1.0, 103.0));
+  runner.onOrderEvent(fillOf(orderIdOf(1, 3), kSymbol, Side::SELL, 1.0, 110.0));
+  const auto positions = runner.positionsOf(strategy);
+  const Price realized = positions->getRealizedPnl(kSymbol);
+  ASSERT_GT(realized, price(0.0));
+
+  runner.correctPosition(strategy, kSymbol, quantity(0.0), price(0.0));
+  EXPECT_EQ(positions->getPosition(kSymbol), quantity(0.0));
+  EXPECT_EQ(positions->getRealizedPnl(kSymbol), realized);
+
+  runner.onOrderEvent(fillOf(orderIdOf(1, 4), kSymbol, Side::BUY, 1.0, 120.0));
+  EXPECT_EQ(positions->getPosition(kSymbol), quantity(1.0));
+  EXPECT_EQ(positions->getAverageEntryPrice(kSymbol), price(120.0));
+}
+
+// The average entry of these two is cut to 0.00001234.
+TEST(Runner, ACorrectionRealizesNothingWhenTheEntryIsNoWholeStep)
+{
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    HookedStrategy strategy(1);
+    Runner runner;
+    runner.addStrategy(strategy);
+    runner.start();
+    runner.onOrderEvent(fillOf(orderIdOf(1, 1), kSymbol, side, 1e9, 0.00001234));
+    runner.onOrderEvent(fillOf(orderIdOf(1, 2), kSymbol, side, 2e9, 0.00001235));
+
+    runner.correctPosition(strategy, kSymbol, quantity(5e8), price(0.00001236));
+
+    const auto positions = runner.positionsOf(strategy);
+    EXPECT_EQ(positions->getRealizedPnl(kSymbol), price(0.0));
+    EXPECT_EQ(positions->getPosition(kSymbol), quantity(5e8));
+    EXPECT_EQ(positions->getAverageEntryPrice(kSymbol), price(0.00001236));
+  }
+}
+
+class EntryReader : public Strategy
+{
+ public:
+  EntryReader(SymbolId symbol, const SymbolRegistry& registry) : Strategy(1, symbol, registry) {}
+
+  using Strategy::ctx;
+
+  void start() override { entryAtStart = entry(); }
+
+  std::optional<Price> entry() const { return ctx().entryPrice; }
+
+  std::optional<Price> entryAtStart;
+};
+
+// What the strategy reads between two events, and what the next one leaves.
+TEST(Runner, TheEntryOfAPositionThatWasSetIsKnownAtOnce)
+{
+  SymbolRegistry registry;
+  const SymbolId symbol = registry.registerSymbol("TEST", "BTCUSDT");
+  EntryReader strategy(symbol, registry);
+  Runner runner;
+  runner.addStrategy(strategy);
+  runner.seedPosition(strategy, symbol, quantity(2.0), price(100.0));
+  // It may hold what it does not trade.
+  runner.seedPosition(strategy, symbol + 1, quantity(7.0), price(50.0));
+  EXPECT_EQ(strategy.ctx(symbol + 1).entryPrice, std::nullopt);
+  runner.start();
+  EXPECT_EQ(strategy.entryAtStart, price(100.0));
+  EXPECT_EQ(strategy.ctx().position, quantity(2.0));
+
+  struct Step
+  {
+    double position;
+    double entry;
+    std::optional<Price> expectedEntry;
+    uint32_t bars;
+  };
+  for (const Step& s : std::vector<Step>{{1.0, 120.0, price(120.0), 1},
+                                         {3.0, 125.0, price(125.0), 2},
+                                         {1.0, 0.0, price(125.0), 3},
+                                         {4.0, 0.0, price(125.0), 4},
+                                         {-1.0, 130.0, price(130.0), 1},
+                                         {0.0, 0.0, std::nullopt, 0},
+                                         {1.0, 90.0, price(90.0), 1}})
+  {
+    SCOPED_TRACE(testing::Message() << "to " << s.position << " at " << s.entry);
+    runner.correctPosition(strategy, symbol, quantity(s.position), price(s.entry));
+    EXPECT_EQ(strategy.entry(), s.expectedEntry);
+    EXPECT_EQ(strategy.ctx().position, quantity(s.position));
+
+    BarEvent bar{};
+    bar.symbol = symbol;
+    runner.onBar(bar);
+    EXPECT_EQ(strategy.entry(), s.expectedEntry);
+    EXPECT_EQ(strategy.ctx().barsInPosition, s.bars);
+  }
+}
+
+// Bought at 100 and 130 and sold once, it has the entry 115. The tracker says
+// 130: the first one was sold.
+TEST(Runner, ACorrectionWithoutAnEntryKeepsTheOneTheStrategyReads)
+{
+  SymbolRegistry registry;
+  const SymbolId symbol = registry.registerSymbol("TEST", "BTCUSDT");
+  EntryReader strategy(symbol, registry);
+  Runner runner;
+  runner.addStrategy(strategy);
+  runner.start();
+  runner.onOrderEvent(fillOf(orderIdOf(1, 1), symbol, Side::BUY, 1.0, 100.0));
+  runner.onOrderEvent(fillOf(orderIdOf(1, 2), symbol, Side::BUY, 1.0, 130.0));
+  runner.onOrderEvent(fillOf(orderIdOf(1, 3), symbol, Side::SELL, 1.0, 140.0));
+  ASSERT_EQ(strategy.entry(), price(115.0));
+
+  runner.correctPosition(strategy, symbol, quantity(2.0), price(0.0));
+  EXPECT_EQ(strategy.entry(), price(115.0));
+}
+
+TEST(Runner, ThePositionOfAStrategyThatIsNotAttachedIsNotCorrected)
+{
+  HookedStrategy attached(1);
+  HookedStrategy namesake(1);
+  Runner runner;
+  runner.addStrategy(attached);
+  EXPECT_THROW(runner.correctPosition(namesake, kSymbol, kOne, price(100.0)), std::invalid_argument);
+  EXPECT_EQ(runner.positionsOf(attached)->getPosition(kSymbol), quantity(0.0));
+}
+
 // A strategy that was refused for its id shares the id with the one that is
 // attached. Seeding it would move the other one's position.
 TEST(Runner, AStrategyThatSharesAnIdWithTheAttachedOneHasNoPositionsHere)

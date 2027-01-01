@@ -26,6 +26,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace lrvx
@@ -137,6 +138,29 @@ class MultiModePositionTracker : public IPositionManager
   void closeShort(SymbolId symbol, Price price, Quantity qty, uint16_t tag = 0)
   {
     applyExplicitFill(symbol, Side::BUY, price, qty, true, tag);
+  }
+
+  // Takes the place of all that is held in the symbol. No trade: the realized
+  // PnL stays as it is.
+  void setPosition(SymbolId symbol, Quantity position, Price avgEntry)
+  {
+    std::lock_guard<std::mutex> lock(_mutex);
+    const bool dropped = dropUnlocked(symbol);
+    if (position.isZero())
+    {
+      if (_onChange && dropped)
+      {
+        _onChange(symbol, snapshotUnlocked(symbol));
+      }
+      return;
+    }
+    Order order{};
+    order.id = _nextExplicitId++;
+    order.symbol = symbol;
+    order.side = position.raw() > 0 ? Side::BUY : Side::SELL;
+    order.price = avgEntry;
+    order.quantity = Quantity::fromRaw(std::abs(position.raw()));
+    applyFillInternal(order, order.quantity, precomputeFill(order, order.quantity));
   }
 
   PositionAggregationMode mode() const { return _mode; }
@@ -444,6 +468,44 @@ class MultiModePositionTracker : public IPositionManager
     applyFillInternal(order, qty, pc);
   }
 
+  // Returns whether anything was held.
+  bool dropUnlocked(SymbolId symbol)
+  {
+    if (_published)
+    {
+      _published->expire(symbol);
+    }
+    switch (_mode)
+    {
+      case PositionAggregationMode::NET:
+      {
+        auto& s = (*_netStates)[symbol];
+        s.lots.clear();
+        return std::exchange(s.cachedNetQty, 0) != 0;
+      }
+      case PositionAggregationMode::PER_SIDE:
+      {
+        auto& s = (*_perSideStates)[symbol];
+        s.longLots.clear();
+        s.shortLots.clear();
+        const int64_t longQty = std::exchange(s.cachedLongQty, 0);
+        const int64_t shortQty = std::exchange(s.cachedShortQty, 0);
+        return longQty != 0 || shortQty != 0;
+      }
+      case PositionAggregationMode::GROUPED:
+      {
+        const std::vector<PositionId> ids = openPositions(symbol);
+        for (const PositionId pid : ids)
+        {
+          // Closed where it was opened, a position realizes nothing.
+          _groups->closePosition(pid, _groups->getPosition(pid)->entryPrice);
+        }
+        return !ids.empty();
+      }
+    }
+    return false;
+  }
+
   // Blend the two sides into one entry price. Shared by
   // getAverageEntryPrice() and positionSnapshot() so there is one answer
   // rather than two that can drift apart.
@@ -671,21 +733,27 @@ class MultiModePositionTracker : public IPositionManager
     return remaining;
   }
 
-  // Close against every open position on this symbol, oldest first. Position
-  // ids are handed out in order, so sorting them is the arrival order.
-  int64_t closeAcrossSymbol(const Order& order, int64_t remaining)
+  // Oldest first: position ids are handed out in order, so sorting them is the
+  // arrival order.
+  std::vector<PositionId> openPositions(SymbolId symbol) const
   {
     std::vector<PositionId> ids;
-    // order: sorted below, before use -- see the comment above this method
+    // order: sorted below
     for (const auto& [pid, pos] : _groups->positions())
     {
-      if (!pos.closed && pos.symbol == order.symbol)
+      if (!pos.closed && pos.symbol == symbol)
       {
         ids.push_back(pid);
       }
     }
     std::sort(ids.begin(), ids.end());
-    for (auto pid : ids)
+    return ids;
+  }
+
+  // Close against every open position on this symbol, oldest first.
+  int64_t closeAcrossSymbol(const Order& order, int64_t remaining)
+  {
+    for (auto pid : openPositions(order.symbol))
     {
       if (remaining <= 0)
       {

@@ -279,6 +279,25 @@ class Strategy : public IStrategy
     onSymbolBar(c, ev);
   }
 
+  void onPositionSet(SymbolId sym, std::optional<Price> entry) override
+  {
+    if (!isSubscribed(sym))
+    {
+      return;
+    }
+    std::lock_guard<SymbolLock> owned(lockFor(sym));
+    auto& c = contextFor(sym);
+    if (!entry)
+    {
+      entry = c.entryPrice;
+    }
+    refreshPosition(c, sym);
+    if (entry && !c.position.isZero())
+    {
+      c.entryPrice = entry;
+    }
+  }
+
   void onOrderEvent(const OrderEvent& ev) override
   {
     if (_orderTracker == nullptr)

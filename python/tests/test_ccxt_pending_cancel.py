@@ -195,9 +195,10 @@ def test_a_placement_that_times_out_reports_the_cancel_it_cannot_send():
 
     broker, errors = _run(fake, script)
     assert _cancels(fake) == []
-    assert len(errors) == 2, errors
+    assert len(errors) == 3, errors
     assert "timed out" in errors[0][1]
-    assert "no ccxt order id tracked" in errors[1][1]
+    assert "the broker has stopped and does not look for it" in errors[1][1]
+    assert "no ccxt order id tracked" in errors[2][1]
     assert broker._pending_placements == {}
 
 
@@ -268,9 +269,10 @@ def test_an_answer_without_an_id_reports_the_cancel_it_cannot_send():
 
     broker, errors = _run(fake, script)
     assert _cancels(fake) == []
-    assert len(errors) == 2, errors
+    assert len(errors) == 3, errors
     assert "without an order id" in errors[0][1]
-    assert "no ccxt order id tracked" in errors[1][1]
+    assert "the broker has stopped and does not look for it" in errors[1][1]
+    assert "no ccxt order id tracked" in errors[2][1]
     assert broker._pending_placements == {}
 
 

@@ -11,6 +11,7 @@ was recognised by counting every positional parameter, defaults included, so
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import sys
 import warnings
@@ -140,6 +141,28 @@ def test_seed_position_refuses_a_strategy_of_another_runner_and_a_second_seed():
     with pytest.raises(ValueError, match="not attached"):
         runner.seed_position(stranger, btc, 1.0, 100.0)
     assert mine.position() == -3.0
+
+
+def test_correct_position_replaces_what_the_strategy_holds():
+    registry = lrvx.SymbolRegistry()
+    btc = registry.add_symbol("test", "BTC", 0.01)
+    runner = lrvx.Runner(registry, lambda signal: None)
+    mine, stranger = Holding([btc]), Holding([btc])
+    runner.add_strategy(mine)
+    runner.seed_position(mine, btc, -3.0, 100.0)
+    assert (mine.position(), mine.entry_price(btc)) == (-3.0, 100.0)
+    runner.correct_position(mine, btc, -1.0)
+    assert (mine.position(), mine.entry_price(btc)) == (-1.0, 100.0)
+    runner.correct_position(mine, btc, 2.0, 104.0)
+    assert (mine.position(), mine.entry_price(btc)) == (2.0, 104.0)
+    for number in (math.nan, math.inf, -math.inf):
+        for position, entry in ((number, 100.0), (1.0, number)):
+            with pytest.raises(ValueError, match="finite number for"):
+                runner.correct_position(mine, btc, position, entry)
+    with pytest.raises(ValueError, match="not attached"):
+        runner.correct_position(stranger, btc, 1.0, 100.0)
+    assert (mine.position(), mine.entry_price(btc)) == (2.0, 104.0)
+    assert mine.initial == []
 
 
 # ── the answer to an edit ────────────────────────────────────────────
