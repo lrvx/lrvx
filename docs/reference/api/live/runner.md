@@ -99,6 +99,29 @@ Report what the venue says about an order with `onOrderEvent()` (`reportOrderEve
 
 A reported status alone does not take the order off the host's record. Call `orderClosed()` for that.
 
+### Refused orders
+
+An order that a gate refuses, or that the executor has no call for, never reaches the venue. The strategy that sent it hears so in `onOrderEvent()`, as it would of a refusal by the venue:
+
+| Refused | `status` | The order in the event |
+|---------|----------|------------------------|
+| A new order | `REJECTED` | `order`, as it was sent. For an OCO, its first leg. |
+| A Modify of an order on record | `REPLACE_REJECTED` | `order` as it still works, `newOrder` as it would have become. |
+
+`rejectReason` is the token of what refused it: `kill_switch`, `order_validator`, `risk_manager` or `unsupported_by_executor`. No event follows a refused cancel, a refused liquidity signal or a Modify of an order that is not on record; those go to the [refusal handler](signal_path.md#refusals) only.
+
+The event never comes inside the emit. It comes after the callback that sent the order has returned:
+
+| | `Runner` | `LiveEngine` |
+|---|---|---|
+| Sent from a callback | Before the call that feeds the event, such as `onTrade()`, returns | On the strategy's order-event thread |
+| Sent from outside a callback | With the next event of any kind | The same, at once |
+| Sent from the event of another refused order | With the next event of any kind | With the next event of any kind |
+| Sent from the strategy's `start()` | Before `start()` of the host returns | The same |
+| Sent from the strategy's `stop()` | Once every strategy has stopped, while the executor still runs | The same |
+
+So a strategy that sends every refused order again is refused once for each event, and does not loop.
+
 ### Market data recorder
 
 ```cpp

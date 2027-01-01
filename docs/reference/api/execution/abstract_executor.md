@@ -76,6 +76,8 @@ cancelled: `cancelOrder` may name an order that is already closed.
 A refused signal is reported to the refusal handler of `Runner` and `LiveEngine`
 (`signals().setRefusalHandler`, a warning in the log without one) or to
 `BacktestRunner::setSignalDropHandler`, with the token `unsupported_by_executor`.
+A modify and an OCO are also answered by an order event to the strategy, see
+[Refused orders](../live/runner.md#refused-orders).
 
 ## OCO Orders
 

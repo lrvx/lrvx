@@ -11786,6 +11786,23 @@ def on_trade(self, ctx, trade):
         print("order", order_id, "went nowhere:", why)
 ```
 
+The strategy also hears of a refused order in `on_order_update`, after the callback that sent it has returned:
+
+| Refused | `event.status` | `event.reject_reason` |
+|---------|----------------|-----------------------|
+| A new order, an OCO as its first leg | `REJECTED` | `kill_switch`, `order_validator`, `risk_manager` or `unsupported_by_executor` |
+| `modify_order` of an order on record; the order works on as it was | `REPLACE_REJECTED` | the same |
+
+```python
+def on_order_update(self, ctx, event):
+    if event.status == "REJECTED" and event.reject_reason == "risk_manager":
+        self.waiting_for_room = True
+```
+
+No event follows a refused cancel, a refused liquidity signal or a `modify_order` of an unknown order that the runner refused: read `lrvx.last_error()` for those.
+
+An order sent again from the event of its refusal is put to the gates at once, and if it is refused too, the strategy hears so with the next market or order event. The same holds on a `Runner` without `threaded=True` for an order sent from outside a callback. So a strategy that retries every refused order does not loop.
+
 A `MarketDataRecorderHook` subclass overrides any of `on_trade(trade)`,
 `on_book_update(symbol, is_snapshot, bids, asks, ts_ns)`,
 `on_book_top(symbol, bid, ask, ts_ns)`, `on_start()` and `on_stop()`.
