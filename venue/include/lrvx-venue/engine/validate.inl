@@ -554,7 +554,8 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   if (o.peg != PegRef::None)
   {
     o.type = OrderType::LIMIT;  // a peg is a passive limit priced off the book
-    o.price = Price::fromRaw(pegTargetRaw(o.side, o.peg, o.pegOffsetRaw, o.id));
+    // With no price to stand at it gets zero, which validate() refuses.
+    o.price = Price::fromRaw(pegTargetRaw(o.side, o.peg, o.pegOffsetRaw, o.id).value_or(0));
   }
   if (isConditional(o.type))
   {

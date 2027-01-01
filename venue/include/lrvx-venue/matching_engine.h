@@ -547,8 +547,12 @@ class MatchingEngine
   // engine/expiry_pegs.inl
   void expireOrders();
   std::optional<Price> bestQuoted(Side side, std::optional<OrderId> self = {}) const;
-  int64_t pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw, OrderId self) const;
+  std::optional<int64_t> pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw,
+                                      OrderId self) const;
   void repeg();
+  void repricePegs(const std::vector<OrderId>& ids, std::vector<OrderId>& waiting, bool last);
+  void repricePeg(RestingOrder o, Price price);
+  void dropPeg(const RestingOrder& o, CancelReason reason);
   void processOco();
   void cancelOcoSibling(OrderId id);
 
