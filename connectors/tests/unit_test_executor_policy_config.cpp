@@ -27,9 +27,11 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -93,6 +95,25 @@ struct HyperliquidBase
   }
 };
 
+// The same signature for everything.
+class SameSignature final : public hl::ISigner
+{
+ public:
+  std::string address() const override { return "0x00000000000000000000000000000000000000aa"; }
+
+  std::optional<hl::HlSig> signL1(std::string_view, uint64_t, std::optional<std::string_view>,
+                                  std::optional<uint64_t>, bool) override
+  {
+    return hl::HlSig{"0x01", "0x02", 28};
+  }
+
+  std::optional<hl::HlSig> signUserSigned(std::string_view, std::string_view,
+                                          std::span<const hl::TypedField>) override
+  {
+    return std::nullopt;
+  }
+};
+
 struct HyperliquidClientsRoute : HyperliquidBase
 {
   template <typename Policies>
@@ -110,7 +131,7 @@ struct HyperliquidClientsRoute : HyperliquidBase
     options.timeout = std::move(timeout);
     return std::make_unique<HyperliquidOrderExecutorT<Policies>>(
         std::make_shared<hl::ExchangeClient>(shared, "https://venue.invalid",
-                                             hl::makeDaemonSigner("0x01"), false),
+                                             std::make_shared<SameSignature>(), false),
         std::make_shared<hl::InfoClient>(shared, "https://venue.invalid"), &registry, &tracker,
         logger(), std::move(options));
   }
@@ -300,42 +321,50 @@ TEST(TimeoutsOfAnExecutor, NoConfigTakesTheDefaults)
       });
   SymbolRegistry registry;
   OrderTracker tracker;
-  std::vector<std::unique_ptr<IOrderExecutor>> executors;
-  executors.push_back(BybitRoute::make<WithTimeout>(venue, registry, tracker));
-  executors.push_back(BybitRoute::make<FullPolicies>(venue, registry, tracker, tenPerSecond()));
-  executors.push_back(BitgetRoute::make<WithTimeout>(venue, registry, tracker));
-  executors.push_back(BitgetRoute::make<FullPolicies>(venue, registry, tracker, tenPerSecond()));
-  executors.push_back(HyperliquidClientsRoute::make<WithTimeout>(venue, registry, tracker));
-  executors.push_back(HyperliquidUrlRoute::make<WithTimeout>(venue, registry, tracker));
   SymbolInfo btc;
   btc.exchange = "hyperliquid";
   btc.symbol = "BTC";
-  const std::array symbols{registerBtc(registry, "bybit"), registerBtc(registry, "bitget"),
-                           registry.registerSymbol(btc)};
+  const SymbolId onBybit = registerBtc(registry, "bybit");
+  const SymbolId onBitget = registerBtc(registry, "bitget");
+  const SymbolId onHyperliquid = registry.registerSymbol(btc);
 
-  for (std::size_t i = 0; i < executors.size(); ++i)
+  auto bybit = BybitRoute::make<WithTimeout>(venue, registry, tracker);
+  auto bybitFull = BybitRoute::make<FullPolicies>(venue, registry, tracker, tenPerSecond());
+  auto bitget = BitgetRoute::make<WithTimeout>(venue, registry, tracker);
+  auto bitgetFull = BitgetRoute::make<FullPolicies>(venue, registry, tracker, tenPerSecond());
+  // The constructor that takes an address signs in another process, hl_signerd;
+  // it sets its timeouts up in the same place.
+  auto hyperliquid = HyperliquidClientsRoute::make<WithTimeout>(venue, registry, tracker);
+
+  OrderId last = 0;
+  const auto sendAndCancel = [&](auto& executor, SymbolId symbol)
   {
     Order order;
-    order.id = i + 1;
-    order.symbol = symbols[i / 2];
+    order.id = ++last;
+    order.symbol = symbol;
     order.side = Side::BUY;
     order.type = OrderType::LIMIT;
     order.price = Price::fromDouble(60000);
     order.quantity = Quantity::fromDouble(0.01);
-    executors[i]->submitOrder(order);
-    executors[i]->cancelOrder(order.id);
-  }
-  for (std::size_t i = 0; i < executors.size(); ++i)
+    executor.submitOrder(order);
+    executor.cancelOrder(order.id);
+  };
+  sendAndCancel(*bybit, onBybit);
+  sendAndCancel(*bybitFull, onBybit);
+  sendAndCancel(*bitget, onBitget);
+  sendAndCancel(*bitgetFull, onBitget);
+  sendAndCancel(*hyperliquid, onHyperliquid);
+
+  for (OrderId id = 1; id <= last; ++id)
   {
     const std::string line =
-        "Rejecting timed out order: orderId=" + std::to_string(i + 1) + " op=cancel";
+        "Rejecting timed out order: orderId=" + std::to_string(id) + " op=cancel";
     EXPECT_TRUE(eventually(
         [&]
         {
           return log.mentioning(log.warnings(), line) == 1;
         },
-        seconds(10)))
+        std::chrono::seconds(10)))
         << line;
   }
-  executors.clear();
 }
