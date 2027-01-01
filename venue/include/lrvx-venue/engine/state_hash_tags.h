@@ -54,6 +54,8 @@ inline constexpr uint64_t kPostOnlyOrder = 0xB00F;      // a book order's post-o
 inline constexpr uint64_t kAccountRiskLimits = 0xB010;  // one account's own caps
 inline constexpr uint64_t kStpGroup = 0xB011;           // one account's firm STP group
 inline constexpr uint64_t kMmpFills = 0xB012;           // one account's MMP window fills
+inline constexpr uint64_t kRenamedOrder = 0xB013;       // one order an amend gave a new name
+inline constexpr uint64_t kAuctionMarket = 0xB014;      // one market order an auction collected
 
 // Every marker above, in the order they are declared. A new section adds its
 // constant AND its entry here; the test walks this and nothing else, so a
@@ -62,6 +64,6 @@ inline constexpr uint64_t kAll[] = {
     kRestingOrder, kStop, kPeg, kHold, kPosition,
     kMmpConfig, kClOrdIdAccount, kBalance, kReservation, kSessionClosed,
     kFunding, kOrderStp, kAdmissionProfile, kSessionDelisted, kPostOnlyOrder,
-    kAccountRiskLimits, kStpGroup, kMmpFills};
+    kAccountRiskLimits, kStpGroup, kMmpFills, kRenamedOrder, kAuctionMarket};
 
 }  // namespace lrvx::venue::hash_tags

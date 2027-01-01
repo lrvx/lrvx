@@ -142,15 +142,7 @@ void MatchingEngine<Book>::cancelEntireBook(CancelReason reason)
   }
   for (OrderId id : stops_.ids())
   {
-    const uint64_t acct = stops_.accountOf(id);
-    const uint64_t clOrd = stops_.clientOrderIdOf(id);
-    // Captured before stops_.cancel() below erases the entry.
-    const Quantity stopQty = stops_.quantityOf(id);
-    if (stops_.cancel(id))
-    {
-      releaseReservation(id);
-      sink_(OrderCanceled{id, cfg_.id, reason, acct, clOrd, stopQty, Quantity{}});
-    }
+    cancelPendingStop(id, reason);
   }
 }
 
@@ -270,25 +262,120 @@ void MatchingEngine<Book>::openContinuous()
 }
 
 // Explicit uncross without changing session mode (closing auction, etc.).
+//
+// One pass clears the book at the price it computed from the depth it saw.
+// Self-trade prevention and the fill-time risk limits then take some of that
+// depth away without printing it, so the orders left behind can still cross,
+// at a price the pass was not run at. Another pass prices what is left. Every
+// pass over a crossed book prints, pulls or trims at least one order, which is
+// what ends the loop.
 template <class Book>
 void MatchingEngine<Book>::runAuction()
 {
+  while (uncrossPass())
+  {
+  }
+  cancelAuctionMarket();
+}
+
+// A market order is worth what the uncross finds for it and no more. Left on
+// the book, the rest of it would trade in continuous trading at the edge of the
+// band, a price its owner never named.
+template <class Book>
+void MatchingEngine<Book>::cancelAuctionMarket()
+{
+  const std::vector<OrderId> left(auctionMarket_.begin(), auctionMarket_.end());
+  auctionMarket_.clear();
+  for (const OrderId id : left)
+  {
+    const auto ro = book_.cancel(id);
+    if (!ro)
+    {
+      continue;
+    }
+    releaseReservation(id);
+    forgetOrder(id);
+    sink_(OrderCanceled{id, cfg_.id, CancelReason::MarketResidual, ro->accountId, ro->clientOrderId,
+                        ro->leaves + ro->hidden, ro->cumQty});
+  }
+}
+
+// Where a market order waits for the uncross: at the edge of the band, ahead of
+// everything that names a price. Its funds are reserved at that edge, which is
+// why it is also the worst price the order can get. With no band a sale waits
+// at zero, and a purchase at the price it was funded at. One that names none, or
+// one below zero, waits at zero too, and uncrossPass() puts it ahead of the rest.
+template <class Book>
+Price MatchingEngine<Book>::marketRestPrice(Side side, Price named) const
+{
+  const Price highest = cfg_.maxPrice.isZero() ? std::max(named, Price{}) : cfg_.maxPrice;
+  return book_.farthest(side, side == Side::BUY ? highest : cfg_.minPrice);
+}
+
+// The levels of `side`, best first, without the market orders of the auction:
+// the prices somebody asked for. A peg with nothing to follow and no band to stop
+// it can stand at zero or below, and nobody can ask for that.
+template <class Book>
+void MatchingEngine<Book>::quotedLevels(Side side, std::vector<std::pair<Price, Quantity>>& out) const
+{
+  book_.levels(side, out);
+  for (const OrderId id : auctionMarket_)
+  {
+    const RestingOrder* o = book_.find(id);
+    if (o == nullptr || o->side != side)
+    {
+      continue;
+    }
+    const auto level = std::find_if(out.begin(), out.end(), [&](const auto& l)
+                                    { return l.first == o->price; });
+    level->second -= o->leaves + o->hidden;
+  }
+  std::erase_if(out, [](const auto& l)
+                { return l.second.isZero() || l.first.raw() <= 0; });
+}
+
+// False once nothing crosses: there was no price to clear at.
+template <class Book>
+bool MatchingEngine<Book>::uncrossPass()
+{
+  const auto topBid = book_.bestBid();
+  const auto topAsk = book_.bestAsk();
+  if (!topBid || !topAsk || (*topBid < *topAsk && auctionMarket_.empty()))
+  {
+    return false;
+  }
   std::vector<std::pair<Price, Quantity>> bids;
   std::vector<std::pair<Price, Quantity>> asks;
   book_.levels(Side::BUY, bids);
   book_.levels(Side::SELL, asks);
-  if (bids.empty() || asks.empty())
+  // Purchases that would pay any price: market orders with no band to hold
+  // them. They rest at zero, below every other bid, and are matched first.
+  std::vector<OrderId> anyPrice;
+  Quantity anyPriceQty{};
+  if (!auctionMarket_.empty() && std::any_of(bids.begin(), bids.end(), [](const auto& l)
+                                             { return l.first.isZero(); }))
   {
-    return;
+    book_.forEachOrder([&](const RestingOrder& o)
+                       {
+      if (o.side == Side::BUY && o.price.isZero() && auctionMarket_.contains(o.id))
+      {
+        anyPrice.push_back(o.id);
+        anyPriceQty += o.leaves + o.hidden;
+      } });
   }
-  // Candidate prices = every distinct order price. Pick the one maximizing
-  // executable volume; tie-break on smallest demand/supply imbalance.
+  // Candidate prices = every distinct price an order names: a market order adds
+  // its volume, not a price. Pick the one maximizing executable volume;
+  // tie-break on smallest demand/supply imbalance.
+  std::vector<std::pair<Price, Quantity>> quotedBids;
+  std::vector<std::pair<Price, Quantity>> quotedAsks;
+  quotedLevels(Side::BUY, quotedBids);
+  quotedLevels(Side::SELL, quotedAsks);
   std::vector<Price> cands;
-  for (const auto& b : bids)
+  for (const auto& b : quotedBids)
   {
     cands.push_back(b.first);
   }
-  for (const auto& a : asks)
+  for (const auto& a : quotedAsks)
   {
     cands.push_back(a.first);
   }
@@ -298,6 +385,15 @@ void MatchingEngine<Book>::runAuction()
                           [](Price x, Price y)
                           { return x.raw() == y.raw(); }),
               cands.end());
+  // Market orders alone name no price, and between the best quotes the volume
+  // does not choose one. The last trade does when it is there: tried after the
+  // quotes, so a tie stays with them.
+  if (!auctionMarket_.empty() && hasLast_ && priceRefusal(lastPrice_) == RejectReason::None &&
+      (quotedBids.empty() || quotedBids.front().first < lastPrice_) &&
+      (quotedAsks.empty() || lastPrice_ < quotedAsks.front().first))
+  {
+    cands.push_back(lastPrice_);
+  }
 
   bool have = false;
   Price bestP{};
@@ -305,7 +401,7 @@ void MatchingEngine<Book>::runAuction()
   __int128 bestImb = 0;
   for (Price p : cands)
   {
-    Quantity dem{};
+    Quantity dem = anyPriceQty;
     for (const auto& b : bids)
     {
       if (!(b.first < p))
@@ -341,20 +437,27 @@ void MatchingEngine<Book>::runAuction()
   }
   if (!have)
   {
-    return;
+    return false;
   }
 
   // Uncross at bestP: repeatedly match best bid vs best ask, all at bestP.
   const Price P = bestP;
+  size_t next = 0;  // into anyPrice
   while (true)
   {
-    RestingOrder* bid = book_.peekBest(Side::BUY);
-    RestingOrder* ask = book_.peekBest(Side::SELL);
-    if (bid == nullptr || ask == nullptr || bid->price < P || P < ask->price)
+    while (next < anyPrice.size() && !book_.contains(anyPrice[next]))
+    {
+      ++next;
+    }
+    const bool paysAny = next < anyPrice.size();
+    const RestingOrder* bid = paysAny ? book_.find(anyPrice[next]) : book_.peekBest(Side::BUY);
+    const RestingOrder* ask = book_.peekBest(Side::SELL);
+    if (bid == nullptr || ask == nullptr || (bid->price < P && !paysAny) || P < ask->price)
     {
       break;
     }
     Quantity fill = (bid->leaves < ask->leaves) ? bid->leaves : ask->leaves;
+    const Quantity bShown = bid->leaves;
     const OrderId bidId = bid->id;
     const OrderId askId = ask->id;
     const uint64_t bAcct = bid->accountId;
@@ -373,8 +476,7 @@ void MatchingEngine<Book>::runAuction()
     // is carrying it out against the book.
     if (stpScope(bAcct) == stpScope(aAcct))
     {
-      const StpState::AuctionVerdict v =
-          StpState::auctionVerdict(stpOf(bidId), stpOf(askId));
+      StpState::AuctionVerdict v = StpState::auctionVerdict(stpOf(bidId), stpOf(askId));
       if (v.engaged)
       {
         // A verdict that engages has to name what to do about the pair, and
@@ -393,8 +495,16 @@ void MatchingEngine<Book>::runAuction()
         // carries, so the owner sees it on its own stream.
         if (!v.decrement && !v.cancelBid && !v.cancelAsk)
         {
-          cancelForStp(bidId, bAcct);
-          cancelForStp(askId, aAcct);
+          v.cancelBid = true;
+          v.cancelAsk = true;
+        }
+        // Open last-look holds go first, as on every path that removes or
+        // reshapes an order. A hold returns its quantity to the book, so the
+        // pair is read again.
+        const bool bidHeld = (v.decrement || v.cancelBid) && resolveHoldsFor(bidId);
+        const bool askHeld = (v.decrement || v.cancelAsk) && resolveHoldsFor(askId);
+        if (bidHeld || askHeld)
+        {
           continue;
         }
         if (v.decrement)
@@ -430,6 +540,10 @@ void MatchingEngine<Book>::runAuction()
         // Nothing this pair may trade: pull the blocked leg so the uncross
         // moves on to the next order at this price (and terminates).
         const OrderId blocked = lim.makerBlocked ? askId : bidId;
+        if (resolveHoldsFor(blocked))
+        {
+          continue;  // its holds returned quantity to the book: read the pair again
+        }
         const uint64_t blockedAcct = lim.makerBlocked ? aAcct : bAcct;
         const uint64_t blockedClOrd = lim.makerBlocked ? aClOrd : bClOrd;
         const Quantity blockedLeaves = lim.makerBlocked ? aLeavesTotal : bLeavesTotal;
@@ -446,6 +560,13 @@ void MatchingEngine<Book>::runAuction()
     emit_(Trade{++tradeSeq_, cfg_.id, P, fill, askId, bidId, Side::BUY, aAcct, bAcct});
     book_.consumeById(bidId, fill);
     book_.consumeById(askId, fill);
+    // An iceberg that has sold its peak goes behind the others, as it does on a
+    // level of the book.
+    if (fill == bShown && next < anyPrice.size() && anyPrice[next] == bidId && book_.contains(bidId))
+    {
+      anyPrice.push_back(bidId);
+      ++next;
+    }
     const RestingOrder* b2 = book_.find(bidId);
     const RestingOrder* a2 = book_.find(askId);
     const Quantity bl = b2 ? Quantity::fromRaw(b2->leaves.raw() + b2->hidden.raw()) : Quantity{};
@@ -463,6 +584,7 @@ void MatchingEngine<Book>::runAuction()
     emit_(OrderExecuted{askId, cfg_.id, fill, al, false, al.isZero(), P, aDisp, aAcct, aClOrd,
                         aCumAfter});
   }
+  return true;
 }
 
 }  // namespace lrvx::venue

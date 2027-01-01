@@ -256,13 +256,21 @@ bool MatchingEngine<Book>::applyRestoreOrder(const RestoreOrder& r)
     return false;
   }
   trackResting(r.id, r.accountId, STPMode::None);  // set by the RestoreOrderStp that follows
+  if (r.renamed)
+  {
+    names_.rename(r.id, r.accountId, r.clientOrderId);
+  }
+  if (r.auctionMarket)
+  {
+    auctionMarket_.insert(r.id);
+  }
   if (static_cast<bool>(r.expiryNs))
   {
     expiry_.set(r.id, r.expiryNs);
   }
   if (r.ocoGroup > 0)
   {
-    oco_.link(r.id, r.ocoGroup);
+    oco_.link(r.id, r.accountId, r.ocoGroup);
   }
   // Buying power is NOT re-derived here: the order's exact reservation
   // arrives as its own RestoreReservation record (live amounts are
@@ -280,7 +288,7 @@ bool MatchingEngine<Book>::applyRestoreStop(const RestoreStop& r)
   }
   if (r.order.ocoGroup > 0)
   {
-    oco_.link(r.order.id, r.order.ocoGroup);  // a parked stop keeps its OCO link
+    oco_.link(r.order.id, r.order.accountId, r.order.ocoGroup);  // a parked stop keeps its OCO link
   }
   // No processTriggers: a restore is not a market event; an in-the-money
   // stop at write time would already have fired live.
@@ -331,6 +339,14 @@ bool MatchingEngine<Book>::applyRestoreHeld(const RestoreHeld& r)
   if (r.makerTracked)
   {
     trackResting(h.maker, h.makerAccount, stpOf(h.maker));
+  }
+  if (r.makerRenamed)
+  {
+    names_.rename(h.maker, h.makerAccount, h.makerClientOrderId);
+  }
+  if (r.takerRenamed)
+  {
+    names_.rename(h.taker, h.takerAccount, h.takerClientOrderId);
   }
   return true;
 }

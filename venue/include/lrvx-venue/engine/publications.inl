@@ -98,18 +98,22 @@ void MatchingEngine<Book>::decrementForStp(OrderId id, Quantity by)
   {
     return;
   }
-  const uint64_t acct = r->accountId;
+  const RestingOrder before = *r;
   // Displayed peak plus hidden reserve: the auction decrement measures what
   // the order holds, exactly as the continuous one does.
-  const int64_t fromRaw = r->leaves.raw() + r->hidden.raw();
+  const int64_t fromRaw = before.leaves.raw() + before.hidden.raw();
   const int64_t toRaw = fromRaw - by.raw();
   if (toRaw <= 0)
   {
-    cancelForStp(id, acct);
+    cancelForStp(id, before.accountId);
     return;
   }
-  book_.reduceTotal(id, Quantity::fromRaw(toRaw));
+  const Quantity trimmedTo = Quantity::fromRaw(toRaw);
+  book_.reduceTotal(id, trimmedTo);
   releaseReservationPro(id, fromRaw, toRaw);
+  sink_(OrderModified{id, cfg_.id, before.price, trimmedTo, true, before.accountId,
+                      before.clientOrderId, before.cumQty,
+                      trimmedTo < before.leaves ? trimmedTo : before.leaves});
 }
 
 // Every path that puts an order on the book comes through here, and the STP
@@ -127,14 +131,42 @@ void MatchingEngine<Book>::forgetOrder(OrderId id)
 {
   // The component drops the tracking and says whether the id was tracked at
   // all; the STP mode and the rest of the per-order state are the engine's.
-  if (!pub_.forget(id))
+  if (pub_.forget(id))
   {
-    return;
+    dropRecords(id);
   }
+  else
+  {
+    // A taker that last look holds whole is not tracked after a restore, and
+    // it can have been renamed.
+    forgetName(id);
+  }
+}
+
+// While a part of the order is held its owner can still call that part off, by
+// the name the order goes by. cleanupOrderIfDone() comes back for the name.
+template <class Book>
+void MatchingEngine<Book>::forgetName(OrderId id)
+{
+  if (names_.renamed(id) && !hasHoldsFor(id))
+  {
+    names_.forget(id);
+  }
+}
+
+// What the engine keeps about an order outside the book and the index above.
+// An order id is free again once its order is gone, so a deadline, an OCO
+// membership or a name left behind would act on whatever order takes the id
+// next.
+template <class Book>
+void MatchingEngine<Book>::dropRecords(OrderId id)
+{
   expiry_.erase(id);
   oco_.unlink(id);
   pegs_.erase(id);
   stp_.forget(id);
+  auctionMarket_.erase(id);
+  forgetName(id);
 }
 
 // Free the reservation covering the quantity an order just lost. Any path
@@ -168,6 +200,36 @@ void MatchingEngine<Book>::cancelAllForAccount(uint64_t account, CancelReason re
                            ro->cumQty);
     }
   }
+  // The stops go too. One left behind fires later and trades for an account
+  // that was told it has nothing working -- after a liquidation it opens a
+  // position again.
+  for (OrderId id : stops_.idsOf(account))
+  {
+    cancelPendingStop(id, reason);
+  }
+}
+
+// Take a conditional order out before it triggers, whatever the reason, and
+// tell its owner. False if no such order is waiting.
+//
+// A waiting stop holds no reservation and has filled nothing, so its whole
+// quantity is what the cancel leaves. The owner comes from the stop book: only
+// orders that rest are in the publications index.
+template <class Book>
+bool MatchingEngine<Book>::cancelPendingStop(OrderId id, CancelReason reason,
+                                             uint64_t requestClientOrderId)
+{
+  // Read before cancel() erases the entry.
+  const uint64_t acct = stops_.accountOf(id);
+  const uint64_t clOrd = stops_.clientOrderIdOf(id);
+  const Quantity qty = stops_.quantityOf(id);
+  if (!stops_.cancel(id))
+  {
+    return false;
+  }
+  dropRecords(id);
+  pub_.publishCanceled(id, reason, acct, clOrd, qty, Quantity{}, requestClientOrderId);
+  return true;
 }
 
 template <class Book>

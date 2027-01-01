@@ -15,6 +15,7 @@
 #include "lrvx-venue/messages.h"
 
 #include "lrvx/book/resting_order.h"
+#include "lrvx/util/memory/id_map.h"
 
 #include <algorithm>
 #include <atomic>
@@ -47,7 +48,9 @@ struct Held
   // the last print, which is a stale quote, not a move.
   int64_t refAtHoldRaw{0};
   // Captured at hold time so a reject can route the taker residual by its
-  // TIF and rebuild either leg if it was fully held out of the book.
+  // TIF and rebuild either leg if it was fully held out of the book. The
+  // remainder of the order may be canceled while the hold is open; this is IOC
+  // from then on (endTaker()).
   TimeInForce takerTif{TimeInForce::GTC};
   OrderType takerType{OrderType::LIMIT};
   Price takerPrice{};
@@ -61,17 +64,24 @@ struct Held
   // submitter does.
   uint64_t makerClientOrderId{0};
   uint64_t takerClientOrderId{0};
-  // Each leg's CONFIRMED cumulative fill as of the moment this hold
-  // opened -- the maker's RestingOrder::cumQty and the taker's running total
-  // within its own crossing sweep, both read BEFORE this hold's own qty is
-  // reserved out of the book (create()). FillHeld/FillRejected report the
-  // taker's value as FIX 14 (CumQty); both values are also what a reject
-  // that rebuilds a leg fully off the book restores onto it, since the
-  // book's own real-fill bookkeeping (fillBest/consumeById) optimistically
-  // bumps RestingOrder::cumQty at hold-creation time, before the maker's
-  // decision is known.
+  // Each leg's CONFIRMED cumulative fill: what the order has traded, never
+  // what sits in a hold. Kept current for as long as the hold is open -- a
+  // fill printed outside it (onFill()) and an accepted sibling hold (resolve())
+  // both move it -- so every report about the order states one running total.
+  //
+  // The book states something else for a maker. Its fill bookkeeping
+  // (fillBest/consumeById) counts a held quantity in RestingOrder::cumQty
+  // when the hold opens, before the decision is known, so for any order
+  //   RestingOrder::cumQty == confirmed + heldAsMaker(order).
   Quantity makerCumQtyAtHold{};
   Quantity takerCumQtyAtHold{};
+
+  // Whether what a refused hold gives back goes on the book.
+  bool takerCanRest() const
+  {
+    return takerType == OrderType::LIMIT &&
+           (takerTif == TimeInForce::GTC || takerTif == TimeInForce::GTD);
+  }
 };
 
 // The venue knobs a hold reads. Fetched from the host on use rather than
@@ -111,6 +121,10 @@ concept LastLookHost =
       // False: the book would not take it (no room, or a price with no level),
       // and the caller owes its owner a cancel rather than a silent loss.
       { h.reinsertTail(side, order) } -> std::same_as<bool>;
+      // Count a confirmed fill on an order that may still rest; nothing to do
+      // when it does not. The aggressor's remainder needs it: its held
+      // quantity never went through the book.
+      h.addFilled(id, q);
       // Reports about holds and about the legs a reject restores.
       h.publish(ev);
       // The sink the engine wraps to track its own last price -- a printed
@@ -180,39 +194,22 @@ class LastLook
 
   // Any open hold naming this order as maker or taker? An id under a live
   // hold is still live even when the order is fully out of the book.
-  bool referencesOrder(OrderId id) const
-  {
-    if (held_.empty())
-    {
-      return false;
-    }
-    // order: not observable -- a predicate scan, first match wins
-    for (const auto& [hid, h] : held_)
-    {
-      (void)hid;
-      if (h.maker == id || h.taker == id)
-      {
-        return true;
-      }
-    }
-    return false;
-  }
+  bool referencesOrder(OrderId id) const { return legs_.contains(id); }
 
   // How much of this order's quantity is sitting in open holds -- the slice
   // whose reservation must survive a cancel of the rest.
   Quantity heldQtyFor(OrderId id) const
   {
-    Quantity total{};
-    // order: not observable -- Quantity sum of the held slices
-    for (const auto& [hid, h] : held_)
-    {
-      (void)hid;
-      if (h.maker == id || h.taker == id)
-      {
-        total += h.qty;
-      }
-    }
-    return total;
+    const Leg* const leg = legs_.find(id);
+    return leg == nullptr ? Quantity{} : leg->asMaker + leg->asTaker;
+  }
+
+  // The part of heldQtyFor that was taken off this order while it rested --
+  // what the book has already counted as filled (see Held).
+  Quantity heldAsMaker(OrderId id) const
+  {
+    const Leg* const leg = legs_.find(id);
+    return leg == nullptr ? Quantity{} : leg->asMaker;
   }
 
   // Per-maker last-look conduct.
@@ -244,7 +241,37 @@ class LastLook
   // Holds refused by the venue's own tolerance rather than by the maker.
   uint64_t toleranceRejected() const noexcept { return toleranceRejected_; }
 
+  // A fill that printed outside any hold: the rest of the same sweep, a
+  // resting remainder, an auction. The matcher and the auction describe the
+  // order as the book has it, and a held quantity is not in the book: it is
+  // still outstanding, and it has not traded. So an order with open holds is
+  // reported here with that quantity in LeavesQty and out of CumQty, and is
+  // never complete -- a refused hold brings it back. The displayed size is the
+  // book's own and stays as it is.
+  OrderExecuted onFill(const OrderExecuted& x)
+  {
+    OrderExecuted r = x;
+    if (const Leg* const leg = legs_.find(x.id); leg != nullptr)
+    {
+      r.leavesQty = x.leavesQty + leg->asMaker + leg->asTaker;
+      r.complete = false;
+      r.cumQty = x.cumQty - leg->asMaker;
+      setConfirmed(x.id, r.cumQty);
+    }
+    return r;
+  }
+
   // ---- the hold lifecycle ----------------------------------------------
+
+  // An aggressor in the middle of its matching pass, and what it has left to
+  // trade. A hold of its own refused before the pass is over returns here: the
+  // order is not on the book yet, and where its remainder goes is decided once,
+  // when the pass ends.
+  struct Sweep
+  {
+    OrderId taker{};
+    Quantity& leaves;
+  };
 
   template <LastLookHost Host>
   void create(Host& host, const RestingOrder& maker, Quantity fill, const NewOrder& taker,
@@ -279,13 +306,14 @@ class LastLook
     h.makerClientOrderId = maker.clientOrderId;
     h.takerClientOrderId = taker.clientOrderId;
     h.takerReduceOnly = taker.reduceOnly;
-    // Each leg's confirmed cumQty as of right now -- maker.cumQty is
-    // the RestingOrder's running total BEFORE this fill (the book has not
-    // mutated it yet; that happens in the caller, after this call returns),
-    // and takerCumSoFar is the caller's own running total for this sweep.
-    h.makerCumQtyAtHold = maker.cumQty;
+    // The book has not counted this fill yet (that happens in the caller,
+    // after this call returns), but it has counted the holds already open on
+    // the maker. takerCumSoFar is the caller's own running total for the
+    // sweep, real fills only.
+    h.makerCumQtyAtHold = maker.cumQty - heldAsMaker(maker.id);
     h.takerCumQtyAtHold = takerCumSoFar;
     held_[id] = h;
+    addLegs(h);
     fresh_.push_back(id);
     open_.store(held_.size(), std::memory_order_relaxed);
     // Called BEFORE the matcher reserves the qty out of the book, so the
@@ -396,10 +424,12 @@ class LastLook
   // or reshapes its reservation (cancel/modify/quote-replace/expiry/OCO/peg):
   // a hold left behind would let a later accept settle with no backing
   // reservation (unchecked debit -> conservation breach).
+  //
+  // `sweep` is the matching pass this is called from, if it is called from one.
   template <LastLookHost Host>
-  void rejectFor(Host& host, OrderId id)
+  void rejectFor(Host& host, OrderId id, Sweep* sweep = nullptr)
   {
-    if (held_.empty())
+    if (!referencesOrder(id))
     {
       return;
     }
@@ -412,7 +442,27 @@ class LastLook
         due.push_back(hid);
       }
     }
-    rejectAllOf(host, due);
+    rejectAllOf(host, due, sweep);
+  }
+
+  // The remainder of this aggressor was canceled, and its owner told so. What a
+  // refused hold gives back is part of the same remainder: it is canceled too,
+  // whatever the order's own time in force.
+  void endTaker(OrderId id)
+  {
+    if (!referencesOrder(id))
+    {
+      return;
+    }
+    // order: not observable -- the same value is written to every match
+    for (auto& [hid, h] : held_)
+    {
+      (void)hid;
+      if (h.taker == id)
+      {
+        h.takerTif = TimeInForce::IOC;
+      }
+    }
   }
 
   // Account-scope variant for mass-cancel / MMP / liquidation.
@@ -478,6 +528,7 @@ class LastLook
   void insertRestored(const Held& h)
   {
     held_[h.id] = h;
+    addLegs(h);
     open_.store(held_.size(), std::memory_order_relaxed);
   }
 
@@ -488,6 +539,13 @@ class LastLook
   void copyHoldsFrom(const LastLook& other)
   {
     held_ = other.held_;
+    legs_.clear();
+    // order: not observable -- sums
+    for (const auto& [hid, h] : held_)
+    {
+      (void)hid;
+      addLegs(h);
+    }
     seq_ = other.seq_;
     open_.store(held_.size(), std::memory_order_relaxed);
   }
@@ -539,8 +597,8 @@ class LastLook
       {
         h = mix(h, x.takerClientOrderId);
       }
-      // Only when set, same guard as the client order ids above -- a
-      // hold on a leg that never filled before it opened hashes as before.
+      // Only when set, same guard as the client order ids above -- a hold on
+      // a leg that has not filled hashes as before.
       if (!x.makerCumQtyAtHold.isZero())
       {
         h = mix(h, static_cast<uint64_t>(x.makerCumQtyAtHold.raw()));
@@ -557,8 +615,8 @@ class LastLook
   // One RestoreHeld per open hold, id order -- the same traversal the hash
   // folds. `tracked` as above: the recorded live truth, so recovery does not
   // have to re-derive it.
-  template <class Tracked>
-  void writeSnapshot(Journal& out, int64_t ts, Tracked&& tracked) const
+  template <class Tracked, class Renamed>
+  void writeSnapshot(Journal& out, int64_t ts, Tracked&& tracked, Renamed&& renamed) const
   {
     for (uint64_t hid : sortedIds())
     {
@@ -569,18 +627,93 @@ class LastLook
       r.makerCumQtyAtHold = x.makerCumQtyAtHold;
       r.takerCumQtyAtHold = x.takerCumQtyAtHold;
       r.makerTracked = tracked(x.maker);
+      r.makerRenamed = renamed(x.maker);
+      r.takerRenamed = renamed(x.taker);
       r.refAtHoldRaw = x.refAtHoldRaw;
       out.append(InboundCommand{r}, ts);
     }
   }
 
  private:
+  // What the open holds have of one order, summed: one order can be held
+  // against several times, on either side. Derived from held_ and never
+  // written out.
+  struct Leg
+  {
+    uint32_t holds{0};
+    Quantity asMaker{};
+    Quantity asTaker{};
+  };
+
+  void addLegs(const Held& h)
+  {
+    Leg& maker = legs_[h.maker];
+    ++maker.holds;
+    maker.asMaker += h.qty;
+    Leg& taker = legs_[h.taker];
+    ++taker.holds;
+    taker.asTaker += h.qty;
+  }
+
+  void removeLegs(const Held& h)
+  {
+    if (Leg& maker = *legs_.find(h.maker); --maker.holds == 0)
+    {
+      legs_.erase(h.maker);
+    }
+    else
+    {
+      maker.asMaker -= h.qty;
+    }
+    if (Leg& taker = *legs_.find(h.taker); --taker.holds == 0)
+    {
+      legs_.erase(h.taker);
+    }
+    else
+    {
+      taker.asTaker -= h.qty;
+    }
+  }
+
+  // The order's confirmed total moved: every open hold on it carries the new
+  // one, whichever of them resolves next.
+  void setConfirmed(OrderId id, Quantity cumQty)
+  {
+    if (!referencesOrder(id))
+    {
+      return;
+    }
+    // order: not observable -- the same value is written to every match
+    for (auto& [hid, h] : held_)
+    {
+      (void)hid;
+      if (h.maker == id)
+      {
+        h.makerCumQtyAtHold = cumQty;
+      }
+      if (h.taker == id)
+      {
+        h.takerCumQtyAtHold = cumQty;
+      }
+    }
+  }
+
+  // An order's whole remaining size: what rests, shown and hidden, plus what
+  // the other open holds still have of it.
+  Quantity outstanding(const RestingOrder* resting, OrderId id) const
+  {
+    const Quantity held = heldQtyFor(id);
+    return resting ? resting->leaves + resting->hidden + held : held;
+  }
+
   template <LastLookHost Host>
-  void resolve(Host& host, std::unordered_map<uint64_t, Held>::iterator it, bool accept)
+  void resolve(Host& host, std::unordered_map<uint64_t, Held>::iterator it, bool accept,
+               Sweep* sweep = nullptr)
   {
     const Config cfg = host.lastLookConfig();
     const Held h = it->second;
     held_.erase(it);
+    removeLegs(h);
     open_.store(held_.size(), std::memory_order_relaxed);
     // An accept settles a fill that was risk-checked when the hold was created,
     // possibly a whole window ago. Re-measure it against the position as it is
@@ -606,53 +739,36 @@ class LastLook
       }
     }
     record(h, moveRaw, accept);
+    const bool takerMatching = sweep != nullptr && sweep->taker == h.taker;
     if (accept)
     {
+      // The fill is confirmed for both orders, and so for every other hold
+      // still open on either. The book counted the maker's side when the hold
+      // opened; the taker's remainder, if one rests, learns of it here.
+      const Quantity makerCum = h.makerCumQtyAtHold + h.qty;
+      const Quantity takerCum = h.takerCumQtyAtHold + h.qty;
+      setConfirmed(h.maker, makerCum);
+      setConfirmed(h.taker, takerCum);
+      host.addFilled(h.taker, h.qty);
       host.publishTracked(Trade{host.nextTradeSeq(), cfg.symbol, h.price, h.qty, h.maker,
                                 h.taker, h.takerSide, h.makerAccount, h.takerAccount});
+      // Either leg is done exactly when nothing of its order is outstanding:
+      // not resting, and not sitting in another open hold. One sweep can hold
+      // against several last-look makers and one maker can be held several
+      // times over; each hold resolves on its own schedule, and a refused one
+      // puts its quantity back.
       const RestingOrder* mk = host.findResting(h.maker);
-      const Quantity makerLeaves =
-          mk ? Quantity::fromRaw(mk->leaves.raw() + mk->hidden.raw()) : Quantity{};
+      const Quantity makerLeaves = outstanding(mk, h.maker);
       const Quantity makerDisp = mk ? mk->leaves : Quantity{};  // displayed peak, public feed
-      // An accept confirms this fill, so the book's own optimistic
-      // cumQty bump at hold-creation time (fillBest, in matcher.h) is now
-      // correct -- read it straight off the still-resting order. If the
-      // maker left the book entirely, fall back to the snapshot taken when
-      // the hold opened plus this now-confirmed fill.
-      const Quantity makerCumAfter = mk ? mk->cumQty : (h.makerCumQtyAtHold + h.qty);
       host.publishTracked(OrderExecuted{h.maker, cfg.symbol, h.qty, makerLeaves, false,
                                         makerLeaves.isZero(), h.price, makerDisp, h.makerAccount,
-                                        h.makerClientOrderId, makerCumAfter});
-      // The taker leg is done exactly when nothing of its order is still
-      // outstanding: not resting (a GTC/GTD residual may already sit in the
-      // book, untouched by this hold -- see restoreTaker/onNew's
-      // residualRests) and not sitting in another open hold (one sweep can
-      // hold against more than one last-look maker; each resolves on its own
-      // maker's schedule). `it` above already erased THIS hold, so
-      // heldQtyFor sums only the others. Hardcoding leaves=0/complete=true
-      // here would fire the terminal report before a sibling hold or a
-      // resting residual actually clears; hardcoding them false/0, as this
-      // used to, never fires it at all.
+                                        h.makerClientOrderId, makerCum});
       const RestingOrder* tk = host.findResting(h.taker);
-      const Quantity takerRestLeaves =
-          tk ? Quantity::fromRaw(tk->leaves.raw() + tk->hidden.raw()) : Quantity{};
-      const Quantity takerLeaves =
-          Quantity::fromRaw(takerRestLeaves.raw() + heldQtyFor(h.taker).raw());
+      const Quantity takerLeaves = outstanding(tk, h.taker);
       const Quantity takerDisp = tk ? tk->leaves : Quantity{};  // displayed peak, public feed
-      // Confirmed-before-this-hold (takerCumQtyAtHold) + this fill,
-      // now confirmed (h.qty) + whatever a still-resting residual of the
-      // SAME order id has filled separately since it started resting
-      // (tk->cumQty; 0 when nothing rests). Does not see a SIBLING hold on
-      // this taker that already resolved+accepted between this hold's
-      // creation and now -- neither the sibling's fill nor this one flows
-      // through the other's book entry, and nothing tracks a non-resting
-      // order's running total; the same class of honesty limit already
-      // documented for the IOC-residual cancel case below.
-      const Quantity takerCumAfter =
-          h.takerCumQtyAtHold + h.qty + (tk ? tk->cumQty : Quantity{});
       host.publishTracked(OrderExecuted{h.taker, cfg.symbol, h.qty, takerLeaves, true,
                                         takerLeaves.isZero(), h.price, takerDisp, h.takerAccount,
-                                        h.takerClientOrderId, takerCumAfter});
+                                        h.takerClientOrderId, takerCum});
     }
     else
     {
@@ -665,15 +781,26 @@ class LastLook
       // cancel paths resolve holds BEFORE removing an order, so a leg that is
       // absent from the book here was fully held out of it -- never "gone".
       restoreMaker(host, h, cfg.symbol);
-      restoreTaker(host, h, cfg.symbol);
+      if (takerMatching)
+      {
+        sweep->leaves += h.qty;
+      }
+      else
+      {
+        restoreTaker(host, h, cfg.symbol);
+      }
       host.publish(FillRejected{h.id, cfg.symbol, h.taker, h.maker, h.price, h.qty,
                                 h.takerAccount, h.makerAccount, h.takerClientOrderId,
                                 h.takerCumQtyAtHold});
     }
     // Whichever way the hold resolved: if this was the last hold on a leg and
     // that leg no longer rests, free its leftover reservation and tracking
-    // (deferred from the emit_ wrapper while holds were open).
-    host.cleanupOrderIfDone(h.taker);
+    // (deferred from the emit_ wrapper while holds were open). An aggressor
+    // still matching rests nowhere yet and is not done.
+    if (!takerMatching)
+    {
+      host.cleanupOrderIfDone(h.taker);
+    }
     host.cleanupOrderIfDone(h.maker);
   }
 
@@ -681,14 +808,14 @@ class LastLook
   // the resolution order feeds the event stream, so it must not depend on the
   // hold table's bucket layout.
   template <LastLookHost Host>
-  void rejectAllOf(Host& host, std::vector<uint64_t>& due)
+  void rejectAllOf(Host& host, std::vector<uint64_t>& due, Sweep* sweep = nullptr)
   {
     std::sort(due.begin(), due.end());
     for (uint64_t hid : due)
     {
       if (auto it = held_.find(hid); it != held_.end())
       {
-        resolve(host, it, false);
+        resolve(host, it, false, sweep);
       }
     }
   }
@@ -754,22 +881,20 @@ class LastLook
     if (auto ro = host.takeResting(h.maker); ro.has_value())
     {
       ro->leaves += h.qty;  // the returned slice was displayed when it was held
-      // Undo the book's own optimistic cumQty bump from hold creation
-      // (fillBest ran before the maker's decision was known -- see Held's
-      // comment). A reject means this hold's qty never traded, so it must
-      // not count toward the order's running total. Relative, not an
-      // overwrite: correct regardless of any OTHER real fill this order took
-      // on its still-resting remainder while the hold was open.
+      // The book counted this quantity as filled when the hold opened, and it
+      // never traded (see Held). Other holds on the order are still in there,
+      // so the book gives back this one's share and the owner is told the
+      // confirmed total.
       ro->cumQty -= h.qty;
       if (!host.reinsertTail(ro->side, *ro))
       {
         host.releaseHeldLeg(h.maker, h.qty);
         host.publish(OrderCanceled{h.maker, symbol, CancelReason::BookRefused, h.makerAccount,
-                                   ro->clientOrderId, ro->leaves, ro->cumQty});
+                                   ro->clientOrderId, ro->leaves, h.makerCumQtyAtHold});
         return;
       }
-      host.publish(OrderModified{h.maker, symbol, ro->price, ro->leaves, false, h.makerAccount,
-                                 ro->clientOrderId, ro->cumQty});
+      host.publish(OrderModified{h.maker, symbol, ro->price, ro->leaves + ro->hidden, false,
+                                 h.makerAccount, ro->clientOrderId, h.makerCumQtyAtHold, ro->leaves});
     }
     else
     {
@@ -778,10 +903,8 @@ class LastLook
       rebuilt.clientOrderId = h.makerClientOrderId;
       rebuilt.lastLook = true;
       rebuilt.reduceOnly = h.makerReduceOnly;
-      // This hold took the order's entire remaining size, so its whole
-      // history is exactly what it had filled before the hold opened --
-      // nothing else could have touched it in between (it was off the book).
-      rebuilt.cumQty = h.makerCumQtyAtHold;
+      // As the book counts it: the holds still open on this order included.
+      rebuilt.cumQty = h.makerCumQtyAtHold + heldAsMaker(h.maker);
       if (!host.reinsertTail(makerSide, rebuilt))
       {
         // This hold took the maker's whole displayed size, so the order left
@@ -790,13 +913,13 @@ class LastLook
         // gone.
         host.releaseHeldLeg(h.maker, h.qty);
         host.publish(OrderCanceled{h.maker, symbol, CancelReason::BookRefused, h.makerAccount,
-                                   h.makerClientOrderId, h.qty, rebuilt.cumQty});
+                                   h.makerClientOrderId, h.qty, h.makerCumQtyAtHold});
         return;
       }
       // Still tracked in orderAccount_/byAccount_: a fully-held maker is never
       // forgotten while its hold is open (see create()).
       host.publish(OrderModified{h.maker, symbol, h.price, h.qty, false, h.makerAccount,
-                                 h.makerClientOrderId, rebuilt.cumQty});
+                                 h.makerClientOrderId, h.makerCumQtyAtHold, h.qty});
     }
   }
 
@@ -804,26 +927,25 @@ class LastLook
   template <LastLookHost Host>
   void restoreTaker(Host& host, const Held& h, SymbolId symbol)
   {
-    const bool rests = h.takerType == OrderType::LIMIT &&
-                       (h.takerTif == TimeInForce::GTC || h.takerTif == TimeInForce::GTD);
+    const bool rests = h.takerCanRest();
     if (rests)
     {
       // Reservation keeps backing the restored resting quantity.
       if (auto ro = host.takeResting(h.taker); ro.has_value())
       {
         ro->leaves += h.qty;  // combine with the already-resting remainder, tail requeue
-        // This residual's own cumQty is untouched by this hold (a
-        // reject settles no trade); h.qty never rode through it, so nothing
-        // to undo here, unlike the maker side above.
+        // Nothing to undo in its cumQty, unlike the maker side above: the
+        // held quantity was never counted there.
         if (!host.reinsertTail(ro->side, *ro))
         {
           host.releaseHeldLeg(h.taker, h.qty);
+          endTaker(h.taker);
           host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
-                                     ro->clientOrderId, ro->leaves, ro->cumQty});
+                                     ro->clientOrderId, ro->leaves, h.takerCumQtyAtHold});
           return;
         }
-        host.publish(OrderModified{h.taker, symbol, ro->price, ro->leaves, false, h.takerAccount,
-                                   ro->clientOrderId, ro->cumQty});
+        host.publish(OrderModified{h.taker, symbol, ro->price, ro->leaves + ro->hidden, false,
+                                   h.takerAccount, ro->clientOrderId, h.takerCumQtyAtHold, ro->leaves});
       }
       else
       {
@@ -836,24 +958,24 @@ class LastLook
         // would cross is refused before it reaches a maker, so no hold's
         // taker is ever post-only.
         rebuilt.reduceOnly = h.takerReduceOnly;
-        // This hold held the taker's entire remaining size (nothing
-        // else rested), so its life-to-date total is exactly what it had
-        // confirmed before the hold opened -- the held qty itself never
-        // traded (this is a reject).
-        rebuilt.cumQty = h.takerCumQtyAtHold;
+        // As the book counts it. A remainder that rested can have been held
+        // against in its turn, as a maker.
+        rebuilt.cumQty = h.takerCumQtyAtHold + heldAsMaker(h.taker);
         if (!host.reinsertTail(h.takerSide, rebuilt))
         {
           // Nothing of this taker rests, so there is no accept to send: it
           // ends the way its TIF would have ended it, with its held buying
           // power released.
           host.releaseHeldLeg(h.taker, h.qty);
+          endTaker(h.taker);
           host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
-                                     h.takerClientOrderId, h.qty, rebuilt.cumQty});
+                                     h.takerClientOrderId, h.qty, h.takerCumQtyAtHold});
           return;
         }
         host.adoptRestingTaker(h);
         host.publish(OrderAccepted{h.taker, symbol, h.takerSide, h.takerPrice, h.qty, true,
-                                   h.qty, h.takerAccount, h.takerClientOrderId, rebuilt.cumQty});
+                                   h.qty, h.takerAccount, h.takerClientOrderId,
+                                   h.takerCumQtyAtHold});
       }
       return;
     }
@@ -864,18 +986,14 @@ class LastLook
                                 : (h.takerTif == TimeInForce::FOK)
                                     ? CancelReason::FillOrKillResidual
                                     : CancelReason::ImmediateOrCancelResidual;
-    // h.qty is exactly the residual being killed (LeavesQty); cumQty
-    // is now h.takerCumQtyAtHold -- the taker's confirmed total as of when
-    // this hold opened (this used to default to 0, since Held did not carry the
-    // value yet; see Held::takerCumQtyAtHold). Still understated if a
-    // SIBLING hold on the same taker resolved+accepted in between (neither
-    // fill flows through the other's bookkeeping) -- the same class of
-    // honesty limit documented on the accept branch above.
+    // h.qty is exactly the residual being killed (LeavesQty).
     host.publish(OrderCanceled{h.taker, symbol, reason, h.takerAccount, h.takerClientOrderId,
                                h.qty, h.takerCumQtyAtHold});
   }
 
   std::unordered_map<uint64_t, Held> held_;
+
+  IdMap<Leg> legs_;
 
   uint64_t seq_{0};
 

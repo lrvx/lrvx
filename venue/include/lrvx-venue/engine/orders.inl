@@ -69,7 +69,7 @@ bool MatchingEngine<Book>::onStop(const NewOrder& o)
     sink_(OrderRejected{o.id, o.symbol, RejectReason::InvalidPrice, o.accountId, o.clientOrderId});
     return false;
   }
-  if (book_.contains(o.id) || stops_.contains(o.id))
+  if (idInUse(o.id))
   {
     sink_(OrderRejected{o.id, o.symbol, RejectReason::DuplicateOrderId, o.accountId, o.clientOrderId});
     return false;
@@ -135,8 +135,35 @@ void MatchingEngine<Book>::processTriggers()
     return;
   }
   stops_.updateTrailing(*ref);
-  while (auto agg = stops_.popTriggered(*ref))
+  // The groups decided so far lose their other legs first: a stop whose sibling
+  // has filled is canceled, however far the price has gone through it.
+  const auto nextStop = [&]
   {
+    processOco();
+    return stops_.popTriggered(*ref);
+  };
+  while (auto agg = nextStop())
+  {
+    // On to the next stop: the trades may have moved the last-price reference.
+    const auto next = [&]
+    {
+      if (!pub_.tracked(agg->id))
+      {
+        // It came to nothing or traded in full. What is held out of it by last
+        // look carries its own deadline and is still a member of its group.
+        expiry_.erase(agg->id);
+        if (!hasHoldsFor(agg->id))
+        {
+          oco_.unlink(agg->id);
+        }
+      }
+      ref = triggerReference();
+      if (ref)
+      {
+        stops_.updateTrailing(*ref);
+      }
+      return ref.has_value();
+    };
     sink_(OrderTriggered{agg->id, cfg_.id, *ref, agg->accountId});
     // Perp risk gates: a triggered stop re-enters matching HERE, not through
     // onNew, so it must run the same reduce-only cap + position-limit checks --
@@ -146,12 +173,10 @@ void MatchingEngine<Book>::processTriggers()
     if (const RejectReason r = perpRiskGate(*agg); r != RejectReason::None)
     {
       sink_(OrderRejected{agg->id, cfg_.id, r, agg->accountId, agg->clientOrderId});
-      ref = triggerReference();
-      if (!ref)
+      if (!next())
       {
         break;
       }
-      stops_.updateTrailing(*ref);
       continue;
     }
     // Reserve buying power now that the stop is a live aggressor -- else an
@@ -160,12 +185,10 @@ void MatchingEngine<Book>::processTriggers()
     if (!reserveFunds(*agg))
     {
       sink_(OrderRejected{agg->id, cfg_.id, RejectReason::InsufficientFunds, agg->accountId, agg->clientOrderId});
-      ref = triggerReference();
-      if (!ref)
+      if (!next())
       {
         break;
       }
-      stops_.updateTrailing(*ref);
       continue;
     }
     const MatchOutcome out =
@@ -188,12 +211,17 @@ void MatchingEngine<Book>::processTriggers()
       // branch: a later report on this order must not start its cumQty over
       // at 0.
       rro.cumQty = out.filled;
-      if (const RejectReason why = restOnBook(agg->side, rro); why != RejectReason::None)
+      // The open-order cap is about what rests, so it holds back the residual
+      // and not the stop: that has traded what it could already.
+      if (const RejectReason why = atOpenOrderCap(agg->accountId) ? RejectReason::TooManyOpenOrders
+                                                                  : restOnBook(agg->side, rro);
+          why != RejectReason::None)
       {
         // Same rule as the submit path: a residual the book refused is a
         // reject when the triggered order printed nothing, and a cancel once
-        // it has, because a reject cannot follow its own executions.
-        if (out.filled.isZero())
+        // it has, because a reject cannot follow its own executions. Nor can
+        // it come before one a maker is still deciding on.
+        if (out.filled.isZero() && !hasHoldsFor(agg->id))
         {
           releaseReservation(agg->id);
           sink_(OrderRejected{agg->id, cfg_.id, why, agg->accountId, agg->clientOrderId});
@@ -201,6 +229,7 @@ void MatchingEngine<Book>::processTriggers()
         else
         {
           releaseReservationExceptHeld(agg->id);
+          lastLook_.endTaker(agg->id);
           sink_(OrderCanceled{agg->id, cfg_.id, CancelReason::BookRefused, agg->accountId,
                               agg->clientOrderId, out.leaves, out.filled});
         }
@@ -215,94 +244,257 @@ void MatchingEngine<Book>::processTriggers()
     else if (out.residualCanceled)
     {
       releaseReservationExceptHeld(agg->id);  // held slices stay reserved
+      lastLook_.endTaker(agg->id);
       sink_(OrderCanceled{agg->id, cfg_.id, out.residualCancelReason, agg->accountId,
                           agg->clientOrderId, out.leaves, out.filled});
     }
-    ref = triggerReference();  // trades may have moved the last-price reference
-    if (!ref)
+    if (!next())
     {
       break;
     }
-    stops_.updateTrailing(*ref);
   }
 }
 
+// The book's own record leaves out what open last-look holds took from it, and
+// counts a held slice of a resting maker as executed until the maker answers.
+// Nothing if the order neither rests nor would rest again if its hold is refused.
 template <class Book>
-void MatchingEngine<Book>::onModify(const ModifyOrder& m)
+std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::openOrder(OrderId id) const
 {
+  const RestingOrder* ro = book_.find(id);
+  std::optional<OpenOrder> open;
+  if (ro != nullptr)
+  {
+    open = OpenOrder{ro->accountId, ro->side, ro->price, ro->leaves + ro->hidden,
+                     ro->cumQty, ro->reduceOnly, ro->clientOrderId};
+  }
+  lastLook_.forEach(
+      [&](const auto& h)
+      {
+        const bool maker = h.maker == id;
+        if (!maker && (h.taker != id || (ro == nullptr && !h.takerCanRest())))
+        {
+          return;
+        }
+        if (ro == nullptr)
+        {
+          // Held out of the book whole: the holds are all there is to read.
+          const Quantity filled = maker ? h.makerCumQtyAtHold : h.takerCumQtyAtHold;
+          const Side other = h.takerSide == Side::BUY ? Side::SELL : Side::BUY;
+          if (!open)
+          {
+            open = OpenOrder{maker ? h.makerAccount : h.takerAccount,
+                             maker ? other : h.takerSide,
+                             maker ? h.price : h.takerPrice,
+                             Quantity{},
+                             filled,
+                             maker ? h.makerReduceOnly : h.takerReduceOnly,
+                             maker ? h.makerClientOrderId : h.takerClientOrderId};
+          }
+          else if (filled < open->filled)
+          {
+            open->filled = filled;
+          }
+        }
+        else if (maker)
+        {
+          open->filled -= h.qty;
+        }
+        open->remaining += h.qty;
+      });
+  return open;
+}
+
+// The order a request means. A name an amend gave comes before the venue's own
+// number: the account chose it for this order, while an equal number is some
+// other order's, usually another account's. What no order of the account is
+// called is the number itself, so an order also answers to the ClOrdID it was
+// entered under after it has been given another.
+//
+// A request that carries no account acts on the orders of every account, so
+// after the orders of account 0 itself it means whichever order anyone calls
+// this. nullopt when that is more than one: taking either could cancel an order
+// the client did not mean, and naming the account in the request settles it.
+template <class Book>
+std::optional<OrderId> MatchingEngine<Book>::orderNamed(OrderId id, OrderRef idIs,
+                                                        uint64_t account) const
+{
+  if (idIs != OrderRef::ClientName)
+  {
+    return id;
+  }
+  if (const OrderId* named = names_.find(account, id))
+  {
+    return *named;
+  }
+  if (account != 0 || names_.empty())
+  {
+    return id;
+  }
+  const std::optional<uint64_t> numbered = liveOwner(id);
+  if (numbered == uint64_t{0})
+  {
+    return id;
+  }
+  std::optional<OrderId> found;
+  if (numbered)
+  {
+    found = id;
+  }
+  bool several = false;
+  names_.forEachCalled(id, [&](OrderId named)
+                       {
+                         several = several || (found && *found != named);
+                         found = named; });
+  if (several)
+  {
+    return std::nullopt;
+  }
+  return found.value_or(id);
+}
+
+template <class Book>
+void MatchingEngine<Book>::onModify(ModifyOrder m)
+{
+  const uint64_t calledAs = m.idIs == OrderRef::ClientName ? m.id : 0;
+  const std::optional<OrderId> meant = orderNamed(m.id, m.idIs, m.accountId);
+  m.id = meant.value_or(m.id);
+  const auto refuseAs = [&](RejectReason r, uint64_t account)
+  {
+    sink_(CancelRejected{m.id, m.symbol, r, account, true, m.newClientOrderId, calledAs});
+  };
   if (m.symbol != cfg_.id)
   {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownSymbol, m.accountId, true});
+    refuseAs(RejectReason::UnknownSymbol, m.accountId);
     return;
   }
   if (admissionDenies(m.accountId, AdmissionDeny::DenyAmend))
   {
     credit_.countAdmissionReject();
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::AmendNotPermitted, m.accountId, true});
+    refuseAs(RejectReason::AmendNotPermitted, m.accountId);
+    return;
+  }
+  if (!meant)
+  {
+    refuseAs(RejectReason::DuplicateClientOrderId, m.accountId);
     return;
   }
   // Ownership BEFORE any side effect: rejecting the order's holds is itself a
   // change to the owner's position, so a stranger must not get that far.
   if (ownershipRefused(m.id, m.accountId))
   {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::NotOrderOwner, m.accountId, true});
+    refuseAs(RejectReason::NotOrderOwner, m.accountId);
     return;
   }
   // The amend is DECIDED before anything is touched. Rejecting the order's
   // holds (below) reshapes both the order and its reservation, so an amend
   // that is then refused would have destroyed a hold the order still needs --
-  // the order survives the refusal and its holds do not.
-  //
-  // The resting record cannot be read this early: a maker whose whole size is
-  // held out of the book is absent from it until the holds resolve, and
-  // rejectHoldsFor is what puts it back. So existence comes from the tracking
-  // index, which knows a held-out order is still live, and the checks that
-  // read the amend itself run here. The one that cannot is the price of an
-  // amend that names none: that price is the record's own, and it is checked
-  // below, once the record is readable again.
-  const auto priceRefusal = [this](Price p) -> RejectReason
+  // the order survives the refusal and its holds do not. So the order is read
+  // through openOrder(), which counts the held slices where they are.
+  const std::optional<OpenOrder> was = openOrder(m.id);
+  if (!was)
   {
-    if (p.raw() <= 0)
-    {
-      return RejectReason::InvalidPrice;
-    }
-    if (!cfg_.tickSize.isZero() && (p.raw() % cfg_.tickSize.raw()) != 0)
-    {
-      return RejectReason::TickSizeViolation;
-    }
-    if (!cfg_.minPrice.isZero() && p < cfg_.minPrice)
-    {
-      return RejectReason::InvalidPrice;
-    }
-    if (!cfg_.maxPrice.isZero() && cfg_.maxPrice < p)
-    {
-      return RejectReason::InvalidPrice;
-    }
-    return RejectReason::None;
-  };
-  if (!pub_.tracked(m.id))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
+    refuseAs(RejectReason::UnknownOrder, m.accountId);
     return;
   }
-  const uint64_t owner = ownerOf(m.id);
+  const uint64_t acct = was->accountId;
+  const auto refuse = [&](RejectReason r)
+  { refuseAs(r, acct); };
   if (m.newQty.raw() <= 0)
   {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidQuantity, m.accountId, true});
+    refuse(RejectReason::InvalidQuantity);
     return;
   }
-  const bool amendNamesAPrice = m.newPrice.raw() != 0;
-  if (amendNamesAPrice)
+
+  const Price newPrice = m.newPrice.raw() != 0 ? m.newPrice : was->price;
+  // An amend that names no other price leaves a market order in an auction the
+  // market order it was; one that does makes it a limit order.
+  const bool market = newPrice == was->price && auctionMarket_.contains(m.id);
+  const Quantity newLeaves =
+      m.qtyMeans == AmendQty::WholeOrder ? m.newQty - was->filled : m.newQty;
+  // Taking size away at the same price puts nothing new to work: it is a
+  // cancel of the difference, and like a cancel it is not held up by a halt or
+  // by a limit that was tightened after the order was accepted. Nor is asking
+  // for no more than has been executed, whatever price it names. Any other
+  // amend asks for what a new order asks for, and gets the same answer.
+  const bool shrinks =
+      newLeaves.raw() <= 0 || (newPrice == was->price && newLeaves <= was->remaining);
+  if (const RejectReason r = shrinks ? RejectReason::None : instrumentStateRefusal();
+      r != RejectReason::None)
   {
-    if (const RejectReason r = priceRefusal(m.newPrice); r != RejectReason::None)
-    {
-      sink_(CancelRejected{m.id, m.symbol, r, owner, true});
-      return;
-    }
+    refuse(r);
+    return;
+  }
+  // From here on in the order validate() asks, so that an amend which breaks
+  // two rules is told about the same one as a new order.
+  // The minimum is about the whole order, so what is left of a partly filled
+  // one may be repriced however little it is.
+  if (newLeaves.raw() > 0 && newLeaves < was->remaining && was->filled + newLeaves < cfg_.minQty)
+  {
+    refuse(RejectReason::InvalidQuantity);
+    return;
   }
   if (!cfg_.lotSize.isZero() && (m.newQty.raw() % cfg_.lotSize.raw()) != 0)
   {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::LotSizeViolation, owner, true});
+    refuse(RejectReason::LotSizeViolation);
+    return;
+  }
+
+  NewOrder re;
+  re.id = m.id;
+  re.symbol = cfg_.id;
+  re.side = was->side;
+  re.type = market ? OrderType::MARKET : OrderType::LIMIT;
+  re.price = newPrice;
+  re.quantity = newLeaves;
+  re.tif = TimeInForce::GTC;
+  re.accountId = acct;
+  re.reduceOnly = was->reduceOnly;  // preserve reduce-only across the modify
+
+  // Measured after the reduce-only cap, as it is for a new order.
+  NewOrder sized = re;
+  (void)perpRiskGate(sized);
+  if (const RejectReason r = shrinks ? RejectReason::None : sizeLimitRefusal(sized);
+      r != RejectReason::None)
+  {
+    refuse(r);
+    return;
+  }
+  // The price even when the amend names none: the instrument can have been
+  // retuned since the order was admitted, and size is not added at a price a
+  // new order could not have.
+  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);
+      r != RejectReason::None)
+  {
+    refuse(r);
+    return;
+  }
+  // A market order waits at the edge of the band, which can have moved to where
+  // the book has no levels since it was taken.
+  if (market && !shrinks && !book_.canRest(marketRestPrice(re.side, newPrice)))
+  {
+    refuse(RejectReason::InvalidPrice);
+    return;
+  }
+
+  // Before the band below, which halts the instrument: an amend sent twice is
+  // refused for its name and must not do that.
+  // A request that calls itself what it calls the order brings no name.
+  const bool renames = m.newClientOrderId != 0 && m.newClientOrderId != calledAs &&
+                       m.newClientOrderId != was->clientOrderId;
+  if (renames && nameTaken(acct, m.newClientOrderId, m.accountId))
+  {
+    refuse(RejectReason::DuplicateClientOrderId);
+    return;
+  }
+
+  const bool trading = tradingStatus() == TradingStatus::Trading;
+  int64_t luldLo = 0, luldHi = 0;
+  const bool luldOn = trading && luldBand(luldLo, luldHi);
+  if (luldOn && !shrinks && beyondLuld(re.side, newPrice, luldLo, luldHi))
+  {
+    refuse(RejectReason::LuldBreach);
+    tripLuldHalt();
     return;
   }
 
@@ -313,71 +505,76 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
   // book, so the resting record is read only now.
   rejectHoldsFor(m.id);
   const RestingOrder* cur = book_.find(m.id);
-  if (cur == nullptr)
+  if (cur == nullptr)  // the book had no room for the slice the hold gave back
   {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
+    refuseAs(RejectReason::UnknownOrder, m.accountId);
     return;
   }
 
-  const Side side = cur->side;
-  const uint64_t acct = cur->accountId;
-  const Quantity curLeaves = cur->leaves;
-  const Quantity curHidden = cur->hidden;
-  const Quantity curPeak = cur->peak;
-  const bool curReduceOnly = cur->reduceOnly;
-  const bool curPostOnly = cur->postOnly;
-  const bool curLastLook = cur->lastLook;
-  const Price curPrice = cur->price;
-  // Captured before the cancel below invalidates `cur`. An amend keeps the
-  // identifier the submitter gave the original order, for the same reason it
-  // keeps postOnly: the order is the same order, and the submitter is still
-  // reconciling against the name it chose.
-  const uint64_t curClientOrderId = cur->clientOrderId;
   // The order's running cumQty from before this modify. A reduce-in-
   // place never trades (unaffected); a re-enter starts a fresh cross() whose
   // own MatchOutcome::filled knows nothing about fills from the order's
   // earlier life, so this is added back onto every report the re-enter path
   // emits below.
   const Quantity curCumQty = cur->cumQty;
-  const Price newPrice = amendNamesAPrice ? m.newPrice : curPrice;
-
-  // An amend that names no price keeps the order's own, which was checked when
-  // the order was admitted -- but the instrument can have been retuned since
-  // (SetBands, a new tick), and a kept price that no longer obeys it is
-  // refused the same as any other. This is the one gate the holds are already
-  // resolved for: the price it reads only becomes readable with them gone.
-  if (!amendNamesAPrice)
+  // An amend that brings no name keeps the one the submitter gave the order:
+  // the order is the same order, and the submitter is still reconciling against
+  // the name it chose. One that brings a name takes it here, before anything is
+  // reported or matched: from now on the order goes by it, and if it does not
+  // live through the amend, forgetOrder() has it to forget.
+  re.clientOrderId = cur->clientOrderId;
+  uint64_t nameBefore = 0;
+  if (renames)
   {
-    if (const RejectReason r = priceRefusal(newPrice); r != RejectReason::None)
-    {
-      sink_(CancelRejected{m.id, m.symbol, r, acct, true});
-      return;
-    }
+    nameBefore = cur->clientOrderId;
+    re.clientOrderId = m.newClientOrderId;
+    (void)clOrdIds_.duplicate(acct, m.newClientOrderId, now_.raw(), cfg_.clOrdIdWindowNs);
+    names_.rename(m.id, acct, m.newClientOrderId);
   }
-  // The book's own band, for the same reason submit asks: an amend to a price
-  // the book has no level for would take the order off the book and then fail
-  // to put it back. Refused here, the original order is still resting.
-  if (!book_.canRest(newPrice))
+  // A modify re-enters matching as a fresh aggressor, so it must carry every
+  // control the original order was admitted with. Rebuilding the order from
+  // its price and size alone would silently drop them. post-only is the one
+  // that costs money when it goes missing: the amended order re-enters as a
+  // plain aggressor and lifts the book the original was guaranteed never to
+  // touch. The iceberg peak is the one that costs secrecy: without it the
+  // whole remaining size re-rests as displayed.
+  re.stp = stpOf(m.id);
+  re.postOnly = cur->postOnly;
+  re.lastLook = cur->lastLook;
+  re.visibleQuantity = cur->peak;
+
+  // The whole order is asked to be no more than what it has already executed:
+  // there is nothing left of it to work.
+  if (newLeaves.raw() <= 0)
   {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidPrice, acct, true});
+    const Quantity left = cur->leaves + cur->hidden;
+    book_.cancel(m.id);
+    releaseReservation(m.id);
+    forgetOrder(m.id);
+    // To the client this is a cancel it asked for, so it is reported as one: the
+    // order did not live to be called anything new.
+    sink_(OrderCanceled{m.id, m.symbol, CancelReason::UserRequested, acct,
+                        renames ? nameBefore : re.clientOrderId, left, curCumQty,
+                        acct == m.accountId && m.newClientOrderId != calledAs ? m.newClientOrderId : 0});
     return;
   }
 
-  // Same price and shrinking: reduce in place, keeping time priority. Release
-  // the reservation for the freed quantity (proportional -- works for spot
-  // quote/base and perp IM alike) so the trader regains that buying power.
-  // Iceberg orders are excluded: their `leaves` is only the displayed peak,
-  // not the full remaining (hidden reserve lives in `curHidden`), so neither
-  // the proportional release (denominator would be the peak, not the total)
-  // nor book_.reduce (leaves the hidden reserve resting) is correct here.
-  // They fall through to the re-enter path, which releases the full old
-  // reservation and re-reserves at the new quantity.
-  if (newPrice == curPrice && m.newQty <= curLeaves && curHidden.isZero())
+  // Only shrinking: reduce in place, keeping time priority. It is not a new
+  // order, so nothing that is asked of one can take it off the book. An iceberg
+  // gives up its reserve before what it shows. The reservation for the freed
+  // quantity is released (proportional -- works for spot quote/base and perp IM
+  // alike) so the trader regains that buying power.
+  if (shrinks)
   {
-    book_.reduce(m.id, m.newQty);
-    releaseReservationPro(m.id, curLeaves.raw(), m.newQty.raw());
-    sink_(OrderModified{m.id, m.symbol, newPrice, m.newQty, true, acct, curClientOrderId,
-                        curCumQty});
+    const int64_t before = cur->leaves.raw() + cur->hidden.raw();
+    book_.reduceTotal(m.id, newLeaves);
+    releaseReservationPro(m.id, before, newLeaves.raw());
+    if (renames)
+    {
+      book_.rename(m.id, re.clientOrderId);
+    }
+    sink_(OrderModified{m.id, m.symbol, newPrice, newLeaves, true, acct, re.clientOrderId, curCumQty,
+                        book_.find(m.id)->leaves, nameBefore});
     return;
   }
 
@@ -386,29 +583,10 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
   // price/qty -- a reprice-up must not leave the order under-collateralized.
   book_.cancel(m.id);
   releaseReservation(m.id);
-  NewOrder re;
-  re.id = m.id;
-  re.clientOrderId = curClientOrderId;
-  re.symbol = cfg_.id;
-  re.side = side;
-  re.type = OrderType::LIMIT;
-  re.price = newPrice;
-  re.quantity = m.newQty;
-  re.tif = TimeInForce::GTC;
-  re.accountId = acct;
-  re.reduceOnly = curReduceOnly;  // preserve reduce-only across the modify
-  // A modify re-enters matching as a fresh aggressor, so it must carry the
-  // self-trade prevention the original order was admitted with. Rebuilding
-  // the order from the resting record alone would silently drop it.
-  re.stp = stpOf(m.id);
-  // Same reasoning for every other control the order was admitted with.
-  // post-only is the one that costs money when it goes missing: the amended
-  // order re-enters as a plain aggressor and lifts the book the original was
-  // guaranteed never to touch. The iceberg peak is the one that costs
-  // secrecy: without it the whole remaining size re-rests as displayed.
-  re.postOnly = curPostOnly;
-  re.lastLook = curLastLook;
-  re.visibleQuantity = curPeak;
+  if (!market)
+  {
+    auctionMarket_.erase(m.id);
+  }
 
   // Perp risk gate: a modified perp order re-enters matching HERE, not through
   // onNew, so it must run the same reduce-only cap + position-cap checks (spot:
@@ -418,97 +596,143 @@ void MatchingEngine<Book>::onModify(const ModifyOrder& m)
   if (const RejectReason r = perpRiskGate(re); r != RejectReason::None)
   {
     forgetOrder(m.id);  // order was already canceled above -> stays gone
-    sink_(OrderRejected{m.id, m.symbol, r, acct, curClientOrderId, curCumQty});
+    sink_(OrderRejected{m.id, m.symbol, r, acct, re.clientOrderId, curCumQty, true});
     return;
   }
   if (!reserveFunds(re))  // cannot fund the modified order -> reject; order is gone
   {
     forgetOrder(m.id);
-    sink_(OrderRejected{m.id, m.symbol, RejectReason::InsufficientFunds, acct, curClientOrderId,
-                        curCumQty});
+    sink_(OrderRejected{m.id, m.symbol, RejectReason::InsufficientFunds, acct, re.clientOrderId,
+                        curCumQty, true});
+    return;
+  }
+  if (tradingStatus() != TradingStatus::Trading)
+  {
+    // An auction accumulates without matching: the order goes back at its new
+    // terms.
+    if (market)
+    {
+      re.price = marketRestPrice(re.side, newPrice);
+    }
+    MatchOutcome rests;
+    rests.leaves = re.quantity;
+    rests.residualRests = true;
+    finishAmend(re, curCumQty, nameBefore, rests);
     return;
   }
   const MatchOutcome out =
       matcher_.cross(re, book_, [this]()
                      { return ++tradeSeq_; }, emit_, curCumQty);
   stampFreshHolds();
-  // The amended order left the book at the top of this path, so every way the
-  // match can end has to say where it went. Reporting only the resting case
-  // acks a working order that is not on the book, leaves its reservation
-  // frozen and keeps its slot in the per-account open-order cap -- a phantom
-  // the owner cannot cancel, because cancel answers UnknownOrder.
+  finishAmend(re, curCumQty, nameBefore, out);
   if (out.reject != RejectReason::None)
   {
-    releaseReservation(m.id);
-    forgetOrder(m.id);
-    sink_(OrderRejected{m.id, m.symbol, out.reject, acct, curClientOrderId, curCumQty});
     return;
   }
+  processTriggers();  // a reprice-into-cross may have moved the last price
+  // The same post-trade check a new order gets: the amended order stays inside
+  // its own limit, the stops its trades set off do not have to.
+  if (luldOn && hasLast_ && (luldHi < lastPrice_.raw() || lastPrice_.raw() < luldLo))
+  {
+    tripLuldHalt();
+  }
+}
+
+// Where an amended order went. It left the book before it was matched again,
+// so every way the match can end has to say so. Reporting only the resting
+// case acks a working order that is not on the book, leaves its reservation
+// frozen and keeps its slot in the per-account open-order cap -- a phantom the
+// owner cannot cancel, because cancel answers UnknownOrder.
+template <class Book>
+void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore, uint64_t nameBefore,
+                                       const MatchOutcome& out)
+{
+  if (out.reject != RejectReason::None)
+  {
+    releaseReservation(re.id);
+    forgetOrder(re.id);
+    sink_(OrderRejected{re.id, re.symbol, out.reject, re.accountId, re.clientOrderId, filledBefore,
+                        true});
+    return;
+  }
+  // out.filled is only what this re-cross filled; filledBefore is what the
+  // order filled in its life BEFORE the modify -- both count toward the
+  // order's real running total.
+  const Quantity filled = filledBefore + out.filled;
   if (out.residualCanceled)
   {
     // Self-trade prevention or a fill-time risk block killed the re-entering
     // order. Held slices stay reserved: their accept still has to settle.
-    // out.filled is only what this re-cross filled; curCumQty is what
-    // the order filled in its life BEFORE the modify -- both count toward
-    // the order's real running total.
-    releaseReservationExceptHeld(m.id);
-    forgetOrder(m.id);
-    sink_(OrderCanceled{m.id, m.symbol, out.residualCancelReason, acct, curClientOrderId,
-                        out.leaves, curCumQty + out.filled});
-    processTriggers();
+    releaseReservationExceptHeld(re.id);
+    forgetOrder(re.id);
+    lastLook_.endTaker(re.id);
+    sink_(OrderCanceled{re.id, re.symbol, out.residualCancelReason, re.accountId, re.clientOrderId,
+                        out.leaves, filled});
     return;
   }
+  Quantity shown{};  // nothing, unless a part of it stands in the book
   if (out.residualRests)
   {
-    RestingOrder mro{m.id, acct, newPrice, out.leaves, side};
-    mro.clientOrderId = curClientOrderId;
-    mro.reduceOnly = re.reduceOnly;
-    mro.postOnly = re.postOnly;
-    // Same reasoning as the residualCanceled branch above.
-    mro.cumQty = curCumQty + out.filled;
-    mro.lastLook = re.lastLook && cfg_.lastLookWindowNs.count() > 0;
-    if (re.visibleQuantity.raw() > 0 && re.visibleQuantity < out.leaves)
+    RestingOrder ro{re.id, re.accountId, re.price, out.leaves, re.side};
+    ro.clientOrderId = re.clientOrderId;
+    ro.reduceOnly = re.reduceOnly;
+    ro.postOnly = re.postOnly;
+    ro.cumQty = filled;
+    ro.lastLook = re.lastLook && cfg_.lastLookWindowNs.count() > 0;
+    if (re.visibleQuantity.raw() > 0)
     {
-      mro.peak = re.visibleQuantity;
-      mro.leaves = re.visibleQuantity;
-      mro.hidden = out.leaves - re.visibleQuantity;
+      showPeak(ro, re.visibleQuantity);
     }
-    if (restOnBook(side, mro) != RejectReason::None)
+    shown = ro.leaves;
+    if (restOnBook(re.side, ro) != RejectReason::None)
     {
       // The amend already lifted the order off the book, so there is no
       // original left to keep: the order is gone and its owner is told so,
       // rather than being sent an OrderModified about an order on no book.
-      releaseReservationExceptHeld(m.id);
-      forgetOrder(m.id);
-      sink_(OrderCanceled{m.id, m.symbol, CancelReason::BookRefused, acct, curClientOrderId,
-                          out.leaves, curCumQty + out.filled});
-      processTriggers();
+      releaseReservationExceptHeld(re.id);
+      forgetOrder(re.id);
+      lastLook_.endTaker(re.id);
+      sink_(OrderCanceled{re.id, re.symbol, CancelReason::BookRefused, re.accountId,
+                          re.clientOrderId, out.leaves, filled});
       return;
     }
-    trackResting(m.id, acct, re.stp);
+    trackResting(re.id, re.accountId, re.stp);
   }
-  sink_(OrderModified{m.id, m.symbol, newPrice, out.leaves, false, acct, curClientOrderId,
-                      curCumQty + out.filled});
-  processTriggers();  // a reprice-into-cross may have moved the last price
+  // What the re-cross left in a last-look hold has not traded and is still the
+  // owner's, like on every other report (engine::LastLook::onFill).
+  sink_(OrderModified{re.id, re.symbol, re.price, out.leaves + lastLook_.heldQtyFor(re.id), false,
+                      re.accountId, re.clientOrderId, filled, shown, nameBefore});
 }
 
 template <class Book>
-void MatchingEngine<Book>::onCancel(const CancelOrder& c)
+void MatchingEngine<Book>::onCancel(CancelOrder c)
 {
+  const uint64_t calledAs = c.idIs == OrderRef::ClientName ? c.id : 0;
+  const std::optional<OrderId> meant = orderNamed(c.id, c.idIs, c.accountId);
+  c.id = meant.value_or(c.id);
+  // A request that calls itself what it calls the order brings no name.
+  const uint64_t request = c.clientOrderId != calledAs ? c.clientOrderId : 0;
+  const auto refuse = [&](RejectReason r)
+  { sink_(CancelRejected{c.id, c.symbol, r, c.accountId, false, request, calledAs}); };
   if (c.symbol != cfg_.id)
   {
-    sink_(CancelRejected{c.id, c.symbol, RejectReason::UnknownSymbol, c.accountId, false});
+    refuse(RejectReason::UnknownSymbol);
     return;
   }
   if (admissionDenies(c.accountId, AdmissionDeny::DenyCancel))
   {
     credit_.countAdmissionReject();
-    sink_(CancelRejected{c.id, c.symbol, RejectReason::CancelNotPermitted, c.accountId, false});
+    refuse(RejectReason::CancelNotPermitted);
+    return;
+  }
+  if (!meant)
+  {
+    refuse(RejectReason::DuplicateClientOrderId);
     return;
   }
   if (ownershipRefused(c.id, c.accountId))
   {
-    sink_(CancelRejected{c.id, c.symbol, RejectReason::NotOrderOwner, c.accountId, false});
+    refuse(RejectReason::NotOrderOwner);
     return;
   }
   // Cancel-while-held: deterministically resolve (reject) the order's holds
@@ -518,33 +742,23 @@ void MatchingEngine<Book>::onCancel(const CancelOrder& c)
   // this, releaseReservation would strip the held slice and the accept would
   // settle through the unchecked-debit path, breaking conservation.
   rejectHoldsFor(c.id);
+  // The report goes to the owner of the order. The name of a request somebody
+  // else sent would mean nothing there, or another of the owner's orders.
+  const auto requestTo = [&](uint64_t owner)
+  { return owner == c.accountId ? request : 0; };
   const uint64_t restingAcct = ownerOf(c.id);
-  const uint64_t stopAcct = stops_.accountOf(c.id);
-  const uint64_t stopClOrd = stops_.clientOrderIdOf(c.id);
-  // Captured before stops_.cancel() below erases the entry: a pending
-  // stop never partially fills, so its full submitted quantity IS its
-  // LeavesQty on this cancel.
-  const Quantity stopQty = stops_.quantityOf(c.id);
   if (auto ro = book_.cancel(c.id))
   {
     releaseReservation(c.id);
     forgetOrder(c.id);
     sink_(OrderCanceled{c.id, c.symbol, CancelReason::UserRequested, restingAcct,
-                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
+                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty,
+                        requestTo(restingAcct)});
   }
-  else if (stops_.cancel(c.id))
+  else if (!cancelPendingStop(c.id, CancelReason::UserRequested,
+                              requestTo(stops_.accountOf(c.id))))
   {
-    // A pending stop holds no reservation, but it does hold an OCO
-    // membership: leaving it behind means a later trigger of the sibling
-    // looks for an order that no longer exists.
-    oco_.unlink(c.id);
-    forgetOrder(c.id);
-    sink_(OrderCanceled{c.id, c.symbol, CancelReason::UserRequested, stopAcct, stopClOrd, stopQty,
-                        Quantity{}});
-  }
-  else
-  {
-    sink_(CancelRejected{c.id, c.symbol, RejectReason::UnknownOrder, c.accountId, false});
+    refuse(RejectReason::UnknownOrder);
   }
 }
 
@@ -573,12 +787,24 @@ bool MatchingEngine<Book>::ownershipRefused(OrderId id, uint64_t actor) const
   {
     return false;
   }
+  const std::optional<uint64_t> owner = liveOwner(id);
+  return owner && *owner != actor;
+}
+
+// Account of the order the venue numbers `id`, wherever it waits: on the book,
+// as a stop, or held whole by last look. nullopt when there is no such order.
+template <class Book>
+std::optional<uint64_t> MatchingEngine<Book>::liveOwner(OrderId id) const
+{
   if (const uint64_t* owner = pub_.trackedOwner(id))
   {
-    return *owner != actor;
+    return *owner;
   }
-  const uint64_t stopAcct = stops_.accountOf(id);
-  return stopAcct != 0 && stopAcct != actor;
+  if (stops_.contains(id))
+  {
+    return stops_.accountOf(id);
+  }
+  return heldTakerAccount(id);
 }
 
 }  // namespace lrvx::venue
