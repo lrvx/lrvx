@@ -326,6 +326,8 @@ OBV = OBV_prev + (close > prev_close ? +volume : −volume)
 
 The absolute value is meaningless — you're looking at the trend of OBV and divergences from price. Price makes a new high but OBV doesn't: the rally may not have conviction.
 
+A bar with a NaN close or a NaN volume adds nothing, and the total goes on from there.
+
 ### VWAP
 
 *Batch-only — `vwap(close, volume, window)`. No streaming class.*
@@ -349,6 +351,8 @@ CVD = CVD_prev + buy_volume − sell_volume
 ```
 
 Similar to OBV but directional. Divergence between CVD and price is one of the more reliable short-term signals when it appears.
+
+A bar with a NaN adds nothing, and the total goes on from there.
 
 ---
 

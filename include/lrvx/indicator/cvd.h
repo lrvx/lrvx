@@ -8,6 +8,8 @@
 namespace lrvx::indicator
 {
 
+// Running total of the volume delta of each bar. A bar with a NaN adds nothing:
+// the total stays what it was and goes on with the next bar.
 class CVD
 {
  public:
@@ -23,7 +25,7 @@ class CVD
     {
       double range = high[i] - low[i];
       double delta = range > 0 ? volume[i] * (close[i] - open[i]) / range : 0.0;
-      cumulative += delta;
+      cumulative += std::isnan(delta) ? 0.0 : delta;
       out[i] = cumulative;
     }
 
@@ -40,7 +42,7 @@ class CVD
     for (size_t i = 0; i < n; ++i)
     {
       double delta = 2.0 * takerBuyVolume[i] - volume[i];
-      cumulative += delta;
+      cumulative += std::isnan(delta) ? 0.0 : delta;
       out[i] = cumulative;
     }
 
