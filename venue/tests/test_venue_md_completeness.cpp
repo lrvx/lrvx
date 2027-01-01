@@ -617,7 +617,7 @@ void test_previous_schema_version_still_reads()
 void test_fix_carries_time_status_and_derivatives()
 {
   std::printf("test_fix_carries_time_status_and_derivatives\n");
-  FixMdEncoder enc;
+  FixMdEncoder enc{SymbolScales{}};
   std::vector<uint8_t> out;
   std::vector<MdRequest> reqs;
   std::vector<uint8_t> reply;

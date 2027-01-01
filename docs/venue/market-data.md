@@ -165,7 +165,7 @@ asked for trades only still has to be told the instrument stopped trading.
 | Field | Meaning |
 |---|---|
 | `price` | mark price (the last `SetMark` the engine was given) |
-| `fundingRateRaw` | last applied funding rate, at `kFundingRateScale` (= the price/qty scale, 1e-8). A rate never travels as a float |
+| `fundingRateRaw` | last applied funding rate, at `kFundingRateScale` (1e-8, whatever the scale of the instrument). A rate never travels as a float |
 | `nextFundingNs` | next settlement boundary; **0 = the venue does not fund this instrument** |
 | `qty` | open interest: the long side of the open positions the engine tracks (equal to the short side) |
 
@@ -389,7 +389,7 @@ Running both is the normal arrangement: fan the publisher's sink into the
 multicast publisher and the distribution server together.
 
 ```cpp
-MdDistributionServer dist(&counters);
+MdDistributionServer dist(scales, &counters);  // SymbolScales: FIX prices are decimals
 
 MarketDataPublisher<> md([&](const MdMessage& m)
                          {

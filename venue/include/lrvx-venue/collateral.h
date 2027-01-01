@@ -9,10 +9,12 @@
 #pragma once
 
 #include "lrvx-venue/ledger.h"
+#include "lrvx-venue/symbol_scales.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace lrvx::venue
@@ -21,8 +23,15 @@ namespace lrvx::venue
 class CollateralSchedule
 {
  public:
-  // `priceRaw` = quote value of one unit of `asset` (Price-scaled); `haircutBps`
-  // discounts that value (2000 = 20% haircut -> 80% credit).
+  // The ledger counts a coin in the quantity units of its instrument, so a
+  // balance has no value without the table that says how many of them make one
+  // coin. SymbolScales::ofAsset: 1e8 for a coin that no spot instrument trades,
+  // and one scale per coin, because the table refuses a second one.
+  explicit CollateralSchedule(SymbolScales scales) : scales_(std::move(scales)) {}
+
+  // `priceRaw` = quote value of one whole coin of `asset`, at Price::Scale
+  // whatever the priceScale of its instrument is; `haircutBps` discounts that
+  // value (2000 = 20% haircut -> 80% credit).
   void configure(AssetId asset, int64_t priceRaw, int32_t haircutBps)
   {
     cfg_[asset] = {priceRaw, haircutBps};
@@ -79,8 +88,10 @@ class CollateralSchedule
     {
       return 0;
     }
-    const __int128 gross =
-        static_cast<__int128>(balanceRaw) * it->second.priceRaw / static_cast<__int128>(Price::Scale);
+    static_assert(Price::Scale == kMoneyScale);
+    // The product is the value times the scale: 128 bits hold a trillion of money
+    // at the finest scale there is.
+    const Amount gross = balanceRaw * it->second.priceRaw / scales_.ofAsset(asset);
     // The haircut discounts what an account owns, never what it owes. A
     // negative balance is a debt -- funding can drive a wallet there, which the
     // segregation notes call out as reachable -- and discounting a debt writes
@@ -89,9 +100,19 @@ class CollateralSchedule
     // withdraw or trade against.
     if (gross <= 0)
     {
-      return static_cast<Amount>(gross);
+      return gross;
     }
-    return static_cast<Amount>(gross * (10000 - it->second.haircutBps) / 10000);
+    return gross * (10000 - it->second.haircutBps) / 10000;
+  }
+
+  // The fewest raw units of `asset` whose value() is not below `amount`, which
+  // is above zero and no more than the asset can be worth: value() of some
+  // balance.
+  Amount unitsWorth(AssetId asset, Amount amount) const
+  {
+    const Cfg& c = cfg_.at(asset);
+    const Amount gross = divUp(amount * 10000, 10000 - c.haircutBps);
+    return divUp(gross * scales_.ofAsset(asset), c.priceRaw);
   }
 
   // Total haircut-adjusted collateral value of an account's whole basket.
@@ -128,11 +149,14 @@ class CollateralSchedule
   }
 
  private:
+  static Amount divUp(Amount a, int64_t b) { return (a + b - 1) / b; }
+
   struct Cfg
   {
     int64_t priceRaw;
     int32_t haircutBps;
   };
+  SymbolScales scales_;
   std::unordered_map<AssetId, Cfg> cfg_;
 };
 

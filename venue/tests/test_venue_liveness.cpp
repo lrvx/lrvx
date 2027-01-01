@@ -194,7 +194,7 @@ void test_ws_idle_disconnect()
   std::printf("test_ws_idle_disconnect\n");
   GatewayCounters counters;
   WsGateway gw([](const uint8_t* p, size_t n)
-               { return RestJson::decode(std::string(reinterpret_cast<const char*>(p), n)); });
+               { return RestJson::decode(SymbolScales{}, std::string(reinterpret_cast<const char*>(p), n)); });
   gw.setCounters(&counters);
   gw.setIdleTimeout(std::chrono::milliseconds(400));
   const int port = gw.start(0, [](const InboundCommand&, const WsGateway::Responder&, int64_t) {});

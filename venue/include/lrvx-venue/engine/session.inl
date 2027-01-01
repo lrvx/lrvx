@@ -288,15 +288,7 @@ void MatchingEngine<Book>::cancelAuctionMarket()
   auctionMarket_.clear();
   for (const OrderId id : left)
   {
-    const auto ro = book_.cancel(id);
-    if (!ro)
-    {
-      continue;
-    }
-    releaseReservation(id);
-    forgetOrder(id);
-    sink_(OrderCanceled{id, cfg_.id, CancelReason::MarketResidual, ro->accountId, ro->clientOrderId,
-                        ro->leaves + ro->hidden, ro->cumQty});
+    cancelInAuction(id, CancelReason::MarketResidual);
   }
 }
 
@@ -342,6 +334,86 @@ void MatchingEngine<Book>::quotedLevels(Side side, std::vector<std::pair<Price, 
   }
   std::erase_if(out, [](const auto& l)
                 { return l.second.isZero() || l.first.raw() <= 0; });
+}
+
+// How much of `want` the seller can carry at the auction price. A sale reserved
+// its margin at a price of its own, and the auction can clear above it: for the
+// part that opens a position the difference comes out of the account's free money.
+// When that runs out the order trades what its own reservation covers, the part
+// that backs the rest of it included. The rest of a limit order then has no
+// backing to stay in the book with, and is noted in `unfunded`.
+template <class Book>
+Quantity MatchingEngine<Book>::fundAuctionSale(const RestingOrder& ask, uint64_t buyer, Price at,
+                                               Quantity want, std::vector<OrderId>& unfunded)
+{
+  // The purchase settles first, also when both are of one account.
+  const int64_t position = clearing_.positionQty(ask.accountId);
+  const auto opens = [&](int64_t qtyRaw)
+  {
+    const int64_t closable = position + (buyer == ask.accountId ? qtyRaw : 0);
+    return qtyRaw - std::clamp<int64_t>(closable, 0, qtyRaw);
+  };
+  Reservation* r = credit_.find(ask.id);
+  if (r == nullptr || opens(want.raw()) == 0)
+  {
+    return want;
+  }
+  const int64_t own = r->limitPriceRaw;
+  const auto margin = [&](int64_t qtyRaw)
+  {
+    const int64_t open = opens(qtyRaw);
+    return imForRaw(open, std::max(own, at.raw())) + imForRaw(qtyRaw - open, own);
+  };
+  const Amount backing = r->reservedRaw - imForRaw(lastLook_.heldQtyFor(ask.id).raw(), own);
+  const auto cover = [&](Amount needed)
+  {
+    const Amount missing = std::max<Amount>(needed - backing, 0);
+    if (missing > 0 && !ledger_->reserve(ask.accountId, cfg_.quoteAsset, missing))
+    {
+      return false;
+    }
+    r->reservedRaw += missing;
+    return true;
+  };
+  const Quantity rest = ask.leaves + ask.hidden - want;
+  if (cover(margin(want.raw()) + imForRaw(rest.raw(), own)))
+  {
+    return want;
+  }
+  const Amount money =
+      backing + std::max<Amount>(ledger_->available(ask.accountId, cfg_.quoteAsset), 0);
+  const int64_t lot = std::max<int64_t>(cfg_.lotSize.raw(), 1);
+  int64_t lots = 0;
+  for (int64_t above = want.raw() / lot + 1; above - lots > 1;)
+  {
+    const int64_t mid = lots + (above - lots) / 2;
+    (margin(mid * lot) <= money ? lots : above) = mid;
+  }
+  if (lots > 0)
+  {
+    cover(margin(lots * lot));
+    if (!auctionMarket_.contains(ask.id))
+    {
+      unfunded.push_back(ask.id);
+    }
+  }
+  return Quantity::fromRaw(lots * lot);
+}
+
+// Take an order the auction has no more trades for out of the book, if it is still
+// there, and tell its owner why.
+template <class Book>
+void MatchingEngine<Book>::cancelInAuction(OrderId id, CancelReason reason)
+{
+  const auto ro = book_.cancel(id);
+  if (!ro)
+  {
+    return;
+  }
+  releaseReservation(id);
+  forgetOrder(id);
+  sink_(OrderCanceled{id, cfg_.id, reason, ro->accountId, ro->clientOrderId, ro->leaves + ro->hidden,
+                      ro->cumQty});
 }
 
 // False once nothing crosses: there was no price to clear at.
@@ -453,6 +525,7 @@ bool MatchingEngine<Book>::uncrossPass()
   // Uncross at bestP: repeatedly match best bid vs best ask, all at bestP.
   const Price P = bestP;
   size_t next = 0;  // into anyPrice
+  std::vector<OrderId> unfunded;
   while (true)
   {
     while (next < anyPrice.size() && !book_.contains(anyPrice[next]))
@@ -476,8 +549,6 @@ bool MatchingEngine<Book>::uncrossPass()
     // leg out of the book before the reports are emitted.
     const uint64_t bClOrd = bid->clientOrderId;
     const uint64_t aClOrd = ask->clientOrderId;
-    const Quantity bLeavesTotal = bid->leaves + bid->hidden;  // total leaves for the FIX LeavesQty field on a terminal report
-    const Quantity aLeavesTotal = ask->leaves + ask->hidden;
     const Quantity bCum = bid->cumQty;
     const Quantity aCum = ask->cumQty;
     // Self-trade prevention. An auction has no aggressor -- both legs are
@@ -541,31 +612,27 @@ bool MatchingEngine<Book>::uncrossPass()
     // so it applies the fill-time perp limits itself: an auction is a fill
     // moment like any other, and a reduce-only order must not flip a position
     // (with no margin) just because it was filled here.
+    bool spent = false;  // the seller's money ends with this fill, and none comes back
     if (cfg_.linearPerp && ledger_ != nullptr)
     {
       const FillLimit lim = pairFillLimit(aAcct, Side::SELL, ask->reduceOnly, bAcct, Side::BUY,
                                           bid->reduceOnly, fill);
-      if (lim.qty.isZero())
+      const bool allowed = !lim.qty.isZero();
+      fill = allowed ? fundAuctionSale(*ask, bAcct, P, lim.qty, unfunded) : Quantity{};
+      if (fill.isZero())
       {
         // Nothing this pair may trade: pull the blocked leg so the uncross
         // moves on to the next order at this price (and terminates).
-        const OrderId blocked = lim.makerBlocked ? askId : bidId;
+        const OrderId blocked = allowed || lim.makerBlocked ? askId : bidId;
         if (resolveHoldsFor(blocked))
         {
           continue;  // its holds returned quantity to the book: read the pair again
         }
-        const uint64_t blockedAcct = lim.makerBlocked ? aAcct : bAcct;
-        const uint64_t blockedClOrd = lim.makerBlocked ? aClOrd : bClOrd;
-        const Quantity blockedLeaves = lim.makerBlocked ? aLeavesTotal : bLeavesTotal;
-        const Quantity blockedCum = lim.makerBlocked ? aCum : bCum;
-        book_.cancel(blocked);
-        releaseReservation(blocked);
-        forgetOrder(blocked);
-        sink_(OrderCanceled{blocked, cfg_.id, lim.reason, blockedAcct, blockedClOrd, blockedLeaves,
-                            blockedCum});
+        cancelInAuction(blocked, allowed ? CancelReason::InsufficientFunds : lim.reason);
         continue;
       }
-      fill = lim.qty;
+      // Closing a long gives its margin back, and that can sell more of the order.
+      spent = fill < lim.qty && clearing_.positionQty(aAcct) <= 0;
     }
     emit_(Trade{++tradeSeq_, cfg_.id, P, fill, askId, bidId, Side::BUY, aAcct, bAcct});
     book_.consumeById(bidId, fill);
@@ -593,6 +660,17 @@ bool MatchingEngine<Book>::uncrossPass()
                         bCumAfter});
     emit_(OrderExecuted{askId, cfg_.id, fill, al, false, al.isZero(), P, aDisp, aAcct, aClOrd,
                         aCumAfter});
+    // Asked again, the order would go on in quantities too small for the margin of
+    // one to round to anything. Only what its holds give back can sell more of it.
+    if (spent && !resolveHoldsFor(askId))
+    {
+      cancelInAuction(askId, CancelReason::InsufficientFunds);
+    }
+  }
+  for (const OrderId id : unfunded)
+  {
+    resolveHoldsFor(id);
+    cancelInAuction(id, CancelReason::InsufficientFunds);
   }
   return true;
 }

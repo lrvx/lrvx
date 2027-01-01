@@ -1547,8 +1547,9 @@ jobs:
     needs: [format-check]
     if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
-    # Observed: ~9 min on a cold cache.
-    timeout-minutes: 20
+    # Observed: 19-20 min on a cold cache, which is also what a change to the
+    # venue's headers gets.
+    timeout-minutes: 30
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       # Same reason as venue-optional: apt-get gives the compiler a fresh
