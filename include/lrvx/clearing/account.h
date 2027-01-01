@@ -11,6 +11,7 @@
 
 #include "lrvx/clearing/leveraged_position.h"
 #include "lrvx/common.h"
+#include "lrvx/util/base/int64_fits.h"
 #include "lrvx/util/base/scale_check.h"
 
 #include <algorithm>
