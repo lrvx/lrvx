@@ -45,33 +45,42 @@ SymbolRegistry registry;
 ExchangeId binance = registry.registerExchange("Binance");
 ExchangeId bybit = registry.registerExchange("Bybit");
 
-// 2. Register symbols with equivalence
+// 2. Register the symbols of each exchange and link them
 SymbolId btcBinance = registry.registerSymbol(binance, "BTCUSDT");
 SymbolId btcBybit = registry.registerSymbol(bybit, "BTCUSDT");
-registry.mapEquivalentSymbols({btcBinance, btcBybit});
+std::array<SymbolId, 2> group = {btcBinance, btcBybit};
+registry.mapEquivalentSymbols(group);
+
+// The id the classes below know the instrument by, whatever the exchange
+SymbolId btc = group[0];
 
 // 3. Set up composite book (thread-safe)
 CompositeBookMatrix<4> matrix;
-// ... subscribe to book updates from both exchanges
+// ... pass it the books of both exchanges with update.symbol = btc
 
 // 4. Check for arbitrage
-if (matrix.hasArbitrageOpportunity(btcBinance)) {
-    auto bid = matrix.bestBid(btcBinance);
-    auto ask = matrix.bestAsk(btcBinance);
+if (matrix.hasArbitrageOpportunity(btc)) {
+    auto bid = matrix.bestBid(btc);
+    auto ask = matrix.bestAsk(btc);
     // bid.exchange != ask.exchange and bid.priceRaw > ask.priceRaw
 }
 
 // 5. Track aggregated positions
 AggregatedPositionTracker<4> positions;
-auto total = positions.totalPosition(btcBinance);  // Lock-free read
+// ... onFill(exchange, btc, signed quantity, price) for the fills of both
+auto total = positions.totalPosition(btc);  // Lock-free read
 
 // 6. Route orders
 OrderRouter<4> router;
-router.registerExecutor(binance, &binanceExecutor);
-router.registerExecutor(bybit, &bybitExecutor);
+router.registerExecutor(binance, &toBinance);  // IRoutableExecutor: sends btc as btcBinance
+router.registerExecutor(bybit, &toBybit);      // and this one as btcBybit
+router.setCompositeBook(&matrix);
 router.setRoutingStrategy(RoutingStrategy::BestPrice);
-router.route(btcBinance, Side::BUY, price, quantity, orderId);
+router.route(btc, Side::BUY, price, quantity, orderId);
 ```
+
+!!! warning "One id for one instrument"
+    `CompositeBookMatrix`, `AggregatedPositionTracker` and `OrderRouter` compare exchanges within one `SymbolId`. The registry gives each exchange's symbol an id of its own, connectors publish under that id, and these classes do not read the links of `mapEquivalentSymbols`. Move books and fills to the instrument's id before passing them in, and orders back to the exchange's symbol on the way out. [Multi-Exchange Trading](../../../how-to/multi-exchange-trading.md) has the code for both directions.
 
 ## Thread Safety Model
 
