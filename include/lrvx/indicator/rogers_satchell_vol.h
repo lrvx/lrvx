@@ -17,7 +17,8 @@ namespace detail
 
 // Rogers-Satchell OHLC volatility over the last `period` bars. O(period) per
 // step: the log-ratio sum is recomputed over the rings. A window holding a
-// bar with open <= 0 or close <= 0 gives NaN; a negative mean clamps to 0.
+// bar with a NaN or a price that is not above 0 gives NaN; a negative mean
+// clamps to 0.
 class RogersSatchellVolKernel
 {
  public:
@@ -45,7 +46,8 @@ class RogersSatchellVolKernel
     LRVX_INDICATOR_NO_UNROLL
     for (size_t j = 0; j < _period; ++j)
     {
-      if (o[j] <= 0.0 || c[j] <= 0.0)
+      // Written so that a NaN fails it too.
+      if (!(o[j] > 0.0 && h[j] > 0.0 && l[j] > 0.0 && c[j] > 0.0))
       {
         return std::nan("");
       }

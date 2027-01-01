@@ -2142,6 +2142,34 @@ TEST(RogersSatchellVol, FlatBars)
   EXPECT_DOUBLE_EQ(result[2], 0.0);
 }
 
+// A missing bar is not a calm one: the volatility is unknown while it is in the
+// window, and comes back after that.
+TEST(RogersSatchellVol, WindowWithAMissingBarGivesNaN)
+{
+  const std::vector<std::vector<double>> good = {{100, 101, 102, 103, 104, 105, 106},
+                                                 {102, 103, 104, 105, 106, 107, 108},
+                                                 {98, 99, 100, 101, 102, 103, 104},
+                                                 {101, 102, 103, 104, 105, 106, 107}};
+  const RogersSatchellVol rsv(3);
+  const auto clean = rsv.compute(good[0], good[1], good[2], good[3]);
+  for (size_t series = 0; series < good.size(); ++series)
+  {
+    for (double bad : {std::nan(""), 0.0, -1.0})
+    {
+      SCOPED_TRACE(testing::Message() << "series " << series << ", value " << bad);
+      auto bars = good;
+      bars[series][3] = bad;
+      const auto result = rsv.compute(bars[0], bars[1], bars[2], bars[3]);
+      EXPECT_EQ(result[2], clean[2]);
+      for (size_t i = 3; i < 6; ++i)
+      {
+        EXPECT_TRUE(std::isnan(result[i])) << i << ": " << result[i];
+      }
+      EXPECT_EQ(result[6], clean[6]);
+    }
+  }
+}
+
 TEST(RogersSatchellVol, EmptyInput)
 {
   RogersSatchellVol rsv(3);
