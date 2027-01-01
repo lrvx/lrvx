@@ -15,7 +15,8 @@
  * band would leave the book crossed, and the snapshot of a crossed book does
  * not load. An auction allows a crossed book, and there the peg waits at the
  * edge. What stands in the way may itself be a peg that the same command moves:
- * then there is a price for both.
+ * then there is a price for both, unless the band has one price only: there the
+ * pegs of one side stay.
  */
 #include "lrvx-venue/journal.h"
 #include "lrvx-venue/ledger.h"
@@ -76,6 +77,13 @@ SymbolConfig cfg()
   return c;
 }
 
+SymbolConfig lastLookCfg()
+{
+  SymbolConfig c = cfg();
+  c.lastLookWindowNs = DurationNs{1000};
+  return c;
+}
+
 template <class Book>
 Book makeBook()
 {
@@ -110,6 +118,12 @@ struct Peg
   {
     return side == Side::SELL ? SetBands{SYM, {}, at(far), at(edge)}
                               : SetBands{SYM, {}, at(edge), at(far)};
+  }
+  // The same edge and nothing on the other side.
+  SetBands oneBound(double edge) const
+  {
+    return side == Side::SELL ? SetBands{SYM, {}, Price{}, at(edge)}
+                              : SetBands{SYM, {}, at(edge), Price{}};
   }
   // Whether `x` is not past `edge` on the side of the peg.
   bool within(Price x, double edge) const
@@ -160,6 +174,10 @@ void forEachPair(Fn&& fn)
   }
 }
 
+// What a peg of side `s` follows to stand at the best price of the buys when it
+// is a sell, and of the sells when it is a buy.
+PegRef oppositeOf(Side s) { return s == Side::SELL ? PegRef::Bid : PegRef::Ask; }
+
 // Every order has an account and a client order id of its own.
 NewOrder limit(OrderId id, Side s, Price p, double q)
 {
@@ -192,6 +210,22 @@ std::vector<Resting> ordersOf(const Book& book)
   std::vector<Resting> out;
   book.forEachOrder([&](const RestingOrder& o)
                     { out.emplace_back(o.id, o.side, o.price.raw(), (o.leaves + o.hidden).raw()); });
+  return out;
+}
+
+// The orders at one price, the first in the queue first.
+template <class Book>
+std::vector<OrderId> queueAt(const Book& book, Price p)
+{
+  std::vector<OrderId> out;
+  book.forEachOrder(
+      [&](const RestingOrder& o)
+      {
+        if (o.price == p)
+        {
+          out.push_back(o.id);
+        }
+      });
   return out;
 }
 
@@ -245,6 +279,18 @@ struct Venue
     }
     return out;
   }
+  // The place of the first such report about the order in the last command.
+  template <class Event>
+  size_t placeOf(OrderId id) const
+  {
+    const auto at = std::find_if(events.begin(), events.end(),
+                                 [id](const OutboundEvent& e)
+                                 {
+                                   const auto* x = std::get_if<Event>(&e);
+                                   return x != nullptr && x->id == id;
+                                 });
+    return static_cast<size_t>(at - events.begin());
+  }
   bool silentAbout(OrderId id) const
   {
     return said<OrderAccepted>(id).empty() && said<OrderRejected>(id).empty() &&
@@ -292,6 +338,42 @@ struct Venue
     EXPECT_FALSE(engine.book().contains(id));
     EXPECT_EQ(reserved(id, BASE), 0);
     EXPECT_EQ(reserved(id, QUOTE), 0);
+  }
+
+  // The same for a peg that never traded: the account has all of its funds again.
+  void expectCanceledUnfilled(OrderId id, double open) const
+  {
+    SCOPED_TRACE(::testing::Message() << "canceled order " << id);
+    expectCanceled(id, open);
+    EXPECT_EQ(available(id, BASE), baseRaw(1000));
+    EXPECT_EQ(available(id, QUOTE), quoteRaw(100000));
+  }
+
+  // The last command moved the peg, and reported the last price only.
+  void expectMovedOnce(OrderId id, Price to) const
+  {
+    SCOPED_TRACE(::testing::Message() << "moved order " << id);
+    const auto moved = said<OrderModified>(id);
+    ASSERT_EQ(moved.size(), 1u);
+    EXPECT_EQ(moved[0].price, to);
+    EXPECT_TRUE(said<OrderCanceled>(id).empty());
+    EXPECT_EQ(restsAt(id), to);
+  }
+
+  // A fill against the peg waits for the answer of its owner. Returns its id.
+  uint64_t hold(OrderId taker, OrderId maker, Side s, Price p, double q)
+  {
+    NewOrder o = limit(taker, s, p, q);
+    o.tif = TimeInForce::IOC;
+    send(o);
+    for (const auto& e : events)
+    {
+      if (const auto* h = std::get_if<FillHeld>(&e); h != nullptr && h->makerId == maker)
+      {
+        return h->heldId;
+      }
+    }
+    return 0;
   }
 
   // Whatever the last command reported moved rests where its last report says.
@@ -901,6 +983,471 @@ TYPED_TEST(VenuePegBand, DroppedPegLetsTheOthersSettleInTheSameCommand)
     v.send(TimeTick{SYM});
     EXPECT_TRUE(v.silentAbout(2));
     EXPECT_TRUE(v.silentAbout(4)); });
+}
+
+// ---- an order that stays in the way ----------------------------------------
+
+// Orders 4 and 5 are plain, the peg between them in the queue has nowhere to go.
+TYPED_TEST(VenuePegBand, PegBetweenPlainOrdersKeepsItsPlaceWhenTheOtherSideIsCanceled)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    for (const PegRef ref : {PegRef::Bid, PegRef::Ask, PegRef::Mid})
+    {
+      for (const bool oneBound : {false, true})
+      {
+        SCOPED_TRACE(::testing::Message() << "reference " << static_cast<int>(ref)
+                                          << (oneBound ? ", a band with one bound" : ""));
+        Venue<TypeParam> v;
+        v.send(limit(4, other(p.side), p.at(101), 1));
+        v.send(pegged(own, {p.side, ref}, 2, 6));
+        v.send(pegged(across, {other(p.side), oppositeOf(p.side)}, 1));
+        v.send(limit(5, other(p.side), p.at(101), 1));
+        ASSERT_EQ(v.restsAt(own), p.at(107));
+        ASSERT_EQ(queueAt(v.engine.book(), p.at(101)), (std::vector<OrderId>{4, across, 5}));
+
+        v.send(oneBound ? p.oneBound(101) : p.band(101));
+        v.expectCanceledUnfilled(own, 2);
+        for (const OrderId id : {OrderId{4}, across, OrderId{5}})
+        {
+          EXPECT_TRUE(v.silentAbout(id)) << "order " << id;
+        }
+
+        v.send(limit(6, p.side, p.at(101), 2));
+        const auto trades = v.trades();
+        ASSERT_EQ(trades.size(), 2u);
+        EXPECT_EQ(trades[0].makerId, 4u);
+        EXPECT_EQ(trades[1].makerId, across);
+        EXPECT_EQ(v.restsAt(5), p.at(101));
+      }
+    } });
+}
+
+TYPED_TEST(VenuePegBand, PegThatHasToMoveIsReportedOnceAfterTheCancel)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    Venue<TypeParam> v;
+    v.send(limit(4, other(p.side), p.at(108), 1));
+    v.send(limit(5, other(p.side), p.at(101), 1));
+    v.send(pegged(own, {p.side, oppositeOf(p.side)}, 2, 6));
+    v.send(pegged(across, {other(p.side), oppositeOf(p.side)}, 3));
+    ASSERT_EQ(v.restsAt(own), p.at(114));
+    ASSERT_EQ(v.restsAt(across), p.at(108));
+
+    v.send(p.band(101));
+    v.expectCanceledUnfilled(own, 2);
+    v.expectMovedOnce(across, p.at(101));
+    EXPECT_EQ(v.restsAt(4), p.at(108));
+    EXPECT_EQ(queueAt(v.engine.book(), p.at(101)), (std::vector<OrderId>{5, across}));
+    EXPECT_EQ(v.reserved(across, other(p.side) == Side::SELL ? BASE : QUOTE),
+              other(p.side) == Side::SELL ? baseRaw(3) : quoteRaw(3 * 101));
+
+    EXPECT_LT(v.template placeOf<OrderCanceled>(own), v.template placeOf<OrderModified>(across))
+        << "a peg was priced with the canceled one still there";
+    v.send(TimeTick{SYM});
+    EXPECT_TRUE(v.silentAbout(across)); });
+}
+
+// The price of this peg is counted from the one that is canceled, and then from
+// the plain order behind it.
+TYPED_TEST(VenuePegBand, PegThatFollowedTheCanceledOneIsPricedWithoutIt)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    Venue<TypeParam> v;
+    v.send(limit(4, other(p.side), p.at(101), 1));
+    v.send(limit(5, p.side, p.at(112), 1));
+    v.send(pegged(own, {p.side, oppositeOf(p.side)}, 2, 6));
+    v.send(pegged(across, {other(p.side), p.ref}, 1, 14));
+    ASSERT_EQ(v.restsAt(own), p.at(107));
+    ASSERT_EQ(v.restsAt(across), p.at(93));
+
+    v.send(p.band(101));
+    v.expectCanceledUnfilled(own, 2);
+    v.expectMovedOnce(across, p.at(98)); });
+}
+
+TYPED_TEST(VenuePegBand, EveryPegWithNoPriceIsCanceledOnceWhateverTheIds)
+{
+  forEachSide([](const Peg& p)
+              {
+    std::array<OrderId, 4> ids{1, 2, 3, 5};
+    do
+    {
+      SCOPED_TRACE(::testing::Message() << "no price for " << ids[0] << ", " << ids[1] << " and "
+                                        << ids[2] << ", across " << ids[3]);
+      Venue<TypeParam> v;
+      v.send(limit(4, other(p.side), p.at(101), 1));
+      v.send(pegged(ids[3], {other(p.side), oppositeOf(p.side)}, 1));
+      v.send(limit(6, other(p.side), p.at(101), 1));
+      for (size_t i = 0; i < 3; ++i)
+      {
+        v.send(pegged(ids[i], {p.side, oppositeOf(p.side)}, 1.0 + i, 4.0 + i));
+        ASSERT_EQ(v.restsAt(ids[i]), p.at(105.0 + i));
+      }
+      ASSERT_EQ(queueAt(v.engine.book(), p.at(101)), (std::vector<OrderId>{4, ids[3], 6}));
+
+      v.send(p.band(101));
+      for (size_t i = 0; i < 3; ++i)
+      {
+        v.expectCanceledUnfilled(ids[i], 1.0 + i);
+      }
+      EXPECT_TRUE(v.silentAbout(ids[3]));
+      EXPECT_EQ(queueAt(v.engine.book(), p.at(101)), (std::vector<OrderId>{4, ids[3], 6}));
+    } while (std::next_permutation(ids.begin(), ids.end())); });
+}
+
+// The same picture with and without the hold: a peg that can move gives way, and
+// one that cannot is as good as a plain order.
+TYPED_TEST(VenuePegBand, PegWithAnOpenHoldStaysInTheWay)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    for (const auto& [held, far] : {std::pair{false, LOWEST}, std::pair{true, LOWEST},
+                                    std::pair{true, 101.0}})
+    {
+      SCOPED_TRACE(::testing::Message() << (held ? "held" : "free") << ", a band from " << far);
+      Venue<TypeParam> v(true, lastLookCfg());
+      v.send(limit(4, p.side, p.at(114), 1));
+      v.send(pegged(own, p, 2));
+      NewOrder maker = pegged(across, {other(p.side), p.ref}, 3, 6);
+      maker.lastLook = true;
+      v.send(maker);
+      v.send(pegged(5, {other(p.side), p.ref}, 1, 13));
+      if (held)
+      {
+        ASSERT_NE(v.hold(6, across, p.side, p.at(108), 1), 0u);
+      }
+      ASSERT_EQ(v.restsAt(own), p.at(114));
+      ASSERT_EQ(v.restsAt(across), p.at(108));
+      ASSERT_EQ(v.restsAt(5), p.at(101));
+
+      v.send(p.band(101, far));
+      if (held)
+      {
+        v.expectCanceledUnfilled(own, 2);
+        EXPECT_TRUE(v.silentAbout(across));
+        EXPECT_EQ(v.restsAt(across), p.at(108));
+        EXPECT_TRUE(v.silentAbout(5));
+      }
+      else
+      {
+        EXPECT_TRUE(v.template said<OrderCanceled>(own).empty());
+        EXPECT_EQ(v.restsAt(own), p.at(101));
+        EXPECT_EQ(v.restsAt(across), p.at(95));
+      }
+      EXPECT_FALSE(crossed(v.engine.book()));
+    } });
+}
+
+// What a hold that is not accepted gives back is reported first, at the price the
+// peg was held at.
+TYPED_TEST(VenuePegBand, PegWithNoPriceAndAnOpenHoldIsCanceledWhenTheHoldEnds)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    for (const std::string end : {"accepted", "refused", "timed out"})
+    {
+      SCOPED_TRACE("the hold is " + end);
+      const bool accepted = end == "accepted";
+      Venue<TypeParam> v(true, lastLookCfg());
+      v.send(limit(4, other(p.side), p.at(101), 1));
+      v.send(pegged(across, {other(p.side), oppositeOf(p.side)}, 1));
+      NewOrder maker = pegged(own, {p.side, oppositeOf(p.side)}, 3, 6);
+      maker.lastLook = true;
+      v.send(maker);
+      const uint64_t heldId = v.hold(6, own, other(p.side), p.at(107), 1);
+      ASSERT_NE(heldId, 0u);
+      ASSERT_EQ(v.restsAt(own), p.at(107));
+
+      v.send(p.band(101));
+      EXPECT_TRUE(v.silentAbout(own));
+      EXPECT_EQ(v.restsAt(own), p.at(107));
+      EXPECT_TRUE(v.silentAbout(across));
+
+      if (end == "timed out")
+      {
+        v.now += 2000;
+        v.send(TimeTick{SYM});
+      }
+      else
+      {
+        v.send(LastLookDecision{heldId, SYM, accepted, {}, own});
+      }
+      EXPECT_EQ(v.trades().size(), accepted ? 1u : 0u);
+      const auto back = v.template said<OrderModified>(own);
+      ASSERT_EQ(back.size(), accepted ? 0u : 1u);
+      EXPECT_TRUE(accepted || back[0].price == p.at(107));
+      const auto gone = v.template said<OrderCanceled>(own);
+      ASSERT_EQ(gone.size(), 1u);
+      EXPECT_EQ(gone[0].reason, CancelReason::BookRefused);
+      EXPECT_EQ(gone[0].leavesQty, qty(accepted ? 2 : 3));
+      EXPECT_EQ(gone[0].cumQty, qty(accepted ? 1 : 0));
+      EXPECT_FALSE(v.engine.book().contains(own));
+      EXPECT_EQ(v.reserved(own, p.pays()), 0);
+      EXPECT_EQ(v.available(own, p.pays()),
+                p.side == Side::SELL ? baseRaw(accepted ? 999 : 1000)
+                                     : quoteRaw(accepted ? 100000 - 93 : 100000));
+      EXPECT_TRUE(v.silentAbout(across));
+      EXPECT_EQ(queueAt(v.engine.book(), p.at(101)), (std::vector<OrderId>{4, across}));
+    } });
+}
+
+// Order 1 cannot move, and there is a price for the peg at the edge above it.
+TYPED_TEST(VenuePegBand, HeldPegAwayFromTheEdgeIsNotInTheWay)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    const Peg behind{other(p.side), p.ref};
+    Venue<TypeParam> v(true, lastLookCfg());
+    v.send(limit(4, p.side, p.at(114), 1));
+    NewOrder maker = pegged(1, behind, 3, 19);
+    maker.lastLook = true;
+    v.send(maker);
+    ASSERT_NE(v.hold(6, 1, p.side, p.at(95), 1), 0u);
+    v.send(pegged(own, p, 1));
+    v.send(pegged(across, behind, 1, 6));
+    ASSERT_EQ(v.restsAt(1), p.at(95));
+    ASSERT_EQ(v.restsAt(own), p.at(114));
+    ASSERT_EQ(v.restsAt(across), p.at(108));
+
+    v.send(p.band(101));
+    EXPECT_TRUE(v.template said<OrderCanceled>(own).empty());
+    EXPECT_TRUE(v.template said<OrderCanceled>(across).empty());
+    EXPECT_EQ(v.restsAt(own), p.at(101));
+    EXPECT_EQ(v.restsAt(across), p.at(95));
+    EXPECT_TRUE(v.silentAbout(1));
+    EXPECT_EQ(v.restsAt(1), p.at(95)); });
+}
+
+// Two pegs without a price, and only one of them has to wait for its hold.
+TYPED_TEST(VenuePegBand, HeldPegDoesNotKeepTheOthersOfItsSide)
+{
+  forEachPair([](const Peg& p, OrderId free, OrderId held)
+              {
+    const Peg own{p.side, oppositeOf(p.side)};
+    Venue<TypeParam> v(true, lastLookCfg());
+    v.send(limit(4, other(p.side), p.at(101), 1));
+    NewOrder maker = pegged(held, own, 3, 6);
+    maker.lastLook = true;
+    v.send(maker);
+    v.send(pegged(free, own, 2, 9));
+    v.send(pegged(5, {other(p.side), oppositeOf(p.side)}, 1));
+    v.send(limit(6, other(p.side), p.at(101), 1));
+    ASSERT_NE(v.hold(7, held, other(p.side), p.at(107), 1), 0u);
+    ASSERT_EQ(v.restsAt(held), p.at(107));
+    ASSERT_EQ(v.restsAt(free), p.at(110));
+    ASSERT_EQ(queueAt(v.engine.book(), p.at(101)), (std::vector<OrderId>{4, 5, 6}));
+
+    v.send(p.band(101));
+    v.expectCanceledUnfilled(free, 2);
+    EXPECT_TRUE(v.silentAbout(held));
+    EXPECT_EQ(v.restsAt(held), p.at(107));
+    EXPECT_TRUE(v.silentAbout(5));
+    EXPECT_EQ(queueAt(v.engine.book(), p.at(101)), (std::vector<OrderId>{4, 5, 6})); });
+}
+
+// The best price of the other side is a peg that gives way, the plain order 5
+// behind it does not.
+TYPED_TEST(VenuePegBand, PlainOrderBehindAPegIsInTheWayToo)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    Venue<TypeParam> v;
+    v.send(limit(4, p.side, p.at(114), 1));
+    v.send(limit(5, other(p.side), p.at(103), 1));
+    v.send(pegged(own, p, 2));
+    v.send(pegged(across, {other(p.side), p.ref}, 1, 6));
+    ASSERT_EQ(v.restsAt(own), p.at(114));
+    ASSERT_EQ(v.restsAt(across), p.at(108));
+
+    v.send(p.band(101));
+    v.expectCanceledUnfilled(own, 2);
+    v.expectMovedOnce(across, p.at(101));
+    EXPECT_EQ(v.restsAt(5), p.at(103)); });
+}
+
+// ---- a band of one price ---------------------------------------------------
+
+TYPED_TEST(VenuePegBand, BandOfTwoPricesHasRoomForBothSides)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    Venue<TypeParam> v;
+    v.quoteBothSides(p, own, across, 4);
+    v.send(p.band(101, 100.99));
+    EXPECT_TRUE(v.template said<OrderCanceled>(own).empty());
+    EXPECT_TRUE(v.template said<OrderCanceled>(across).empty());
+    EXPECT_EQ(v.restsAt(own), p.at(101));
+    EXPECT_EQ(v.restsAt(across), p.at(100.99));
+    v.expectMovesCameTrue(); });
+}
+
+// One peg at the price, one through it and one on the other side, in any order
+// of ids. Order 5 joins the queue at the price behind the first.
+TYPED_TEST(VenuePegBand, SideThatIsAtTheOnlyPriceStaysWhateverTheIds)
+{
+  forEachSide([](const Peg& p)
+              {
+    std::array<OrderId, 3> ids{1, 2, 3};
+    do
+    {
+      const auto [own, at, through] = ids;
+      SCOPED_TRACE(::testing::Message() << "order " << at << " is at the price, " << through
+                                        << " is through it, across is " << own);
+      const Peg across{other(p.side), p.ref};
+      Venue<TypeParam> v;
+      v.send(limit(4, p.side, p.at(110), 1));
+      v.send(pegged(own, p, 2));
+      v.send(pegged(through, across, 1, 6));
+      v.send(pegged(at, across, 1, 9));
+      v.send(pegged(5, across, 1, 9));
+      ASSERT_EQ(v.restsAt(own), p.at(110));
+      ASSERT_EQ(v.restsAt(through), p.at(104));
+      ASSERT_EQ(queueAt(v.engine.book(), p.at(101)), (std::vector<OrderId>{at, 5}));
+
+      v.send(p.band(101, 101));
+      v.expectCanceledUnfilled(own, 2);
+      EXPECT_TRUE(v.silentAbout(at));
+      EXPECT_TRUE(v.silentAbout(5));
+      v.expectMovedOnce(through, p.at(101));
+      EXPECT_EQ(queueAt(v.engine.book(), p.at(101)), (std::vector<OrderId>{at, 5, through}));
+      v.send(TimeTick{SYM});
+      EXPECT_TRUE(v.silentAbout(at) && v.silentAbout(5) && v.silentAbout(through));
+    } while (std::next_permutation(ids.begin(), ids.end())); });
+}
+
+// Whoever has to come to the price from both sides, all pegs of one side get it.
+TYPED_TEST(VenuePegBand, SideOfTheLowestIdGetsTheOnlyPriceWhenNoneIsThere)
+{
+  forEachSide([](const Peg& p)
+              {
+    for (const bool ownFirst : {true, false})
+    {
+      SCOPED_TRACE(ownFirst ? "the lowest id is at the edge" : "the lowest id is across");
+      const Peg across{other(p.side), p.ref};
+      Venue<TypeParam> v;
+      v.send(limit(6, p.side, p.at(110), 1));
+      v.send(limit(7, other(p.side), p.at(90), 1));
+      for (const OrderId id : {OrderId{4}, OrderId{3}, OrderId{5}, OrderId{2}})
+      {
+        const bool edge = (id == 2 || id == 5) == ownFirst;
+        v.send(edge ? pegged(id, p, 1) : pegged(id, across, 1, 15));
+        ASSERT_EQ(v.restsAt(id), p.at(edge ? 110 : 95));
+      }
+
+      v.send(p.band(101, 101));
+      v.expectMovedOnce(2, p.at(101));
+      v.expectMovedOnce(5, p.at(101));
+      v.expectCanceledUnfilled(3, 1);
+      v.expectCanceledUnfilled(4, 1);
+      EXPECT_TRUE(v.trades().empty());
+      EXPECT_TRUE(v.silentAbout(6) && v.silentAbout(7));
+      v.expectSnapshotLoads();
+    } });
+}
+
+// A plain order at the only price or through it. Order 5 stands two behind it.
+TYPED_TEST(VenuePegBand, PlainOrderAtTheOnlyPriceKeepsThePegsOfItsSide)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    for (const double quote : {101.0, 103.0})
+    {
+      SCOPED_TRACE(::testing::Message() << "a plain order at " << quote);
+      const Peg follows{other(p.side), oppositeOf(p.side)};
+      Venue<TypeParam> v;
+      v.send(limit(4, other(p.side), p.at(quote), 1));
+      v.send(pegged(own, {p.side, oppositeOf(p.side)}, 2, 6));
+      v.send(pegged(across, follows, 1));
+      v.send(pegged(5, follows, 1, 2));
+      ASSERT_EQ(v.restsAt(own), p.at(quote + 6));
+      ASSERT_EQ(v.restsAt(across), p.at(quote));
+      ASSERT_EQ(v.restsAt(5), p.at(quote - 2));
+
+      v.send(p.band(101, 101));
+      v.expectCanceledUnfilled(own, 2);
+      EXPECT_EQ(v.restsAt(4), p.at(quote));
+      EXPECT_TRUE(v.silentAbout(quote == 101 ? across : 5));
+      v.expectMovedOnce(quote == 101 ? 5 : across, p.at(101));
+      EXPECT_EQ(queueAt(v.engine.book(), p.at(101)),
+                quote == 101 ? (std::vector<OrderId>{4, across, 5})
+                             : (std::vector<OrderId>{5, across}));
+    } });
+}
+
+TYPED_TEST(VenuePegBand, OnlyPriceIsLeftBeforeTheOtherSideComesToIt)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    Venue<TypeParam> v;
+    v.quoteBothSides(p, own, across, 4);
+    v.send(p.band(101, 101));
+    v.expectCanceledUnfilled(own, 4);
+    v.expectMovedOnce(across, p.at(101));
+    EXPECT_LT(v.template placeOf<OrderCanceled>(own), v.template placeOf<OrderModified>(across)); });
+}
+
+// The side that is through the price has it even when its peg is then refused.
+TYPED_TEST(VenuePegBand, RefusalOfTheKeptPegDoesNotBringTheOtherSideBack)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    Venue<TypeParam> v;
+    v.quoteBothSides(p, own, across, 4);
+    v.engine.setCreditCheck([across](const CreditRequest& r)
+                            { return CreditDecision{r.order != across}; });
+
+    v.send(p.band(101, 101));
+    v.expectCanceledUnfilled(own, 4);
+    const auto gone = v.template said<OrderCanceled>(across);
+    ASSERT_EQ(gone.size(), 1u);
+    EXPECT_EQ(gone[0].reason, CancelReason::UserRequested);
+    EXPECT_TRUE(v.template said<OrderModified>(across).empty());
+    EXPECT_FALSE(v.engine.book().contains(across));
+    EXPECT_EQ(v.available(across, BASE), baseRaw(1000));
+    EXPECT_EQ(v.available(across, QUOTE), quoteRaw(100000)); });
+}
+
+TYPED_TEST(VenuePegBand, BandWithoutABoundIsNotABandOfOnePrice)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    Venue<TypeParam> v;
+    v.quoteBothSides(p, own, across, 4);
+    v.send(SetBands{SYM, {}, Price{}, Price{}});
+    EXPECT_TRUE(v.silentAbout(own) && v.silentAbout(across)) << "no bounds at all";
+    EXPECT_EQ(v.restsAt(own), p.at(115));
+    EXPECT_EQ(v.restsAt(across), p.at(113));
+
+    v.send(p.oneBound(101));
+    EXPECT_TRUE(v.template said<OrderCanceled>(own).empty());
+    EXPECT_TRUE(v.template said<OrderCanceled>(across).empty());
+    EXPECT_EQ(v.restsAt(own), p.at(101));
+    EXPECT_EQ(v.restsAt(across), p.at(99)); });
+}
+
+TYPED_TEST(VenuePegBand, AuctionPutsBothSidesAtTheOnlyPrice)
+{
+  forEachPair([](const Peg& p, OrderId own, OrderId across)
+              {
+    Venue<TypeParam> v;
+    v.quoteBothSides(p, own, across, 4);
+    v.admin(AdminAction::BeginPreOpen);
+    v.send(p.band(101, 101));
+    for (const OrderId id : {own, across})
+    {
+      EXPECT_TRUE(v.template said<OrderCanceled>(id).empty()) << "order " << id;
+      EXPECT_EQ(v.restsAt(id), p.at(101)) << "order " << id;
+    }
+
+    v.admin(AdminAction::OpenContinuous);
+    const auto trades = v.trades();
+    ASSERT_EQ(trades.size(), 1u);
+    EXPECT_EQ(trades[0].price, p.at(101));
+    EXPECT_EQ(trades[0].quantity, qty(4));
+    EXPECT_FALSE(v.engine.book().contains(own) || v.engine.book().contains(across)); });
 }
 
 // ---- the boundary ----------------------------------------------------------

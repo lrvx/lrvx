@@ -115,8 +115,9 @@ void MatchingEngine<Book>::repeg()
   }
   std::vector<OrderId> ids;
   pegs_.sortedIds(ids);  // which pegs are repriced, and in what order
+  dropPegsWithoutPrice(ids);
   std::vector<OrderId> waiting;
-  repricePegs(ids, waiting, false);
+  repricePegs(ids, waiting, bandOfOnePrice());
   if (!waiting.empty())
   {
     // What leaves a peg without a price can be another peg, which gives way once
@@ -129,6 +130,72 @@ void MatchingEngine<Book>::repeg()
       // The others were priced with it still on the book.
       waiting.clear();
       repricePegs(ids, waiting, true);
+    }
+  }
+}
+
+// In such a band no order can give way to one on the other side.
+template <class Book>
+bool MatchingEngine<Book>::bandOfOnePrice() const
+{
+  return cfg_.maxPrice.raw() > 0 && cfg_.minPrice >= cfg_.maxPrice;
+}
+
+// Cancel the pegs that have no price whatever the other pegs do: an order that
+// stays where it is rests on the other side at the edge of the band or beyond
+// it. They go before any peg is priced, so that none moves because of an order
+// that leaves.
+template <class Book>
+void MatchingEngine<Book>::dropPegsWithoutPrice(const std::vector<OrderId>& ids)
+{
+  if (session_.auction())
+  {
+    return;
+  }
+  for (Side side : {Side::BUY, Side::SELL})
+  {
+    const Side other = side == Side::BUY ? Side::SELL : Side::BUY;
+    const Price edge = side == Side::BUY ? cfg_.minPrice : cfg_.maxPrice;
+    const auto inTheWay = [&](Price p)
+    { return side == Side::BUY ? p <= edge : p >= edge; };
+    const auto best = bestQuoted(other);
+    if (edge.raw() <= 0 || !best || !inTheWay(*best))
+    {
+      continue;
+    }
+    std::vector<OrderId> pegs;
+    for (OrderId id : ids)
+    {
+      const PegBook::Peg* spec = pegs_.find(id);
+      if (spec != nullptr && spec->side == side && !hasHoldsFor(id))
+      {
+        pegs.push_back(id);
+      }
+    }
+    if (pegs.empty())
+    {
+      continue;  // the book is walked only for somebody
+    }
+    bool stays = bandOfOnePrice();
+    if (!stays)
+    {
+      book_.forEachOrder(
+          [&](const RestingOrder& o)
+          {
+            stays = stays || (o.side == other && inTheWay(o.price) &&
+                              (pegs_.find(o.id) == nullptr || hasHoldsFor(o.id)));
+          });
+    }
+    if (!stays)
+    {
+      continue;
+    }
+    for (OrderId id : pegs)
+    {
+      if (const auto o = book_.cancel(id))
+      {
+        dropPeg(*o, CancelReason::BookRefused);
+      }
     }
   }
 }

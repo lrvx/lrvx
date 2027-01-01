@@ -550,6 +550,8 @@ class MatchingEngine
   std::optional<int64_t> pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw,
                                       OrderId self) const;
   void repeg();
+  bool bandOfOnePrice() const;
+  void dropPegsWithoutPrice(const std::vector<OrderId>& ids);
   void repricePegs(const std::vector<OrderId>& ids, std::vector<OrderId>& waiting, bool last);
   void repricePeg(RestingOrder o, Price price);
   void dropPeg(const RestingOrder& o, CancelReason reason);

@@ -463,11 +463,15 @@ profile does not allow.
   what is missing belongs to the instrument.
   The price band can leave a peg no price at all: with a top of 101 and a buy
   resting at 101 or above, every price a pegged sell may have is at or through
-  that buy. The resting peg is canceled with `BookRefused`, and a new one is
-  refused with `InvalidPrice`. If the order in the way is a peg itself, the
-  resting one is kept: the other gives way first, and both are then priced. In
-  an auction, where the book may cross, the peg stands at the edge of the band
-  instead.
+  that buy. The resting peg is canceled with `BookRefused` before any other peg
+  is priced, and a new one is refused with `InvalidPrice`. If the order in the
+  way is a peg itself, the resting one is kept: the other gives way first, and
+  both are then priced. Two cases leave no room for that. A peg with an open
+  last-look hold does not give way. In a band of one price nobody can, so the
+  pegs of one side only are kept: the side that is at that price or through it
+  already, or else the side of the peg with the lowest id, leaving aside pegs
+  with an open hold. In an auction, where the book may cross, the peg stands at
+  the edge of the band instead.
 - **OCO.** `ocoGroup`; a fill on one leg cancels its siblings. The cancels
   come as soon as the order that traded has finished matching, ahead of any stop
   the new price sets off, so a price that runs through two stops of one group
