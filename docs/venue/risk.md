@@ -79,8 +79,8 @@ cm.withdrawable(acct);      // never lets collateral behind open positions leave
 cm.openInterestRaw();       // venue-wide risk gauge
 ```
 
-`setLiquidationsPaused(true)` is the operator switch for an untrustworthy
-price feed; see the circuit breaker below.
+`setLiquidationsPaused(true)` is the operator's switch that stops liquidations.
+Each price feed has a pause of its own; see the circuit breaker below.
 
 ### A symbol with no profile is not tradable
 
@@ -127,15 +127,34 @@ margin is told that, not a flat funds error.
 rebuilds each account's basket by subscribing to the same stream everyone else
 reads. Nothing extra is needed.
 
-**Closing.** `ForceClosePosition` closes a position on the owner's decision,
-settling through exactly the path the engine's own sweep uses, so the events
-and the replay are identical either way. The control-plane verb
-`forceClosePosition` sends it from outside the process
-(`{"method":"forceClosePosition","symbol":1,"account":7,"qty":2.0}`; an
-unnamed `qty` closes the whole position). Pair it with
-`SymbolConfig::externalLiquidation`, which stops the engine liquidating on its
-own: two systems closing the same position from different numbers is worse than
-either doing it alone.
+**Closing.** `ForceClosePosition` closes a position, or a part of it, at the
+mark on the owner's decision. The control-plane verb `forceClosePosition` sends
+it from outside the process:
+`{"method":"forceClosePosition","symbol":1,"account":7,"qty":2.0}`. The quantity
+is a size, the same for a long and a short:
+
+| `qty` | Result |
+|---|---|
+| absent or 0 | The whole position closes. With no position open nothing happens. |
+| below the position | That much closes and the rest stays open. |
+| equal to the position | The whole position closes, exactly as with no `qty`. |
+| above the position, or no position is open | `OrderRejected` with `InvalidQuantity`. Nothing changes. |
+
+A whole close settles through exactly the path the engine's own sweep uses, so
+the events and the replay are identical either way. It cancels the account's
+resting orders first.
+
+A partial close settles as a reducing trade at the mark does. The PnL of the
+closed part is realized and its share of the margin is released. The entry price
+of the rest does not change. The account's resting orders stay. The quantity is
+not checked against the lot size, so the rest may not be a whole number of lots.
+The insurance fund pays nothing, even if the loss takes the available balance
+below zero: the rest of the position still has its margin, and the next
+liquidation check, the engine's or the owner's, counts the negative balance.
+
+Pair the command with `SymbolConfig::externalLiquidation`, which stops the
+engine liquidating on its own: two systems closing the same position from
+different numbers is worse than either doing it alone.
 
 What stays outside: how the requirement is computed, which positions net, what
 haircuts collateral takes, when to close and in what order. Those differ per
@@ -184,6 +203,30 @@ driver.markAgeNs(nowNs);  // export as a health gauge
 
 Liquidating traders on a frozen price is how venues turn an outage into an
 incident. The breaker makes that failure mode explicit and observable.
+
+There are two kinds of pause in `CrossMarginManager`, and each side lifts only
+its own:
+
+| Pause | Who sets and lifts it |
+|---|---|
+| `setLiquidationsPaused(paused)` | The operator. No driver touches it. |
+| `setFeedPaused(symbol, paused)` | The `MarkFeedDriver` of that instrument. |
+
+`liquidationsPaused()` is true while the operator's switch is on or at least one
+instrument is paused. No account is liquidated during that time, on any
+instrument, because a portfolio's equity depends on every price. Lifting the
+last pause liquidates nobody by itself. The next `setMark` or `applyFunding`
+runs the check.
+
+A driver sets or lifts the pause of its instrument on every tick, so a driver you
+start in place of another also lifts the pause that one left, and to pause by
+hand you use the operator's switch. If you take an instrument off the venue while
+its feed is stale, its driver no longer runs, so call
+`setFeedPaused(symbol, false)` yourself. Otherwise liquidations stay paused for
+everyone.
+
+`MarkFeedDriver<Risk>` accepts your own risk class. It needs `setMark` and
+`setFeedPaused`.
 
 ## Funding
 

@@ -371,6 +371,46 @@ TEST(VenueControlPositionVerbs, ForceClosePositionRefusesASignedQty)
   EXPECT_EQ(fc->qtyRaw, qty(2.0).raw());
 }
 
+// A named size closes that much. What is left stays open, with its resting
+// order and the counterparty's side untouched.
+TEST(VenueControlPositionVerbs, ForceClosePositionWithAQtyLeavesTheRestOpen)
+{
+  Desk d("venue_cpv_partialclose");
+  d.shard->submit(InboundCommand{limit(3, Side::BUY, 90.0, 1.0, OWNER)});
+  d.shard->flush();
+  const uint64_t before = d.journaled();
+
+  EXPECT_EQ(d.ask(R"({"method":"forceClosePosition","symbol":7,"account":1,"qty":2.0})"),
+            ControlApi::ok());
+  EXPECT_EQ(d.journaled(), before + 1);
+  EXPECT_EQ(d.shard->engine().positionQty(OWNER), qty(3).raw());
+  EXPECT_EQ(d.shard->engine().positionQty(OTHER), -qty(5).raw());
+  EXPECT_EQ(d.shard->engine().snapshotAccount(OWNER).openOrders.size(), 1u);
+
+  // The smallest size the field can carry, then the exact rest.
+  EXPECT_EQ(d.ask(R"({"method":"forceClosePosition","symbol":7,"account":1,"qty":0.00000001})"),
+            ControlApi::ok());
+  EXPECT_EQ(d.shard->engine().positionQty(OWNER), qty(3).raw() - 1);
+  EXPECT_EQ(d.ask(R"({"method":"forceClosePosition","symbol":7,"account":1,"qty":2.99999999})"),
+            ControlApi::ok());
+  EXPECT_EQ(d.shard->engine().positionQty(OWNER), 0);
+  EXPECT_EQ(d.shard->engine().snapshotAccount(OWNER).openOrders.size(), 0u);
+}
+
+// The verb answers for the forwarding, not for the outcome: a size above the
+// position is journaled and refused by the engine.
+TEST(VenueControlPositionVerbs, ForceClosePositionAboveThePositionIsForwardedAndClosesNothing)
+{
+  Desk d("venue_cpv_oversizeclose");
+  const uint64_t before = d.journaled();
+
+  EXPECT_EQ(d.ask(R"({"method":"forceClosePosition","symbol":7,"account":1,"qty":5.00000001})"),
+            ControlApi::ok());
+  EXPECT_EQ(d.forwarded.size(), 1u);
+  EXPECT_EQ(d.journaled(), before + 1);
+  EXPECT_EQ(d.shard->engine().positionQty(OWNER), qty(5).raw());
+}
+
 // A request that names none of the three limit groups asks for nothing. Its
 // symbol-wide sibling refuses the same shape, and it has to: forwarded, the
 // record is a no-op that the journal keeps forever and a replay re-applies,

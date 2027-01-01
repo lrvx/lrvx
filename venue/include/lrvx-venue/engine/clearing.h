@@ -271,17 +271,9 @@ class Clearing
     if (posSign != 0 && posSign != fillSign)
     {
       const int64_t reduceQty = std::min<int64_t>(remaining, iabs64(p.qtyRaw));
-      // realized PnL vs entry (long: (price-entry)*qty; short: (entry-price)*qty)
       if (ledger_ != nullptr)
       {
-        const Amount pnl =
-            notionalRaw(priceRaw - p.entryRaw, reduceQty, cfg_.priceScale, cfg_.qtyScale) * posSign;
-        ledger_->credit(acct, cfg_.quoteAsset, pnl);
-        ledger_->credit(venueAccount_, cfg_.quoteAsset, -pnl);
-        const Amount relMargin =  // position margin for the reduced portion
-            static_cast<Amount>(static_cast<__int128>(p.margin) * reduceQty / iabs64(p.qtyRaw));
-        ledger_->release(acct, cfg_.quoteAsset, relMargin);
-        p.margin -= relMargin;
+        settleReducedPart(acct, p, reduceQty, priceRaw);
         hooks_.releaseOrderIM(hooks_.ctx, orderId, reduceQty, acct);
       }
       p.qtyRaw += fillSign * reduceQty;  // toward zero
@@ -357,13 +349,30 @@ class Clearing
     }
   }
 
-  // Close at the mark: realize PnL through the clearing pool, return posted
-  // margin, let the insurance fund cover any bankruptcy deficit.
-  void forceClose(uint64_t acct, Price mark)
+  // Close at the mark. The whole position (qtyRaw 0, or its exact size):
+  // realize PnL through the clearing pool, return posted margin, let the
+  // insurance fund cover any bankruptcy deficit. A smaller qtyRaw settles as a
+  // reducing trade and stops there: the margin of the rest still backs the
+  // account, so a negative wallet is left to the next liquidation check.
+  void forceClose(uint64_t acct, Price mark, int64_t qtyRaw = 0)
   {
     auto it = positions_.find(acct);
+    const int64_t heldAbs = it == positions_.end() ? 0 : iabs64(it->second.qtyRaw);
+    if (qtyRaw < 0 || qtyRaw > heldAbs)
+    {
+      sink_(OrderRejected{0, cfg_.id, RejectReason::InvalidQuantity, acct});
+      return;
+    }
     if (it == positions_.end())
     {
+      return;
+    }
+    if (qtyRaw != 0 && qtyRaw != heldAbs)
+    {
+      Position& part = it->second;
+      settleReducedPart(acct, part, qtyRaw, mark.raw());
+      part.qtyRaw += part.qtyRaw > 0 ? -qtyRaw : qtyRaw;  // toward zero
+      sink_(Liquidation{acct, cfg_.id, Quantity::fromRaw(qtyRaw), mark});
       return;
     }
     const Position p = it->second;
@@ -494,6 +503,22 @@ class Clearing
   }
 
  private:
+  // The money of `qtyRaw` contracts leaving `p` at `priceRaw`: realized PnL vs
+  // entry (long: (price-entry)*qty; short: (entry-price)*qty) and their share
+  // of the posted margin, rounded down. The caller moves p.qtyRaw afterwards.
+  void settleReducedPart(uint64_t acct, Position& p, int64_t qtyRaw, int64_t priceRaw)
+  {
+    const int64_t sign = p.qtyRaw > 0 ? 1 : -1;
+    const Amount pnl =
+        notionalRaw(priceRaw - p.entryRaw, qtyRaw, cfg_.priceScale, cfg_.qtyScale) * sign;
+    ledger_->credit(acct, cfg_.quoteAsset, pnl);
+    ledger_->credit(venueAccount_, cfg_.quoteAsset, -pnl);
+    const Amount relMargin =
+        static_cast<Amount>(static_cast<__int128>(p.margin) * qtyRaw / iabs64(p.qtyRaw));
+    ledger_->release(acct, cfg_.quoteAsset, relMargin);
+    p.margin -= relMargin;
+  }
+
   // Recover a bankruptcy deficit from the most profitable opposite-side
   // positions (close at mark, haircut the gain into insurance) instead of
   // socializing it. Same model as cross_margin.h; every ledger op balances.

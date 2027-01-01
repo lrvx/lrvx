@@ -1005,7 +1005,7 @@ struct ForceClosePosition
   uint64_t accountId{};
   SymbolId symbol{};
   uint8_t pad0_[4]{};  // explicit alignment padding
-  int64_t qtyRaw{};    // 0 = the whole position
+  int64_t qtyRaw{};    // size to close, never negative; 0 = the whole position
 };
 
 // Why a position was corrected by hand. The venue's books and an external

@@ -1791,19 +1791,20 @@ TEST(InstrumentScalePanel, ZerosPastTheScaleAreRead)
 
 TEST(InstrumentScalePanel, AListingThatNamesAScaleIsRefused)
 {
-  for (const char* scale : {
-           R"("priceScale":100000000)",
-           R"("qtyScale":100000000)",
-           R"("priceScale":1000000)",  // what the table says
-           R"("qtyScale":10000)",      // what the table says
-           R"("priceScale":1000000,"qtyScale":10000)",
-       })
+  const std::pair<const char*, const char*> cases[] = {
+      {R"("priceScale":100000000)", "priceScale"},
+      {R"("qtyScale":100000000)", "qtyScale"},
+      {R"("priceScale":1000000)", "priceScale"},  // what the table says
+      {R"("qtyScale":10000)", "qtyScale"},        // what the table says
+      {R"("priceScale":1000000,"qtyScale":10000)", "priceScale"},
+  };
+  for (const auto& [scale, named] : cases)
   {
     SCOPED_TRACE(scale);
     Panel panel(tableOf(k1e6, k1e4));
     EXPECT_EQ(panel.ask(R"({"method":"listInstrument","symbol":1,"tick":0.01,)" +
                         std::string(scale) + "}"),
-              R"({"ok":false,"error":"scale_is_startup_config"})");
+              R"({"ok":false,"error":"unknown_field","field":")" + std::string(named) + "\"}");
     EXPECT_FALSE(panel.registry.has(kSymbol));
     EXPECT_EQ(panel.registry.size(), 0u);
     EXPECT_TRUE(panel.sent.empty());
