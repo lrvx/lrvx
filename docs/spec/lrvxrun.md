@@ -34,6 +34,8 @@ my-run.lrvxrun/
 
 `manifest.json` is the index. It carries strategy identity, the list of consumed tapes with content hashes, the run's wall-clock window, and per-segment metadata. Segments are independently parseable; the manifest is an index, not a requirement.
 
+The recorder writes the manifest when it creates the run, opens a new segment, adds a tape reference and closes the run. Each update uses a temporary file in the same directory and renames it into place. Counts, sizes and times are final only after close. If the manifest is absent, the reader looks for the three names above and leaves the strategy id and hash empty. A directory with none of the four files is an error.
+
 Per-type segment files mean a tool that only cares about, say, fills can read just the fills segment without paying for signal decoding.
 
 A directory named `*.floxrun`, the name traces recorded under FLOX carry, holds the same format. `TraceReader` opens a trace by directory path whatever its suffix, `lrvx tape view` accepts `.floxrun` alongside `.lrvxrun`, and bundle validation reads `expected.floxrun/` when a bundle has no `expected.lrvxrun/`.
@@ -51,6 +53,8 @@ The frame-header magic, CRC algorithm, and compressed-block header (when used) a
 
 A segment is a `RunSegmentHeader` followed by a stream of frames. Frames carry one record per the segment's record type. Compression is supported via the same `CompressedBlock` shape as `.lrvx`.
 
+A writer leaves the header's `event_count` at zero until it closes the segment. With a zero count, the reader reads complete frames through the end of the file, ignoring a partial final frame. A file shorter than the segment header has no records. A complete frame still has to pass its CRC and record checks. A nonzero count still requires every declared frame to be present.
+
 ### `RunSegmentHeader` (64 bytes, 8-byte aligned)
 
 | Offset | Size | Field | Notes |
@@ -62,7 +66,7 @@ A segment is a `RunSegmentHeader` followed by a stream of frames. Frames carry o
 | 8  | 8 | `created_ns` | Wall-clock nanoseconds when the segment was opened. |
 | 16 | 8 | `first_event_ns` | Earliest `run_ts_ns` in segment. |
 | 24 | 8 | `last_event_ns` | Latest `run_ts_ns` in segment. |
-| 32 | 4 | `event_count` | Total events written. |
+| 32 | 4 | `event_count` | Total events written. Zero marks an unfinished segment. |
 | 36 | 4 | `_pad0` | Zero. |
 | 40 | 8 | `index_offset` | Byte offset of the index trailer; `0` if absent. |
 | 48 | 1 | `compression` | `0` none, `1` LZ4. |
@@ -139,18 +143,20 @@ A single signal can carry several symbol ids because cross-symbol decisions are 
 | 0  | 8 | `run_ts_ns` | Wall-clock when the event was emitted. |
 | 8  | 8 | `feed_ts_ns` | Triggering tape event timestamp; `0` if not applicable. |
 | 16 | 8 | `order_id` | Numeric order id from the executor's registry. |
-| 24 | 8 | `parent_signal_id` | The 64-bit id of the signal that produced this event; `0` if unrooted. The capture listener (`TraceExecutionListener`) writes the order's id here, which is the id of the captured signal that asked for the order, so the two join on it. |
-| 32 | 8 | `price_raw` | Fixed-point price, scale `1e8`. `0` if not applicable. |
+| 24 | 8 | `parent_signal_id` | The 64-bit id of the signal that produced this event; `0` if unrooted. The capture listener (`TraceExecutionListener`) writes the order's id here, which is the id of the captured signal that asked for the order, so the two join on it; in a modify record it writes the id of the order that was replaced, which is the id of the modify signal. |
+| 32 | 8 | `price_raw` | Fixed-point price, scale `1e8`. `0` if not applicable. The order's limit price, except in a modify record: there it is the price the modify moved, the trigger of a stop, take-profit at market or trailing stop, the limit of any other order. |
 | 40 | 8 | `qty_raw` | Fixed-point quantity, scale `1e8`. |
 | 48 | 4 | `symbol_id` | |
 | 52 | 1 | `event_kind` | `1` submit, `2` cancel, `3` modify, `4` ack, `5` reject, `6` expire. |
 | 53 | 1 | `side` | `0` buy, `1` sell. |
-| 54 | 1 | `order_type` | `0` market, `1` limit, `2` stop, `3` stop-limit. |
+| 54 | 1 | `order_type` | `0` market, `1` limit, `2` stop, `3` stop-limit, `4` take-profit at market, `5` take-profit limit, `6` trailing stop, `7` iceberg. These are not the codes of `lrvx.order_type_code()` and `lrvx.order_type_name()`, where `0` is a limit order and `1` a market order. |
 | 55 | 1 | `_pad0` | Zero. |
 | 56 | 4 | `reason_len` | Bytes of UTF-8 reason text in the payload (e.g. for reject). |
-| 60 | 4 | `flags` | Bit `0x01` = post-only, `0x02` = reduce-only, `0x04` = ioc. |
+| 60 | 4 | `flags` | Bit `0x01` = post-only, `0x02` = reduce-only (or closes the position), `0x04` = ioc. |
 
 Followed by `reason_len` bytes of UTF-8 reason text and padding to 8-byte alignment.
+
+`TraceExecutionListener` used to write less than this table says: `order_type` had the first two codes the other way round (`0` for a limit order, `1` for a market order), `flags` was always `0`, and a replaced order had no modify record. Nothing in a trace tells the two apart, so read `order_type` of an old trace of the listener with that in mind. The traces of reproducibility bundles always had `0` for a market order and `1` for a limit order.
 
 ### `FillRecord` (64 bytes, 8-byte aligned, no payload)
 

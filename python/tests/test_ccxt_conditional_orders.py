@@ -26,7 +26,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 import lrvx.ccxt  # noqa: E402
 import test_ccxt_unknown_placement as placement  # noqa: E402
-from support.fake_ccxt import ConditionalExchange, can_be_asked, flag_of  # noqa: E402
+from support.fake_ccxt import (  # noqa: E402
+    ConditionalExchange, OrderNotFound, can_be_asked, flag_of)
 
 SPOT, SWAP, OTHER_SWAP = "BTC/USDT", "BTC/USDT:USDT", "ETH/USDT:USDT"
 STOP, SENT = "101", "102"
@@ -43,9 +44,15 @@ ORDERS = {
 # Every exchange that has conditional orders apart somewhere, and some that do not.
 APART = ("okx", "okxus", "myokx", "gate", "gateeu", "bitget", "deepcoin", "woo", "woofipro",
          "modetrade", "derive", "binance", "binanceusdm", "binancecoinm", "blofin", "htx", "mexc",
-         "weex", "xt", "kucoin", "poloniex", "bybit", "bybiteu", "bybitid")
+         "weex", "xt", "kucoin", "poloniex", "bybit", "bybiteu", "bybitid", "okcoin", "exmo", "dydx",
+         "nado", "pacifica", "bydfi", "hashkey")
 TOGETHER = ("binanceus", "bitfinex", "bitmex", "coinbase", "deribit", "hyperliquid", "kraken",
             "krakenfutures", "kucoinfutures", "phemex")
+
+
+def exchanges_with(symbol):
+    """dYdX has no spot."""
+    return [name for name in APART + TOGETHER if (name, symbol) != ("dydx", SPOT)]
 
 
 # KuCoin does not say of a stop on spot whether it keeps its id when it fires, nor
@@ -197,7 +204,7 @@ def test_a_stop_that_waits_is_accepted_once(symbol, type_):
             wrong[x.exchange_id] = heard
 
     wrong = {}
-    for exchange_id in APART + TOGETHER:
+    for exchange_id in exchanges_with(symbol):
         play(script, exchange_id, symbol)
     assert not wrong, f"{len(wrong)} exchanges (events, errors): {wrong}"
 
@@ -224,7 +231,7 @@ def test_a_stop_is_accepted_by_the_answer_to_its_placement(symbol, type_):
             wrong[x.exchange_id] = heard
 
     wrong = {}
-    for exchange_id in APART + TOGETHER:
+    for exchange_id in exchanges_with(symbol):
         x = ConditionalExchange(exchange_id, symbol)
         x.symbol = symbol
         if flag(x) or exchange_id in TOGETHER:
@@ -271,7 +278,8 @@ def test_a_word_that_ccxt_does_not_know_is_not_the_end_of_a_stop(exchange_id):
 
 @pytest.mark.parametrize("exchange_id, symbol", [
     *((name, SWAP) for name in ("binance", "binanceusdm", "binancecoinm", "okx", "okxus", "myokx",
-                                "gate", "gateeu", "htx", "bitget", "blofin", "weex", "bybit")),
+                                "okcoin", "gate", "gateeu", "htx", "bitget", "blofin", "weex",
+                                "bybit")),
     *((name, SPOT) for name in ("okx", "gate", "bybit", "kucoin"))])
 def test_a_stop_that_fires_is_filled_under_its_own_id(exchange_id, symbol):
     async def script(s, x):
@@ -291,7 +299,7 @@ def test_a_stop_that_fires_is_filled_under_its_own_id(exchange_id, symbol):
     play(script, exchange_id, symbol)
 
 
-@on("binance", "okx", "gate", "blofin")
+@on("binance", "okx", "okcoin", "gate", "blofin")
 @pytest.mark.parametrize("type_", ORDERS)
 def test_every_kind_of_conditional_order_is_followed(exchange_id, type_):
     async def script(s, x):
@@ -379,6 +387,25 @@ def test_a_stop_of_kucoin_is_followed_whatever_id_its_order_has(speech, tell, qt
 
     in_any_order("kucoin", 3 if speech["same_id"] else 4, tell, check, answers, SPOT,
                  speech=speech)
+
+
+@pytest.mark.parametrize("symbol", [SPOT, SWAP])
+@pytest.mark.parametrize("speech", [
+    {"same_id": True}, {"same_id": False, "same_name": True}], ids=str)
+def test_a_stop_of_a_unified_account_of_kucoin_is_followed(speech, symbol):
+    async def script(s, x):
+        async def unified():
+            return True
+        x.is_uta_enabled = unified
+        x._place_of = lambda sym, kind, params: None  # its stops are among the other orders
+        x.tell = x.push = lambda oid, said=None: x._send_orders(
+            [said or x.says(oid)], trigger=False)
+        stop = await long_with(s, x, ORDERS["stop_limit"])
+        await fires_and_is_filled(x).happen(s)
+        await s.later(30)
+        is_filled(s, x, stop, triggered=False)
+
+    play(script, "kucoin", symbol, speech=speech)
 
 
 @pytest.mark.parametrize("answers", ["as told", "late", "ahead"])
@@ -1056,7 +1083,7 @@ def test_a_stop_that_is_refused_after_it_has_fired_is_over(exchange_id, end):
     play(script, exchange_id)
 
 
-@on("okx", "okxus", "myokx")
+@on("okx", "okxus", "myokx", "okcoin")
 def test_the_order_a_stop_has_sent_tells_of_the_end_even_if_the_stop_has_failed(exchange_id):
     async def script(s, x):
         stop = await long_with(s, x, ORDERS["stop_limit"])
@@ -1077,7 +1104,7 @@ def test_the_order_a_stop_has_sent_tells_of_the_end_even_if_the_stop_has_failed(
     play(script, exchange_id)
 
 
-@on("okx", "okxus", "myokx")
+@on("okx", "okxus", "myokx", "okcoin")
 def test_the_order_of_a_stop_limit_ends_under_the_id_of_the_stop(exchange_id):
     async def script(s, x):
         stop = await long_with(s, x, ORDERS["stop_limit"])
@@ -1085,6 +1112,211 @@ def test_the_order_of_a_stop_limit_ends_under_the_id_of_the_stop(exchange_id):
         assert s.news() == [(stop, "TRIGGERED"), (stop, "PARTIALLY_FILLED", 0.4, 94.0),
                             (stop, "CANCELED")]
         assert s.closed == [stop]
+
+    play(script, exchange_id)
+
+
+@on("binance", "binanceusdm", "binancecoinm", "okx", "gate", "deepcoin")
+@pytest.mark.parametrize("before", [0.0, 0.3])
+@pytest.mark.parametrize("left", [0.4, 0.7, 1.5])
+@pytest.mark.parametrize("last", ["stop", "order"])
+def test_a_stop_limit_modified_after_the_trigger_is_filled_at_its_new_size(
+        exchange_id, before, left, last):
+    async def script(s, x):
+        stop = await long_with(s, x, ORDERS["stop_limit"], qty=3.0)
+        fired = Story(x)
+        if before:
+            fired.fill(before, 94.0)
+        fired.tell()
+        await s.quiet()
+        s.news()
+        await s.act(lambda st: st.modify_order(stop, 93.0, left))
+        x.orders[SENT].update(amount=before + left, remaining=left)
+        assert [e for e in s.news() if e[0]] == [] and s.problems() == []
+
+        x.fill_unseen(SENT, left, 93.0)
+        assert x.orders[SENT]["status"] == "closed"
+        x.finish(STOP)
+        words = {"order": (SENT, x.says(SENT)), "stop": (STOP, x.says(STOP))}
+        assert words["stop"][1]["amount"] == 1.0
+        for name in sorted(words, key=[last].__contains__):
+            x.tell(*words[name])
+            await s.quiet()
+        [(order, end, qty, price)] = [e for e in s.news() if e[0]]
+        assert (order, end) == (stop, "FILLED")
+        assert (qty, price) == (pytest.approx(left), pytest.approx(93.0))
+        assert s.position(x.symbol) == pytest.approx(3.0 - before - left) and s.closed == [stop]
+
+    play(script, exchange_id)
+
+
+@on("binance", "binanceusdm", "binancecoinm", "okx", "gate", "deepcoin")
+@pytest.mark.parametrize("before", [0.0, 0.3])
+@pytest.mark.parametrize("left, taken", [(0.4, True), (1.5, True), (0.4, False), (1.5, False)])
+@pytest.mark.parametrize("last", ["stop", "order"])
+def test_a_stop_limit_is_filled_before_the_answer_to_its_edit(
+        exchange_id, before, left, taken, last):
+    async def script(s, x):
+        stop = await long_with(s, x, ORDERS["stop_limit"], qty=3.0)
+        fired = Story(x)
+        if before:
+            fired.fill(before, 94.0)
+        fired.tell()
+        await s.quiet()
+        s.news()
+        x.hold = {"edit"}
+        x.fail_edit = None if taken else OrderNotFound(SENT)
+        await s.act(lambda st: st.modify_order(stop, 93.0, left))
+        whole = before + left if taken else 1.0
+        x.orders[SENT].update(amount=whole, remaining=whole - before)
+
+        x.fill_unseen(SENT, whole - before, 93.0)
+        assert x.orders[SENT]["status"] == "closed"
+        x.finish(STOP)
+        words = {"order": (SENT, x.says(SENT)), "stop": (STOP, x.says(STOP))}
+        for name in sorted(words, key=[last].__contains__):
+            x.tell(*words[name])
+            await s.quiet()
+        early = [e for e in s.news() if e[0]]
+        assert [e[1] for e in early] in ([], ["FILLED"])
+        x.release("edit")
+        await s.quiet()
+        [(order, end, qty, price)] = early + [e for e in s.news() if e[0]]
+        assert (order, end) == (stop, "FILLED")
+        assert (qty, price) == (pytest.approx(whole - before), pytest.approx(93.0))
+        assert s.position(x.symbol) == pytest.approx(3.0 - whole) and s.closed == [stop]
+        assert len(s.problems()) == (not taken)
+
+    play(script, exchange_id)
+
+
+@on("binance", "binanceusdm", "binancecoinm")
+def test_a_stop_that_says_all_of_it_is_filled_is_believed_when_the_edit_has_failed(exchange_id):
+    async def script(s, x):
+        stop = await long_with(s, x, ORDERS["stop_limit"], qty=3.0)
+        Story(x).tell()
+        await s.quiet()
+        s.news()
+        x.hold, x.fail_edit = {"edit"}, OrderNotFound(SENT)
+        await s.act(lambda st: st.modify_order(stop, 93.0, 0.4))
+        x.fill_unseen(SENT, 1.0, 94.0)
+        x.finish(STOP)
+        x.tell(STOP, x.says(STOP))
+        await s.quiet()
+        x.release("edit")
+        await s.quiet()
+        assert [e for e in s.news() if e[0]] == [
+            (stop, "FILLED", pytest.approx(1.0), pytest.approx(94.0))]
+        assert s.position(x.symbol) == pytest.approx(2.0) and s.closed == [stop]
+        assert len(s.problems()) == 1  # the edit
+
+    play(script, exchange_id)
+
+
+@pytest.mark.parametrize("before", [0.0, 0.3])
+def test_a_stop_limit_made_larger_after_the_trigger_is_not_over_at_its_first_size(before):
+    async def script(s, x):
+        stop = await long_with(s, x, ORDERS["stop_limit"], qty=3.0)
+        fired = Story(x)
+        if before:
+            fired.fill(before, 94.0)
+        fired.tell()
+        await s.quiet()
+        await s.act(lambda st: st.modify_order(stop, 93.0, 1.5))
+        x.orders[SENT].update(amount=before + 1.5, remaining=1.5)
+        s.news()
+        x.fill_unseen(SENT, 1.0 - before, 93.0)
+        x.orders[SENT]["status"] = "canceled"
+        x.finish(STOP)
+        for oid in (STOP, SENT):
+            x.tell(oid)
+            await s.quiet()
+        assert [e[:2] for e in s.news() if e[0]] == [(stop, "PARTIALLY_FILLED"), (stop, "CANCELED")]
+        assert s.position(x.symbol) == pytest.approx(2.0) and s.closed == [stop]
+
+    play(script, "binance")
+
+
+def last_word(x, **fields):
+    """The stop says what of its order is filled."""
+    return {**x.says(STOP), "status": "closed", "average": 93.0,
+            "info": {"aid": STOP, "ai": SENT, "X": "FINISHED", "aq": "1", "algoId": STOP}, **fields}
+
+
+@pytest.mark.parametrize("sizes, whole", [((0.7, 0.4), 0.4), ((0.46,), 0.4), ((0.4, 2.0), 2.0)])
+def test_a_stop_limit_has_the_size_of_its_last_edit_as_the_exchange_can_do_it(sizes, whole):
+    async def script(s, x):
+        x.steps = {SWAP: (0.1, 0.1)}
+        stop = await long_with(s, x, ORDERS["stop_limit"], qty=3.0)
+        Story(x).tell()
+        for size in sizes:
+            await s.act(lambda st: st.modify_order(stop, 93.0, size))
+        s.news()
+        x.tell(STOP, last_word(x, filled=whole - 0.1, remaining=1.1 - whole))
+        await s.quiet()
+        assert [e[1] for e in s.news() if e[0]] == ["PARTIALLY_FILLED"] and s.closed == []
+        x.tell(STOP, last_word(x, filled=whole, remaining=1.0 - whole))
+        await s.quiet()
+        assert [e[1] for e in s.news() if e[0]] == ["FILLED"] and s.closed == [stop]
+
+    play(script, "binance")
+
+
+def test_a_stop_limit_that_was_filled_in_part_has_the_size_of_its_edit_on_top_of_that():
+    async def script(s, x):
+        stop = await long_with(s, x, ORDERS["stop_limit"], qty=3.0)
+        fired = Story(x)
+        fired.fill(0.3, 94.0)
+        fired.tell()
+        await s.quiet()
+        await s.act(lambda st: st.modify_order(stop, 93.0, 0.4))
+        s.news()
+        x.tell(STOP, last_word(x, filled=0.5, remaining=0.5))
+        await s.quiet()
+        assert [e[1] for e in s.news() if e[0]] == ["PARTIALLY_FILLED"] and s.closed == []
+        x.tell(STOP, last_word(x, filled=0.7, remaining=0.3))
+        await s.quiet()
+        assert [e[1] for e in s.news() if e[0]] == ["FILLED"] and s.closed == [stop]
+
+    play(script, "binance")
+
+
+@pytest.mark.parametrize("status, end", [
+    ("open", "PARTIALLY_FILLED"), ("canceled", "PARTIALLY_FILLED"), ("closed", "FILLED")])
+def test_a_stop_ends_its_order_only_when_it_says_that_it_is_over(status, end):
+    async def script(s, x):
+        stop = await long_with(s, x, ORDERS["stop_limit"])
+        Story(x).tell()
+        await s.quiet()
+        s.news()
+        x.tell(STOP, last_word(x, status=status, filled=1.0, remaining=0.0))
+        await s.quiet()
+        assert s.news() == [(stop, end, 1.0, 93.0)]
+        assert s.closed == [stop] * (end == "FILLED")
+
+    play(script, "binance")
+
+
+@on("kraken", "bitmex", "krakenfutures")
+def test_a_stop_filled_under_its_own_id_is_modified_as_any_order(exchange_id):
+    async def script(s, x):
+        stop = await long_with(s, x, ORDERS["stop_limit"], qty=3.0)
+
+        async def says(**fields):
+            x.tell(STOP, {**x.orders[STOP], "info": {"id": STOP, "status": "open"}, **fields})
+            await s.quiet()
+
+        x.fill_unseen(STOP, 0.3, 94.0)
+        await says()
+        await s.act(lambda st: st.modify_order(stop, 93.0, 0.4))
+        assert s.problems() == []
+        x.orders[STOP].update(amount=0.7, remaining=0.4)
+        s.news()
+        x.fill_unseen(STOP, 0.4, 93.0)
+        await says(status="open")
+        assert s.news() == [(stop, "FILLED", pytest.approx(0.4), pytest.approx(93.0))]
+        await says()
+        assert s.news() == [] and s.closed == [stop]
 
     play(script, exchange_id)
 
@@ -1571,6 +1803,24 @@ def test_what_the_exchange_says_goes_before_what_the_broker_has_guessed(
         assert s.news() == [(stop, "CANCELED")] and s.position(symbol) == 0.6
 
     play(script, exchange_id, symbol, speech=speech)
+
+
+@on("bitget", "weex")
+def test_the_size_of_an_order_that_was_not_that_of_the_stop_is_forgotten(exchange_id):
+    async def script(s, x):
+        stop, other = await takes_another_for_its_own(s, x)
+        await s.act(lambda st: st.modify_order(stop, 93.0, 0.4))
+        assert x.orders[other]["amount"] == 0.4
+        sent = await sends_its_own(s, x)
+        s.news()
+        x.fill_unseen(sent, 0.4, 93.0)
+        x.orders[sent]["status"] = "canceled"
+        x.tell(STOP, last_word(x, filled=0.4, remaining=0.6))
+        x.tell(sent)
+        await s.quiet()
+        assert [e[1] for e in s.news() if e[0]] == ["PARTIALLY_FILLED", "CANCELED"]
+
+    play(script, exchange_id)
 
 
 @NAMED_LATER

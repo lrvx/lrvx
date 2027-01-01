@@ -154,28 +154,49 @@ static std::vector<OhlcvBar> arraysToOhlcv(contiguous_i64 timestamps, contiguous
 
 // ── Resample ────────────────────────────────────────────────────────
 
-static std::vector<OhlcvBar> resampleBars(const std::vector<OhlcvBar>& src,
-                                          int64_t intervalNs)
+// Which end of its interval the timestamp of a bar is.
+enum class BarLabel : uint8_t
+{
+  Start,
+  End
+};
+
+static std::vector<OhlcvBar> resampleBars(const std::vector<OhlcvBar>& src, BarLabel srcLabel,
+                                          int64_t intervalNs, BarLabel label)
 {
   if (src.empty() || intervalNs <= 0)
   {
     return {};
   }
 
+  // The end of a bar is already in the next interval, its last nanosecond is not.
+  const int64_t toInside = srcLabel == BarLabel::End ? 1 : 0;
+  const auto bucketOf = [&](const OhlcvBar& bar)
+  { return ((bar.timestamp_ns - toInside) / intervalNs) * intervalNs; };
+  const auto timestampOf = [&](int64_t bucket)
+  {
+    if (label == BarLabel::Start)
+    {
+      return bucket;
+    }
+    constexpr int64_t kLast = std::numeric_limits<int64_t>::max();
+    return bucket > kLast - intervalNs ? kLast : bucket + intervalNs;
+  };
+
   std::vector<OhlcvBar> out;
-  int64_t bucketStart = (src[0].timestamp_ns / intervalNs) * intervalNs;
+  int64_t bucketStart = bucketOf(src[0]);
   OhlcvBar cur = src[0];
-  cur.timestamp_ns = bucketStart;
+  cur.timestamp_ns = timestampOf(bucketStart);
 
   for (size_t i = 1; i < src.size(); ++i)
   {
-    int64_t bucket = (src[i].timestamp_ns / intervalNs) * intervalNs;
+    int64_t bucket = bucketOf(src[i]);
     if (bucket != bucketStart)
     {
       out.push_back(cur);
       bucketStart = bucket;
       cur = src[i];
-      cur.timestamp_ns = bucket;
+      cur.timestamp_ns = timestampOf(bucket);
     }
     else
     {
@@ -322,6 +343,7 @@ struct SymbolData
 {
   uint32_t id;
   std::vector<OhlcvBar> bars;
+  BarLabel label{BarLabel::Start};
 };
 
 // ── Merged event for multi-symbol backtest ──────────────────────────
@@ -350,7 +372,7 @@ class Engine
   void loadCsv(const std::string& path, const std::string& symbol = "")
   {
     std::string sym = symbol.empty() ? inferSymbol(path) : symbol;
-    getOrCreate(sym).bars = parseCsv(path);
+    setBars(sym, parseCsv(path), BarLabel::Start);
   }
 
   void loadOhlcv(py::dict d, const std::string& symbol = "")
@@ -385,10 +407,10 @@ class Engine
           "Provide one of them as an int64 array of nanosecond timestamps.");
     }
 
-    // Read before getOrCreate: a refused call adds no symbol.
+    // Read before setBars: a refused call adds no symbol.
     auto bars = arraysToOhlcv(timestamps, get("open"), get("high"), get("low"), get("close"),
                               get("volume"));
-    getOrCreate(symbol.empty() ? "default" : symbol).bars = std::move(bars);
+    setBars(symbol.empty() ? "default" : symbol, std::move(bars), BarLabel::Start);
   }
 
   void loadDf(py::object df, const std::string& symbol = "")
@@ -415,7 +437,7 @@ class Engine
 
     auto bars = arraysToOhlcv(timestamps, col("open"), col("high"), col("low"), col("close"),
                               col("volume"));
-    getOrCreate(symbol.empty() ? "default" : symbol).bars = std::move(bars);
+    setBars(symbol.empty() ? "default" : symbol, std::move(bars), BarLabel::Start);
   }
 
   // -- Accessors --
@@ -474,12 +496,12 @@ class Engine
   // -- Resample --
 
   void addResample(const std::string& symbol, const std::string& targetName,
-                   const std::string& interval)
+                   const std::string& interval, const std::string& label)
   {
-    int64_t intervalNs = parseInterval(interval);
-    auto& src = resolve(symbol);
-    auto& dst = getOrCreate(targetName);
-    dst.bars = resampleBars(src.bars, intervalNs);
+    const int64_t intervalNs = parseInterval(interval);
+    const BarLabel dstLabel = parseLabel(label);
+    const auto& src = resolve(symbol);
+    setBars(targetName, resampleBars(src.bars, src.label, intervalNs, dstLabel), dstLabel);
   }
 
   // -- Run --
@@ -604,6 +626,13 @@ class Engine
     return jt->second;
   }
 
+  void setBars(const std::string& name, std::vector<OhlcvBar> bars, BarLabel label)
+  {
+    auto& symbol = getOrCreate(name);
+    symbol.bars = std::move(bars);
+    symbol.label = label;
+  }
+
   const SymbolData& resolve(const std::string& symbol) const
   {
     if (symbol.empty())
@@ -720,6 +749,20 @@ class Engine
       refuse("longer than 64-bit nanoseconds can hold (about 292 years).");
     }
     return val * unitNs;
+  }
+
+  static BarLabel parseLabel(const std::string& s)
+  {
+    if (s == "start")
+    {
+      return BarLabel::Start;
+    }
+    if (s == "end")
+    {
+      return BarLabel::End;
+    }
+    throw lrvx::LrvxError("E_VAL_002",
+                          "Engine.resample: label must be one of 'start', 'end'; got '" + s + "'");
   }
 
   BacktestConfig _config;
@@ -850,7 +893,7 @@ PYBIND11_MODULE(_lrvx, m)
       .def("load_ohlcv", &Engine::loadOhlcv, py::arg("data"), py::arg("symbol") = "")
       .def("load_df", &Engine::loadDf, py::arg("df"), py::arg("symbol") = "")
       .def("resample", &Engine::addResample, py::arg("symbol"), py::arg("target"),
-           py::arg("interval"))
+           py::arg("interval"), py::arg("label") = "start")
       .def("run", &Engine::run, py::arg("signals"), py::arg("default_symbol") = 0)
       .def_property_readonly("symbols", &Engine::symbolList)
       .def("bar_count", &Engine::barCount, py::arg("symbol") = "")

@@ -454,7 +454,9 @@ def test_a_broker_of_phemex_signs_in_again_in_another_event_loop():
     ({"uta": True}, True), ({"watchOrders": {"uta": True}}, True),
     ({"uta": False, "watchOrders": {"uta": False}}, False), ({"watchOrders": {}}, False),
     ({"uta": True, "watchOrders": {"uta": False}}, False),
-    ({"uta": False, "watchOrders": {"uta": True}}, True), ({}, False)], ids=str)
+    ({"uta": False, "watchOrders": {"uta": True}}, True), ({}, False),
+    ({"defaultUta": True}, True), ({"uta": False, "defaultUta": True}, False),
+    ({"uta": True, "watchOrders": {"defaultUta": False}}, False)], ids=str)
 def test_the_unified_account_of_bitget_has_one_stream_for_everything(options, unified):
     """ccxt reads the option of the method before the one of the exchange."""
     x = Exchange(BTC, BTC_SWAP)

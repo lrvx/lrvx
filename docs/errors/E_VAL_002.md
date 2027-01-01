@@ -18,6 +18,7 @@ Common cases:
 - `BacktestRunner` got a `slippage_model` it does not know, or
   `run_tape_bars` got an `interval_seconds` that is not a positive number
   or a symbol the tape has no trades for.
+- `Engine.resample` got a `label` other than `"start"` and `"end"`.
 - `Runner.replace_strategy` was called for a slot that is being replaced
   already: from another thread, or from the `on_stop` of the strategy that
   leaves it. Or the new strategy has other symbols than the old one.

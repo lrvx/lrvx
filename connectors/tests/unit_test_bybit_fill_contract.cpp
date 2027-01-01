@@ -243,9 +243,9 @@ std::string executionFrameFor(const char* linkId, const char* execId, const char
   s += execQty;
   s += R"(","orderQty":"3","leavesQty":")";
   s += leavesQty;
-  s += R"(","execTime":)";
+  s += R"(","execTime":")";
   s += std::to_string(execTimeMs);
-  s += R"(,"execType":"Trade"}]})";
+  s += R"(","execType":"Trade"}]})";
   return s;
 }
 
@@ -274,9 +274,9 @@ std::string orderFrameFor(const char* linkId, const char* orderStatus, const cha
   s += avgPrice;
   s += R"(","cumExecQty":")";
   s += cumExecQty;
-  s += R"(","updatedTime":)";
+  s += R"(","updatedTime":")";
   s += std::to_string(updatedTimeMs);
-  s += R"(,"orderStatus":")";
+  s += R"(","orderStatus":")";
   s += orderStatus;
   s += R"("}]})";
   return s;

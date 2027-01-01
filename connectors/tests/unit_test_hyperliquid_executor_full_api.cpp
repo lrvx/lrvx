@@ -1014,7 +1014,7 @@ TEST(HyperliquidExecutorFullApi, RefusedTrailingStopIsRejectedWithTheVenuesReaso
   EXPECT_EQ(evs[0].status, OrderEventStatus::REJECTED);
   EXPECT_NE(evs[0].rejectReason.find("Insufficient margin to place order."), std::string::npos)
       << evs[0].rejectReason;
-  EXPECT_FALSE(h.tracker.exists(7));
+  EXPECT_EQ(h.tracker.getStatus(7), OrderEventStatus::REJECTED);
 }
 
 TEST(HyperliquidExecutorFullApi, IcebergIsStillRejected)
@@ -1082,7 +1082,7 @@ TEST(HyperliquidExecutorFullApi, BatchGoesOutAsOneActionWithOneSignature)
   EXPECT_NE(rejected[1].rejectReason.find("Order must have minimum value of $10."),
             std::string::npos)
       << rejected[1].rejectReason;
-  EXPECT_FALSE(h.tracker.exists(23));
+  EXPECT_EQ(h.tracker.getStatus(23), OrderEventStatus::REJECTED);
 
   // The ledger knows the two that reached the venue by cloid and by oid.
   const auto ledger = h.executor->ledger();
@@ -1119,7 +1119,7 @@ TEST(HyperliquidExecutorFullApi, BatchRefusedAsAWholeRejectsEveryOrder)
     EXPECT_EQ(evs[0].status, OrderEventStatus::REJECTED);
     EXPECT_NE(evs[0].rejectReason.find("User or API Wallet does not exist."), std::string::npos)
         << evs[0].rejectReason;
-    EXPECT_FALSE(h.tracker.exists(id));
+    EXPECT_EQ(h.tracker.getStatus(id), OrderEventStatus::REJECTED);
   }
 }
 
@@ -1463,14 +1463,14 @@ TEST(HyperliquidExecutorFullApi, RefusedModifyLeavesTheLedgerAlone)
 }
 
 // A replace naming an order the tracker does not know changes nothing and
-// says so, as the simulator does: REPLACE_REJECTED with the replacement as
-// both orders and reason unknown_order.
+// says so, as the simulator does: REPLACE_REJECTED on the order that was asked
+// about, with reason unknown_order.
 TEST(HyperliquidExecutorFullApi, ReplaceOfAnUnknownOrderIsReplaceRejected)
 {
   Harness h;
   const Order n = postOnly(limitOrder(42, h.btc, Side::BUY, 60100.0, 0.3));
   h.executor->replaceOrder(41, n);
-  const auto evs = h.eventsFor(42);
+  const auto evs = h.eventsFor(41);
   ASSERT_EQ(evs.size(), 1u);
   EXPECT_EQ(evs[0].status, OrderEventStatus::REPLACE_REJECTED);
   EXPECT_EQ(evs[0].rejectReason, kRejectUnknownOrder);
@@ -1478,10 +1478,9 @@ TEST(HyperliquidExecutorFullApi, ReplaceOfAnUnknownOrderIsReplaceRejected)
   EXPECT_TRUE(h.exchangeTransport->actionsOfType("modify").empty());
 }
 
-// The replacement is tracked under its own engine id: one the tracker
-// already holds, the old order's own included, is refused before the modify
-// is sent, and the order stays as it was.
-TEST(HyperliquidExecutorFullApi, ReplaceReusingAnEngineIdIsRefusedBeforeSending)
+// A replacement under the engine id of an order other than the one it replaces
+// is refused before the modify is sent, and the order stays as it was.
+TEST(HyperliquidExecutorFullApi, ReplaceWithTheIdOfAnotherOrderIsRefusedBeforeSending)
 {
   Harness h;
   h.executor->submitOrder(postOnly(limitOrder(41, h.btc, Side::BUY, 60000.0, 0.4)));
@@ -1489,25 +1488,18 @@ TEST(HyperliquidExecutorFullApi, ReplaceReusingAnEngineIdIsRefusedBeforeSending)
   const auto ledger = h.executor->ledger();
   const std::string cloid = h.tracker.get(41)->clientOrderId;
 
-  h.executor->replaceOrder(41, postOnly(limitOrder(41, h.btc, Side::BUY, 60100.0, 0.3)));
   h.executor->replaceOrder(41, postOnly(limitOrder(50, h.btc, Side::BUY, 60100.0, 0.3)));
   EXPECT_TRUE(h.exchangeTransport->actionsOfType("modify").empty());
-  size_t rejected = 0;
-  for (const auto& e : h.eventsFor(41))
-  {
-    if (e.status == OrderEventStatus::REPLACE_REJECTED)
-    {
-      ++rejected;
-      EXPECT_TRUE(e.rejectReason.find("engine order id") != std::string::npos) << e.rejectReason;
-    }
-  }
-  EXPECT_EQ(rejected, 2u);
+  const auto refused = h.eventsFor(41).back();
+  EXPECT_EQ(refused.status, OrderEventStatus::REPLACE_REJECTED);
+  EXPECT_TRUE(refused.rejectReason.find("50 already names another order") != std::string::npos)
+      << refused.rejectReason;
   EXPECT_EQ(ledger->findByCloid(cloid)->id, 41u);
   EXPECT_FALSE(h.tracker.get(41)->isTerminal());
 }
 
-// The same holds for an id only the ledger holds yet: an order whose submit
-// is on its way and not answered.
+// The same holds for the id of an order whose submit is on its way and not
+// answered.
 TEST(HyperliquidExecutorFullApi, ReplaceWithTheIdOfAnUnansweredSubmitIsRefusedBeforeSending)
 {
   Harness h;
@@ -1521,7 +1513,7 @@ TEST(HyperliquidExecutorFullApi, ReplaceWithTheIdOfAnUnansweredSubmitIsRefusedBe
       return;
     }
     replaced = true;
-    ASSERT_FALSE(h.tracker.get(50).has_value());
+    ASSERT_TRUE(h.tracker.isActive(50));
     ASSERT_EQ(h.executor->ledger()->findByCloid(cloidsIn(body).at(0))->id, 50u);
     h.executor->replaceOrder(41, postOnly(limitOrder(50, h.btc, Side::BUY, 60100.0, 0.3)));
   };
@@ -1532,7 +1524,7 @@ TEST(HyperliquidExecutorFullApi, ReplaceWithTheIdOfAnUnansweredSubmitIsRefusedBe
   EXPECT_EQ(h.statusesFor(41), (std::vector<OrderEventStatus>{OrderEventStatus::SUBMITTED,
                                                               OrderEventStatus::REPLACE_REJECTED}));
   const auto refused = h.eventsFor(41).back();
-  EXPECT_TRUE(refused.rejectReason.find("engine order id") != std::string::npos)
+  EXPECT_TRUE(refused.rejectReason.find("50 already names another order") != std::string::npos)
       << refused.rejectReason;
   EXPECT_EQ(h.executor->ledger()->findByCloid(cloid)->id, 41u);
   EXPECT_FALSE(h.tracker.get(41)->isTerminal());

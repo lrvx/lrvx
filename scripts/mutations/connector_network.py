@@ -534,11 +534,10 @@ MUTATIONS: list[Mutation] = [
         binary=HL_RL_T,
         test="HyperliquidRateLimitReject.RejectedCancelIsReported",
         file=HL_CPP,
-        old="  auto target = _orderTracker->get(localId);\n  if (!target)\n  {\n"
-            "    LRVX_LOG_ERROR(\"[HL] cancelOrder: no orderState for localId \" << localId);\n"
-            "    return;\n  }\n\n  Order local = target->localOrder;",
-        new="  // BUG: the rejection is built before the tracker entry is resolved.\n"
-            "  Order local;\n  local.id = localId;",
+        old="    const auto target = _orderTracker->get(id);\n"
+            "    locals.push_back(target ? target->localOrder : unknownOrder(id));",
+        new="    // BUG: the rejection is built before the tracker entry is resolved.\n"
+            "    locals.push_back(unknownOrder(id));",
     ),
     Mutation(
         name="hl-refusal-uses-the-generic-reject-status",

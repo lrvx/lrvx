@@ -1813,15 +1813,17 @@ TEST(DuplicateOrderIdRandom, ARefusedDuplicateLeavesNoTrace)
   EXPECT_GT(fills, 1000u);
 }
 
-// The strategy acts from inside its events too, and the venue is down for a
-// while. A cancel-all ends every order that was live when it was called, under
-// whatever id the order is by then, and no other one.
+// The strategy acts and feeds books from inside its events too, and the venue
+// is down for a while. A cancel-all ends every order that was live when it was
+// called, under whatever id the order is by then, and no other one. A cancel of
+// an id that a replacement on its way brings ends the order when it has that id.
 TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
 {
   constexpr OrderId kIds = 12;
   constexpr int64_t kSettled = 80;  // more than all the latencies and a step
   size_t askedInEvents = 0;
   size_t movedWhileAsked = 0;
+  size_t cancelledAhead = 0;
   for (uint32_t seed = 0; seed < 600; ++seed)
   {
     SCOPED_TRACE("seed " + std::to_string(seed));
@@ -1852,14 +1854,20 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
     std::map<OrderId, std::deque<int>> waiting;
     std::map<OrderId, int> cancelled;
     int allCancelled = 0;
+    // The replacements on their way, by the clientOrderId of each, and the ones
+    // whose id a cancel named while no order had it.
+    std::map<uint64_t, Order> coming;
+    std::set<uint64_t> mayEnd;
+    std::set<uint64_t> mustEnd;
+    uint64_t replacements = 0;
     int requests = 0;
     int orders = 0;
     int budget = 0;
     int cancelAlls = 0;
 
-    const auto act = [&]
+    const auto act = [&](bool inEvent)
     {
-      const OrderId id = 1 + pick(static_cast<int>(kIds));
+      OrderId id = 1 + pick(static_cast<int>(kIds));
       const OrderId other = 1 + pick(static_cast<int>(kIds));
       const Side side = kBothSides[pick(2)];
       const double price = side == Side::BUY ? 96.0 + pick(5) : 101.0 + pick(5);
@@ -1871,17 +1879,49 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
       }
       else if (action < 8)
       {
-        if (const std::optional<Order> old = sim.exec.orderAsRequested(id))
+        std::optional<Order> old = sim.exec.orderAsRequested(id);
+        if (!old && !coming.empty() && pick(2) == 0)
         {
-          sim.exec.replaceOrder(id, limit(pick(2) == 0 ? id : other, old->side, 1.0 + pick(4),
-                                          old->side == Side::BUY ? 96.0 + pick(5) : 101.0 + pick(5)));
+          old = coming.rbegin()->second;
+          id = old->id;
+        }
+        if (old)
+        {
+          Order next = limit(pick(2) == 0 ? id : other, old->side, 1.0 + pick(4),
+                             old->side == Side::BUY ? 96.0 + pick(5) : 101.0 + pick(5));
+          next.clientOrderId = ++replacements;
+          coming.emplace(next.clientOrderId, next);
+          sim.exec.replaceOrder(id, next);
         }
       }
       else if (action < 9)
       {
-        if (const auto it = live.find(id); it != live.end())
+        if (!coming.empty() && pick(2) == 0)
+        {
+          id = coming.rbegin()->second.id;
+        }
+        std::vector<uint64_t> named;
+        for (const auto& [replacement, order] : coming)
+        {
+          if (order.id == id)
+          {
+            named.push_back(replacement);
+          }
+        }
+        const auto it = live.find(id);
+        if (it != live.end())
         {
           asked.insert(it->second);
+        }
+        // A cancel from inside an event may go out after the order that had the
+        // id has ended.
+        if (it == live.end() || inEvent)
+        {
+          mayEnd.insert(named.begin(), named.end());
+        }
+        if (it == live.end() && named.size() == 1 && waiting[id].empty())
+        {
+          mustEnd.insert(named.front());
         }
         cancelled[id] = ++requests;
         sim.exec.cancelOrder(id);
@@ -1942,12 +1982,26 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
           live.erase(id);
           EXPECT_TRUE(live.emplace(ev.newOrder.id, order).second) << describe(ev);
           movedWhileAsked += cancelAlls > 0 && endsBy.contains(order);
+          const uint64_t replacement = ev.newOrder.clientOrderId;
+          coming.erase(replacement);
+          if (mayEnd.contains(replacement))
+          {
+            asked.insert(order);
+          }
+          if (mustEnd.contains(replacement))
+          {
+            ++cancelledAhead;
+            endsBy.try_emplace(order, std::max(sim.clock.nowNs().raw(), upAgain) + kSettled);
+          }
           if (ev.newOrder.quantity <= ev.newOrder.filledQuantity)
           {
             asked.insert(order);  // nothing is left of it, so it ends here
           }
           break;
         }
+        case OrderEventStatus::REPLACE_REJECTED:
+          coming.erase(ev.newOrder.clientOrderId);
+          break;
         default:
           break;
       }
@@ -1955,7 +2009,11 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
       {
         --budget;
         askedInEvents += cancelAlls > 0;
-        act();
+        act(/*inEvent=*/true);
+        if (pick(4) == 0)
+        {
+          sim.book(100.0, 101.0);
+        }
       }
     };
 
@@ -1984,7 +2042,7 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
         sim.book(100.0, 101.0);
       }
       check();
-      act();
+      act(/*inEvent=*/false);
     }
     budget = 0;
     now = std::max(now, upAgain) + kSettled;
@@ -1999,4 +2057,5 @@ TEST(DuplicateOrderIdRandom, CancelAllEndsTheOrdersThatWereLiveAndNoOthers)
   }
   EXPECT_GT(askedInEvents, 1000u);
   EXPECT_GT(movedWhileAsked, 100u);
+  EXPECT_GT(cancelledAhead, 100u);
 }

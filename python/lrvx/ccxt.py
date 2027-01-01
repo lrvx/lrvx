@@ -92,13 +92,11 @@ Mapped to ccxt's unified ``create_order`` API:
 
   ``MARKET``                  → ``create_market_<side>_order``
   ``LIMIT``                   → ``create_limit_<side>_order``
-  ``STOP_MARKET``             → ``create_order(type='stop_market', params={'stopPrice': trigger})``
-  ``STOP_LIMIT``              → ``create_order(type='stop_limit',  params={'stopPrice': trigger}, price=limit)``
-  ``TP_MARKET``               → ``create_order(type='take_profit_market', params={'stopPrice': trigger})``
-  ``TP_LIMIT``                → ``create_order(type='take_profit_limit',  params={'stopPrice': trigger}, price=limit)``
-  ``TRAILING_STOP``           → ``create_order(type='trailing_stop_market', params=...)`` with
-                                ``{'callbackRate': bps/100}`` when ``trailing_bps`` > 0,
-                                else ``{'trailingDelta': offset}`` from ``trailing_offset``
+  ``STOP_MARKET``, ``STOP_LIMIT``, ``TP_MARKET``, ``TP_LIMIT``
+                              → ``create_order`` with the type and params the exchange needs
+  ``TRAILING_STOP``           → ``create_order(type='market', params=...)`` with
+                                ``{'trailingPercent': bps/100}`` when ``trailing_bps`` > 0,
+                                else ``{'trailingAmount': offset}`` from ``trailing_offset``
   ``CLOSE_POSITION``          → ``create_order(type='market', params={'reduceOnly': True})``
 
 and to the ``params`` of any of them:
@@ -123,9 +121,10 @@ names the order it has placed.
 A ``CANCEL`` or ``MODIFY`` signal names an order id and nothing else, so
 the symbol, side and type of the call are the ones the order was placed
 with. The new price of a modify is the limit price, or the trigger of a
-stop-market, take-profit-market or trailing order, passed as
-``params={'stopPrice': new_price}``. Where ccxt edits by a cancel and a new
-order, the new one gets all the ``params`` of a placement. The new quantity
+stop-market or take-profit-market order. A stop or take-profit that has not
+triggered can be modified on some exchanges, and a trailing order on none;
+elsewhere the modify goes to ``on_error``. Where ccxt edits by a cancel and a
+new order, the new one gets all the ``params`` of a placement. The new quantity
 is what is left to work: where the exchange counts what is filled in the size
 of an order, the broker adds it.
 
@@ -134,15 +133,20 @@ modify or cancel of the order has no answer waits for it; of several that
 wait, only the last one goes out. A cancel is sent at once and drops the
 modify that waits.
 
-Stop, take-profit, and trailing param shapes differ across
-exchanges (Binance futures: ``triggerPrice``; OKX: ``triggerPx``;
-Bybit: ``triggerBy``). The mappings above are ccxt's unified-API
-defaults. To customise per exchange, subclass and override
+A stop, take-profit or trailing order is a different request on each
+exchange. Where the broker knows of none that is right, it sends nothing:
+``on_error`` gets the reason and the strategy hears ``REJECTED``.
+docs/how-to/ccxt-stops.md says which exchange takes what.
+
+To customise per exchange, subclass and override
 ``order_params(ccxt_sym, sig)``, which returns the ``params`` of every
-placement, also of the order that takes the place of a modified one. A
-subclass that overrides a ``_place_*`` method itself hands the exchange's
-answer to ``self._track_order(sym, sig, res)``; an order that skips it
-cannot be cancelled or modified.
+placement, also of the order that takes the place of a modified one. It
+names a trigger ``stopPrice``, and a trailing distance ``callbackRate`` or
+``trailingDelta``; the broker writes them the way of the exchange. Params
+that name neither get the one of the strategy. A subclass that overrides a
+``_place_*`` method itself hands the exchange's answer to
+``self._track_order(sym, sig, res)``; an order that skips it cannot be
+cancelled or modified.
 
 Order types outside the table dispatch to ``on_error`` as
 ``UnsupportedOrderType`` and report ``REJECTED`` to the strategy. The
@@ -229,13 +233,17 @@ import asyncio
 import inspect
 import logging
 import math
+import re
 import secrets
+import sys
 import time
 import warnings
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping, Optional, Union
+
+from . import _ccxt_triggers as _triggers
 
 logger = logging.getLogger(__name__)
 
@@ -419,14 +427,18 @@ _SPOT_EDIT_POST_ONLY = {"binance": _POST_ONLY, "binanceus": _POST_ONLY}
 # Exchanges whose edit replaces a spot order and has no field for post-only.
 _SPOT_EDIT_LOSES_POST_ONLY = frozenset({"bitget", "bitstamp", "foxbit"})
 
+# The second names that ccxt before 4.5.60 has for some exchanges. The tables
+# here and in _ccxt_triggers have the first ones.
+_SECOND_NAMES = {"coinbaseadvanced": "coinbase", "gateio": "gate", "huobi": "htx"}
+
 # Exchanges that amend an order in place and count what is filled already in
 # its size, by their own documentation. The others get the size as what is left
 # to work: a new order takes it so, and where the documentation does not say,
 # the order may come out smaller than asked for, never larger.
 _EDIT_SIZE_INCLUDES_FILLED = frozenset({
     "binancecoinm", "binanceusdm", "bitmex", "bitvavo", "blofin", "bybit", "bybiteu",
-    "bybitid", "coinbase", "coinbaseadvanced", "coinex", "delta", "deribit", "gate",
-    "gateeu", "gateio", "kraken", "lighter", "myokx", "okx", "okxus",
+    "bybitid", "coinbase", "coinex", "delta", "deribit", "gate", "gateeu", "kraken",
+    "lighter", "myokx", "okx", "okxus",
 })
 
 # The same for the derivatives of exchanges that replace a spot order.
@@ -565,7 +577,7 @@ class _PreSendValidationError(ValueError):
 
 def _is_placement_refusal(exc: BaseException) -> bool:
     return (
-        isinstance(exc, (_PreSendValidationError, UnsupportedOrderType))
+        isinstance(exc, (_PreSendValidationError, UnsupportedOrderType, _triggers.TriggerRefused))
         or _is_exchange_error(exc)
     )
 
@@ -586,9 +598,12 @@ class _SignalAsModified:
 class _PlacedOrder:
     symbol: Optional[str]
     side: str
+    # The kind of the order. The type it is sent with may be another one.
     ccxt_type: str
     trigger_price: float
     signal: Any = None
+    # What it was placed with, where that came from _ccxt_triggers.
+    request: Optional[_triggers.Request] = None
 
 
 @dataclass
@@ -613,8 +628,10 @@ class _PendingPlacement:
     # give it back.
     client_id: Optional[str] = None
     echoed: bool = False
-    # What order_params() gave for it.
+    # The params it was sent with.
     params: Mapping[str, Any] = field(default_factory=dict)
+    # The same with its type and price, where they came from _ccxt_triggers.
+    request: Optional[_triggers.Request] = None
     # Why nobody knows whether the order was placed. None while the placement
     # runs, and again once the order is found.
     doubt: Optional[str] = None
@@ -655,11 +672,18 @@ class _Condition:
     quantity: float
     # 0 where the order it places is a market one.
     limit_price: float = 0.0
+    # What some exchanges want with a market one, and may show as its limit price.
+    worst_price: float = 0.0
     client_id: Optional[str] = None
     trailing: bool = False
+    # Sent as a stop loss or a take profit, which HTX keeps in another place.
+    closing: bool = False
     triggered: bool = False
     # The id of the ordinary order.
     placed_id: Optional[str] = None
+    # The whole size of that one after an edit of it, the part filled before
+    # included. The exchange goes on showing the conditional order with its own.
+    resized: Optional[float] = None
     # That order was taken for it by its fields: the exchange has not said so.
     guessed: bool = False
     # A cancel that came before that id.
@@ -749,6 +773,10 @@ def _limit_price(sig: Any) -> float:
     return float(getattr(sig, "price", 0.0) or 0.0) if limit else 0.0
 
 
+def _worst_price(request: Optional[_triggers.Request]) -> float:
+    return float(request.price or 0.0) if request is not None else 0.0
+
+
 def _tells_whose(client_id: str) -> bool:
     """Kraken's orders stream puts a number of another meaning, usually 0, in
     the place of the client order id."""
@@ -764,6 +792,15 @@ def _id_after_edit(ccxt_id: str, res: Any) -> str:
     if isinstance(info, Mapping) and info.get("amend_id") == new_id:
         return ccxt_id
     return str(new_id)
+
+
+def _uta_of(options: Mapping[str, Any]) -> Optional[bool]:
+    """Whether ccxt reads there that a Bitget account is a unified one, None if
+    they say nothing of it."""
+    uta = options.get("uta")
+    if uta is None:
+        uta = options.get("defaultUta")
+    return None if uta is None else bool(uta)
 
 
 def _takes_legacy_order_update(strategy: Any) -> bool:
@@ -829,23 +866,33 @@ _ORDERS_ASKED_AT_ONCE = 5
 # the contracts alone, on spot alone. The others get no such parameter: ccxt
 # would send it to them as it is.
 _CONDITIONAL_APART = frozenset({
-    "bitget", "deepcoin", "derive", "gate", "gateeu", "modetrade", "myokx", "okx", "okxus",
-    "woo", "woofipro",
+    "bitget", "deepcoin", "derive", "dydx", "gate", "gateeu", "modetrade", "myokx", "nado",
+    "okcoin", "okx", "okxus", "pacifica", "woo", "woofipro",
 })
 _CONDITIONAL_APART_ON_CONTRACTS = frozenset({
-    "binance", "binancecoinm", "binanceusdm", "blofin", "htx", "mexc", "weex", "xt",
+    "binance", "binancecoinm", "binanceusdm", "blofin", "bydfi", "hashkey", "htx", "mexc",
+    "weex", "xt",
 })
 _CONDITIONAL_APART_ON_SPOT = frozenset({
-    "bybit", "bybiteu", "bybitid", "kucoin", "poloniex",
+    "bybit", "bybiteu", "bybitid", "exmo", "kucoin", "poloniex",
 })
 
 # Those of them that want ``trailing`` instead for a trailing stop.
 _TRAILING_APART = frozenset({"bitget", "htx", "myokx", "okx", "okxus", "xt"})
 
+# Exchanges that list a stop loss and a take profit with the other conditional
+# orders, or with the ordinary ones where they keep none apart.
+_CLOSING_LISTED = frozenset({
+    "aster", "binance", "binancecoinm", "binanceus", "binanceusdm", "bitvavo", "bydfi",
+    "coinbase", "cryptocom", "deribit", "derive", "extended", "gate", "gateeu", "hyperliquid",
+    "kraken", "krakenfutures", "kucoin", "lighter", "myokx", "nado", "okcoin", "okx", "okxus",
+})
+
 # Those of them whose fetch_order does not find a conditional order that has
 # not triggered.
 _CONDITIONAL_NOT_FETCHED = frozenset({
-    "bitget", "blofin", "deepcoin", "derive", "mexc", "weex",
+    "bitget", "blofin", "deepcoin", "derive", "dydx", "exmo", "mexc", "nado", "pacifica",
+    "weex",
 })
 
 # Exchanges that tell of the conditional orders on a stream of their own, which
@@ -871,7 +918,7 @@ _ORDINARY_ORDER_FIELDS = ("filledSize", "dealSize")
 _PLACED_ID_FIELDS = {
     **dict.fromkeys(("binance", "binancecoinm", "binanceusdm"), ("ai", "actualOrderId")),
     **dict.fromkeys(("gate", "gateeu"), ("trade_id", "fired_order_id")),
-    **dict.fromkeys(("myokx", "okx", "okxus"), ("ordId",)),
+    **dict.fromkeys(("myokx", "okcoin", "okx", "okxus"), ("ordId",)),
     "weex": ("actualOrderId",),
 }
 
@@ -900,6 +947,10 @@ _CONDITIONAL_ASKED_TIMES = 6
 # How long after a conditional order has triggered ``on_error`` is told that the
 # order it has placed was not found, in seconds.
 _PLACED_ORDER_AWAITED = 30.0
+
+# How long the last trade heard is taken for the last price, in seconds. Later
+# the exchange is asked: the stream of trades may be down, or not running.
+_LAST_TRADE_FRESH = 5.0
 
 # In ``_strangers``: a conditional order may have placed this one.
 _BY_A_CONDITIONAL = ("conditional",)
@@ -1019,10 +1070,16 @@ class CcxtBroker:
                          init=False, repr=False)
     # Held by the stream that waits for the answer to its sign-in, on Phemex.
     _signing_in: Any = field(default_factory=asyncio.Lock, init=False, repr=False)
+    _asking_account: Any = field(default_factory=asyncio.Lock, init=False, repr=False)
     _warned_no_fetch_order: bool = field(default=False, init=False, repr=False)
     # Order types whose placement did not call _track_order, already warned of.
     _warned_untracked: set = field(default_factory=set, init=False, repr=False)
     _warned_post_only_lost: bool = field(default=False, init=False, repr=False)
+    # ccxt symbol -> the price of the last trade heard, and time.monotonic() then.
+    _last_trades: dict = field(default_factory=dict, init=False, repr=False)
+    # Whether KuCoin or Bitget say that the account is a unified one. None
+    # until the first conditional order asks.
+    _unified_account: Optional[bool] = field(default=None, init=False, repr=False)
     # Bound four-argument on_order_update methods (see "Compatibility").
     _legacy_order_updates: list = field(default_factory=list, init=False, repr=False)
     _tasks: list = field(default_factory=list, init=False, repr=False)
@@ -1072,8 +1129,8 @@ class CcxtBroker:
             import ccxt.pro as ccxtpro  # type: ignore
         except ImportError as e:
             raise ImportError(
-                "CcxtBroker requires ccxt>=4 with the .pro async API. "
-                "Install with: pip install ccxt"
+                "CcxtBroker requires ccxt>=4.4.100 with the .pro async API. "
+                "Install with: pip install 'ccxt>=4.4.100'"
             ) from e
         cls = getattr(ccxtpro, self.exchange_id, None)
         if cls is None:
@@ -1271,7 +1328,7 @@ class CcxtBroker:
             )
 
         if book_depth is None:
-            book_depth = _BOOK_DEPTH_OVERRIDE.get(self.exchange_id)
+            book_depth = _BOOK_DEPTH_OVERRIDE.get(self._table_name)
 
         import lrvx
         self._runner = lrvx.Runner(self._registry, on_signal=self._on_signal)
@@ -1285,6 +1342,7 @@ class CcxtBroker:
         # Both belong to the event loop they were used in.
         self._asking = asyncio.Semaphore(_ORDERS_ASKED_AT_ONCE)
         self._signing_in = asyncio.Lock()
+        self._asking_account = asyncio.Lock()
 
         if reconcile:
             await self._reconcile_positions()
@@ -1355,9 +1413,11 @@ class CcxtBroker:
             self.exchange.watch_trades, ccxt_sym, ccxt_sym
         ):
             for t in trades:
+                price = float(t["price"])
+                self._last_trades[ccxt_sym] = (price, time.monotonic(), t.get("timestamp"))
                 self._runner.on_trade(
                     sym_id,
-                    float(t["price"]),
+                    price,
                     float(t["amount"]),
                     _trade_is_buy(t),
                     _ccxt_ts_ns(t),
@@ -1526,12 +1586,12 @@ class CcxtBroker:
         arrives here and on the stream counts once.
         """
         number, flag = self._name_of(ccxt_id)
-        params = _FETCH_ORDER_PARAMS.get(self.exchange_id, {})
+        params = _FETCH_ORDER_PARAMS.get(self._table_name, {})
         try:
             try:
                 o = await fetch(number, sym, {**params, **flag})
             except BaseException as e:
-                if not (flag and self.exchange_id in _TRIGGERED_KEEPS_ID
+                if not (flag and self._table_name in _TRIGGERED_KEEPS_ID
                         and _is_order_not_found(e)):
                     raise
                 # It is among the ordinary orders once it has triggered.
@@ -1572,7 +1632,7 @@ class CcxtBroker:
     def _orders_stream_args(self, ccxt_sym: Optional[str]) -> tuple:
         """What ``watch_orders`` is called with to hear of the orders on
         ``ccxt_sym``."""
-        name = self.exchange_id
+        name = self._table_name
         if name == "bitget" and self._bitget_unified_account():
             # One stream has the orders of all markets. ccxt sends no type to
             # it, and with a type of "swap" hands over the USDT futures alone.
@@ -1600,19 +1660,23 @@ class CcxtBroker:
     def _conditional_stream_args(self, ccxt_sym: Optional[str]) -> Optional[tuple]:
         """The same for the stream of the conditional orders, or None where
         there is no such stream."""
-        name = self.exchange_id
-        if (name not in _CONDITIONAL_ORDERS_STREAM or name == "bitget" and (
-                self._is_spot(ccxt_sym) or self._bitget_unified_account())):
+        name = self._table_name
+        if (name not in _CONDITIONAL_ORDERS_STREAM or self._unified_account
+                or name == "bitget" and (
+                    self._is_spot(ccxt_sym) or self._bitget_unified_account())):
             return None
         args = self._orders_stream_args(ccxt_sym)
         return (args[0] if args else None, None, None,
                 {**(args[3] if len(args) > 3 else {}), "trigger": True})
 
     def _bitget_unified_account(self) -> bool:
+        return self._uta_option("watchOrders")
+
+    def _uta_option(self, method: str) -> bool:
         # ccxt reads the option of the method before the one of the exchange.
         options = getattr(self.exchange, "options", None) or {}
-        uta = (options.get("watchOrders") or {}).get("uta")
-        return bool(options.get("uta") if uta is None else uta)
+        uta = _uta_of(options.get(method) or {})
+        return bool(_uta_of(options) if uta is None else uta)
 
     def _orders_stream(self, ccxt_sym: Optional[str],
                        conditional: bool = False) -> Optional[_OrdersStream]:
@@ -1662,7 +1726,7 @@ class CcxtBroker:
         stream.task = asyncio.create_task(self._orders_loop(stream), name="ccxt-orders")
         stream.task.add_done_callback(lambda _: stream.cancel_questions())
         self._tasks.append(stream.task)
-        if not conditional and self.exchange_id in _CONDITIONAL_NOT_FETCHED:
+        if not conditional and self._table_name in _CONDITIONAL_NOT_FETCHED:
             self._ensure_orders_stream(ccxt_sym, conditional=True)
 
     async def _close_orders_streams(self) -> None:
@@ -1759,6 +1823,7 @@ class CcxtBroker:
             if order_type in _CCXT_ORDER_TYPE:
                 self._ensure_orders_stream(ccxt_sym)
                 if order_type in _CONDITIONAL_TYPES:
+                    await self._learn_account_mode()
                     self._ensure_orders_stream(ccxt_sym, conditional=True)
             elif order_type == "MODIFY":
                 placed = self._placed_orders.get(pending_id)
@@ -1974,7 +2039,7 @@ class CcxtBroker:
                         more = (0.0 if known is None else float(o.get("filled") or 0.0)
                                 - float(known.get("filled") or 0.0))
                         if ccxt_id and (more > 0 or more == 0 and (
-                                known is None or self.exchange_id != "krakenfutures")):
+                                known is None or self._table_name != "krakenfutures")):
                             listed[ccxt_id] = o
             if self._by_client_id(placement, listed.values()) is not None:
                 break
@@ -1999,13 +2064,19 @@ class CcxtBroker:
         if params.get("triggerPrice") is None and params.get("stopPrice") is None:
             closing = sum(params.get(key) is not None for key in _CLOSING_TRIGGER_PARAMS)
         apart = feature(placement.symbol, "fetchOpenOrders", "trigger")
+        name = self._table_name
+        if self._kucoin_unified_account():
+            return [{}], False
+        if name == "htx" and closing and not self._is_spot(placement.symbol):
+            return [{}, {"stopLossTakeProfit": True}], True
+        listed = not closing or name in _CLOSING_LISTED
         if not apart:
-            return [{}], apart is not None and not closing
-        if self.exchange_id in ("myokx", "okx", "okxus"):
+            return [{}], apart is not None and listed
+        if name in ("myokx", "okcoin", "okx", "okxus"):
             kind = ("trigger", "conditional", "oco")[closing]
             return [{}, {"trigger": True, "ordType": kind}], order_type != "TRAILING_STOP"
-        return [{}, {"trigger": True}], (self.exchange_id.startswith("binance")
-                                         or order_type != "TRAILING_STOP" and not closing)
+        return [{}, {"trigger": True}], (name.startswith("binance")
+                                         or order_type != "TRAILING_STOP" and listed)
 
     def _is_named(self, placement: _PendingPlacement, o: Mapping[str, Any]) -> bool:
         """Whether ``o`` has the client order id of ``placement`` and is not
@@ -2086,7 +2157,8 @@ class CcxtBroker:
                         for value in shown) for trigger in asked]
             if not any(same):
                 return False
-            return True if all(same) and ("LIMIT" in order_type or "limit" not in kind) else None
+            limit = "LIMIT" in order_type or _worst_price(placement.request)
+            return True if all(same) and (limit or "limit" not in kind) else None
         if asked or shown:
             return None
         if order_type == "LIMIT":
@@ -2107,6 +2179,14 @@ class CcxtBroker:
         except Exception:
             return False
         return math.isclose(float(value), rounded, rel_tol=1e-9)
+
+    def _rounded(self, rounding: str, ccxt_sym: str, value: float) -> Any:
+        """``value`` as ccxt rounds it for the exchange, or as it is where ccxt
+        has no step for it."""
+        try:
+            return getattr(self.exchange, rounding)(ccxt_sym, value)
+        except Exception:
+            return value
 
     def _may_be_of_another(self, placement: _PendingPlacement, o: Mapping[str, Any]) -> bool:
         """Whether another request that has not answered may have placed ``o``."""
@@ -2215,9 +2295,28 @@ class CcxtBroker:
             raise _PreSendValidationError(f"non-positive trigger_price {p!r} on signal")
         return p
 
+    @property
+    def _table_name(self) -> str:
+        """The name of the exchange in the tables of this module."""
+        return _SECOND_NAMES.get(self.exchange_id, self.exchange_id)
+
     def _is_spot(self, ccxt_sym: Optional[str]) -> bool:
         market = (getattr(self.exchange, "markets", None) or {}).get(ccxt_sym) or {}
         return bool(market.get("spot"))
+
+    @staticmethod
+    def _trailing_distance(sig: Any) -> dict:
+        # trailing_stop() and trailing_stop_percent() send the same
+        # order_type; only the field that is set tells them apart.
+        bps = int(getattr(sig, "trailing_bps", 0) or 0)
+        offset = float(getattr(sig, "trailing_offset", 0.0) or 0.0)
+        if bps > 0:
+            return {"callbackRate": bps / 100.0}
+        if offset > 0:
+            return {"trailingDelta": offset}
+        raise _PreSendValidationError(
+            "TRAILING_STOP needs a positive trailing_offset or "
+            f"trailing_bps, got trailing_offset={offset!r}, trailing_bps={bps!r}")
 
     @staticmethod
     def _is_post_only(sig: Any) -> bool:
@@ -2230,6 +2329,9 @@ class CcxtBroker:
         They hold the trigger or the trailing distance of its order type, and
         ``reduceOnly``, ``timeInForce`` and ``postOnly`` where the strategy
         asked for them. Override it to add or rename what one exchange needs.
+        An order whose params name no trigger and no distance gets that of the
+        strategy; ``reduceOnly``, ``timeInForce`` and ``postOnly`` it has only
+        if they are returned.
 
         It is asked again when the order is modified on an exchange whose edit
         is a cancel and a new order: ``sig`` then has the new price and size.
@@ -2243,18 +2345,7 @@ class CcxtBroker:
         if order_type in _TRIGGER_TYPES:
             params["stopPrice"] = self._trigger(sig)
         elif order_type == "TRAILING_STOP":
-            # trailing_stop() and trailing_stop_percent() send the same
-            # order_type; only the field that is set tells them apart.
-            bps = int(getattr(sig, "trailing_bps", 0) or 0)
-            offset = float(getattr(sig, "trailing_offset", 0.0) or 0.0)
-            if bps > 0:
-                params["callbackRate"] = bps / 100.0
-            elif offset > 0:
-                params["trailingDelta"] = offset
-            else:
-                raise _PreSendValidationError(
-                    "TRAILING_STOP needs a positive trailing_offset or "
-                    f"trailing_bps, got trailing_offset={offset!r}, trailing_bps={bps!r}")
+            params.update(self._trailing_distance(sig))
         # Spot exchanges refuse the parameter, and nobody can sell more there
         # than the account holds.
         if ((getattr(sig, "reduce_only", False) or order_type == "CLOSE_POSITION")
@@ -2283,7 +2374,7 @@ class CcxtBroker:
         if placement is not None:
             self._forget_client_id(placement)
             placement.signal, placement.client_id, placement.echoed = sig, client_id, echoed
-            placement.params = params
+            placement.params, placement.request = params, None
             if client_id:
                 self._placements_by_client_id[client_id] = placement
                 while len(self._placements_by_client_id) > _FINISHED_ORDERS_KEPT:
@@ -2294,7 +2385,7 @@ class CcxtBroker:
         """Put a client order id into ``params`` unless they have one. Returns
         it as the exchange will spell it, or None, and whether the exchange is
         sure to give it back."""
-        name = self.exchange_id
+        name = self._table_name
         conditional = _is_conditional(sig, params)
         # The contracts of HTX take a whole number.
         echoed = (name in _CLIENT_ID_PREFIX
@@ -2308,11 +2399,11 @@ class CcxtBroker:
             prefix = _CLIENT_ID_PREFIX[name]
             client_id = prefix + secrets.token_hex(16 if prefix == "0x" else 8)
             params["clientOrderId"] = client_id
-        if name in ("coinbase", "coinbaseadvanced"):
+        if name == "coinbase":
             # ccxt drops clientOrderId there and sends an id of its own, but
             # lets this one through.
             params.setdefault("client_order_id", client_id)
-        elif name in ("gate", "gateeu", "gateio") and not client_id.startswith("t-"):
+        elif name in ("gate", "gateeu") and not client_id.startswith("t-"):
             client_id = "t-" + client_id
         elif name == "hyperliquid":
             client_id = client_id.lower()
@@ -2338,16 +2429,18 @@ class CcxtBroker:
                                                 "limit"))
         else:
             progress.lrvx_id, progress.symbol = lrvx_id, ccxt_sym
-        if progress.condition is None and _is_conditional(
-                sig, pending.params if pending is not None else {}):
+        params = pending.params if pending is not None else {}
+        if progress.condition is None and _is_conditional(sig, params):
             progress.condition = _Condition(
                 quantity=float(getattr(sig, "quantity", 0.0) or 0.0),
                 limit_price=_limit_price(sig),
+                worst_price=_worst_price(pending.request if pending is not None else None),
                 client_id=pending.client_id if pending is not None else None,
-                trailing=order_type == "TRAILING_STOP")
+                trailing=order_type == "TRAILING_STOP",
+                closing=any(params.get(key) is not None for key in _CLOSING_TRIGGER_PARAMS))
             res = self._as_conditional(res)
             if (not res.get("status") and self._trigger_flag(progress)
-                    and self.exchange_id not in _TRIGGERED_KEEPS_ID):
+                    and self._table_name not in _TRIGGERED_KEEPS_ID):
                 # No other word of it may come before it triggers.
                 res = {**res, "status": "open"}
         self._report_order(res)
@@ -2365,12 +2458,15 @@ class CcxtBroker:
             return
         if lrvx_id:
             self._lrvx_to_ccxt_order[lrvx_id] = str(ccxt_id)
+            request = pending.request if pending is not None else None
+            trigger_price = float(getattr(sig, "trigger_price", 0.0) or 0.0)
             self._placed_orders[lrvx_id] = _PlacedOrder(
                 symbol=ccxt_sym,
                 side=(getattr(sig, "side", "") or "").lower(),
                 ccxt_type=_CCXT_ORDER_TYPE.get(order_type, "limit"),
-                trigger_price=float(getattr(sig, "trigger_price", 0.0) or 0.0),
+                trigger_price=(request and request.trigger_price) or trigger_price,
                 signal=sig,
+                request=request,
             )
         if ccxt_sym:
             self._ccxt_orders_by_sym.setdefault(ccxt_sym, set()).add(str(ccxt_id))
@@ -2407,51 +2503,177 @@ class CcxtBroker:
         self._track_order(sym, sig, res)
 
     async def _place_stop_market(self, sym: Optional[str], side: str, sig: Any) -> None:
-        if not sym:
-            raise _PreSendValidationError("STOP_MARKET requires a tracked symbol")
-        res = await self.exchange.create_order(
-            sym, "stop_market", side, self._qty(sig), None,
-            self._params_of(sym, sig),
-        )
-        self._track_order(sym, sig, res)
+        await self._place_trigger(sym, side, sig, "STOP_MARKET")
 
     async def _place_stop_limit(self, sym: Optional[str], side: str, sig: Any) -> None:
-        if not sym:
-            raise _PreSendValidationError("STOP_LIMIT requires a tracked symbol")
-        res = await self.exchange.create_order(
-            sym, "stop_limit", side, self._qty(sig), self._price(sig),
-            self._params_of(sym, sig),
-        )
-        self._track_order(sym, sig, res)
+        await self._place_trigger(sym, side, sig, "STOP_LIMIT")
 
     async def _place_tp_market(self, sym: Optional[str], side: str, sig: Any) -> None:
-        if not sym:
-            raise _PreSendValidationError("TP_MARKET requires a tracked symbol")
-        res = await self.exchange.create_order(
-            sym, "take_profit_market", side, self._qty(sig), None,
-            self._params_of(sym, sig),
-        )
-        self._track_order(sym, sig, res)
+        await self._place_trigger(sym, side, sig, "TP_MARKET")
 
     async def _place_tp_limit(self, sym: Optional[str], side: str, sig: Any) -> None:
+        await self._place_trigger(sym, side, sig, "TP_LIMIT")
+
+    async def _place_trigger(self, sym: Optional[str], side: str, sig: Any,
+                             order_type: str) -> None:
         if not sym:
-            raise _PreSendValidationError("TP_LIMIT requires a tracked symbol")
+            raise _PreSendValidationError(f"{order_type} requires a tracked symbol")
+        if side not in ("buy", "sell"):
+            raise _PreSendValidationError(f"unknown side {side!r}")
+        qty = self._qty(sig)
+        order = _triggers.Trigger(
+            side, order_type.startswith("TP"), self._trigger(sig),
+            self._price(sig) if order_type.endswith("LIMIT") else None)
+        request = self._trigger_request(sym, sig, order)
+        if request.compare:
+            _triggers.check_side(self._market(sym), order, request.trigger_price,
+                                 await self._last_price(sym))
         res = await self.exchange.create_order(
-            sym, "take_profit_limit", side, self._qty(sig), self._price(sig),
-            self._params_of(sym, sig),
-        )
+            sym, request.type, side, qty, request.price, request.params)
         self._track_order(sym, sig, res)
+
+    def _trigger_request(self, sym: str, sig: Any,
+                         order: _triggers.Trigger) -> _triggers.Request:
+        """What places ``order``: the request of _ccxt_triggers, or the one that
+        ``order_params`` describes in a way of its own."""
+        params = self._params_of(sym, sig)
+        order = replace(order, reduce_only=bool(params.get("reduceOnly")))
+        request = _triggers.placement(self._market(sym, params), order, params)
+        if request is None:
+            type_ = _CCXT_ORDER_TYPE[order.name]
+            return _triggers.Request(type_, order.price, params, order.trigger_price)
+        request = self._with_rounded_price(sym, order, request)
+        self._note_request(sig, request)
+        return request
+
+    def _with_rounded_price(self, sym: str, order: _triggers.Trigger,
+                            request: _triggers.Request) -> _triggers.Request:
+        """The price of a market order is not the strategy's, and ccxt sends it to
+        some exchanges as it is."""
+        if order.price is not None or request.price is None:
+            return request
+        return replace(request, price=float(
+            self._rounded("price_to_precision", sym, request.price)))
+
+    def _note_request(self, sig: Any, request: _triggers.Request) -> None:
+        placement = self._pending_placements.get(int(getattr(sig, "order_id", 0) or 0))
+        if placement is not None:
+            # A copy: ccxt writes into the params it is given.
+            placement.params = dict(request.params)
+            placement.request = replace(request, params=placement.params)
 
     async def _place_trailing(
         self, sym: Optional[str], side: str, sig: Any,
     ) -> None:
         if not sym:
             raise _PreSendValidationError("TRAILING_STOP requires a tracked symbol")
+        qty = self._qty(sig)
+        params = self._params_of(sym, sig)
+        request = _triggers.trailing(
+            self._market(sym), side, self._rounded("amount_to_precision", sym, qty),
+            self._trailing_distance(sig), params)
+        if request is None:
+            request = _triggers.Request("trailing_stop_market", None, params)
+        else:
+            self._note_request(sig, request)
         res = await self.exchange.create_order(
-            sym, "trailing_stop_market", side, self._qty(sig), None,
-            self._params_of(sym, sig),
-        )
+            sym, request.type, side, qty, request.price, request.params)
         self._track_order(sym, sig, res)
+
+    def _market(self, ccxt_sym: str, params: Optional[dict] = None) -> _triggers.Market:
+        """``params``: those of the order, if there is one to place."""
+        market = (getattr(self.exchange, "markets", None) or {}).get(ccxt_sym) or {}
+        return _triggers.Market(
+            self._table_name, ccxt_sym, spot=bool(market.get("spot")),
+            option=bool(market.get("option")),
+            unified_account=self._goes_to_unified_account(params or {}),
+            hedged=self._is_hedged(params or {}),
+            ccxt_version=self._ccxt_version(), called=self.exchange_id,
+            price_step=_precision_step((market.get("precision") or {}).get("price"),
+                                       getattr(self.exchange, "precisionMode", None)))
+
+    def _goes_to_unified_account(self, params: dict) -> bool:
+        """Whether ccxt sends an order with ``params`` to a unified account: it
+        asks the order first, then its own options, then the account."""
+        said: Optional[bool] = None
+        if self.exchange_id == "bitget":
+            said = _uta_of(params)
+        elif self._kucoin_has_unified_accounts():
+            said = self._option_of_order(params, "uta", self._unified_account)
+        return bool(self._unified_account if said is None else said)
+
+    def _is_hedged(self, params: dict) -> bool:
+        """Whether ccxt takes the account for one that holds a long and a short
+        at once. OKX is the one it reads its own options for, and a positionSide
+        found there names the position in the place of ``hedged``."""
+        if (self._table_name in ("myokx", "okx", "okxus")
+                and hasattr(self.exchange, "handle_option_and_params")):
+            return (bool(self._option_of_order(params, "hedged"))
+                    and not self._option_of_order(params, "positionSide", kind="string"))
+        return params.get("hedged") is True
+
+    def _option_of_order(
+        self, params: dict, name: str, default: Any = None, kind: str = "bool",
+    ) -> Any:
+        """``name`` as ccxt reads it: from the order, else from its own options."""
+        # The names of the newer ccxt, which reads "false" as False.
+        read = (getattr(self.exchange, f"handle_option_{kind}_and_params", None)
+                or self.exchange.handle_option_and_params)
+        return read(params, "createOrder", name, default)[0]
+
+    def _kucoin_has_unified_accounts(self) -> bool:
+        """An older ccxt knows none, and sends the word on with the order."""
+        return (self.exchange_id in ("kucoin", "kucoinfutures")
+                and hasattr(self.exchange, "is_uta_enabled"))
+
+    def _ccxt_version(self) -> Optional[tuple]:
+        if not any(cls.__module__.startswith("ccxt.") for cls in type(self.exchange).__mro__):
+            return None
+        version = str(getattr(sys.modules.get("ccxt"), "__version__", ""))
+        return tuple(int(number) for number in re.findall(r"\d+", version)[:3]) or None
+
+    async def _learn_account_mode(self) -> None:
+        """Ask KuCoin and Bitget whether the account is a unified one, as ccxt
+        itself does before it sends an order: conditional orders are other
+        requests there."""
+        if self.exchange_id not in ("bitget", "kucoin", "kucoinfutures"):
+            return
+        async with self._asking_account:
+            if self._unified_account is None:
+                self._unified_account = await self._is_unified_account()
+
+    async def _is_unified_account(self) -> bool:
+        try:
+            if self.exchange_id != "bitget":
+                unified = (self._kucoin_has_unified_accounts()
+                           and await self.exchange.is_uta_enabled())
+            elif hasattr(self.exchange, "handle_uta_and_params"):
+                unified = (await self.exchange.handle_uta_and_params({}, "createOrder"))[0]
+            else:
+                unified = self._uta_option("createOrder")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            raise _PreSendValidationError(
+                f"{self.exchange_id} has not said whether the account is a unified one, and a "
+                f"conditional order is another request there: {type(e).__name__}: {e}") from e
+        return bool(unified)
+
+    async def _last_price(self, ccxt_sym: str) -> Optional[float]:
+        """The price a trigger has to be compared with, or None."""
+        price, heard, traded = self._last_trades.get(ccxt_sym, (0.0, -math.inf, None))
+        # What the exchange sends on a new subscription may be old already.
+        age = max(time.monotonic() - heard, time.time() - traded / 1000 if traded else 0.0)
+        if age <= _LAST_TRADE_FRESH:
+            return price
+        try:
+            return float((await self.exchange.fetch_ticker(ccxt_sym)).get("last") or 0.0) or None
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            raise _PreSendValidationError(
+                f"{self.exchange_id} takes the side a trigger is on from the last price, and "
+                f"that of {ccxt_sym} is not known: {type(e).__name__}: {e}") from e
 
     async def _place_close(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
@@ -2525,7 +2747,7 @@ class CcxtBroker:
                 raise
             failure = e
         # It may have triggered: then it is not among the conditional orders.
-        if self.exchange_id in _TRIGGERED_KEEPS_ID:
+        if self._table_name in _TRIGGERED_KEEPS_ID:
             if not _is_order_not_found(failure):
                 raise failure
             try:
@@ -2659,8 +2881,8 @@ class CcxtBroker:
         # An older ccxt has no edit of its own for some of these exchanges.
         if self._edit_is_a_new_order():
             return False
-        return (self.exchange_id in _EDIT_SIZE_INCLUDES_FILLED
-                or (self.exchange_id in _SWAP_EDIT_SIZE_INCLUDES_FILLED
+        return (self._table_name in _EDIT_SIZE_INCLUDES_FILLED
+                or (self._table_name in _SWAP_EDIT_SIZE_INCLUDES_FILLED
                     and not self._is_spot(ccxt_sym)))
 
     def _edit_params(self, placed: _PlacedOrder) -> dict:
@@ -2673,7 +2895,15 @@ class CcxtBroker:
             if placed.ccxt_type == "trailing_stop_market" and signal.trigger_price > 0:
                 params["stopPrice"] = signal.trigger_price
             return params
-        name, spot = self.exchange_id, self._is_spot(placed.symbol)
+        params = self._restated(placed)
+        if signal.trigger_price > 0:
+            params["stopPrice"] = signal.trigger_price
+        return params
+
+    def _restated(self, placed: _PlacedOrder) -> dict:
+        """The flags of the order that the exchange's own edit would drop."""
+        signal = placed.signal
+        name, spot = self._table_name, self._is_spot(placed.symbol)
         post_only = _EDIT_POST_ONLY.get(name, {})
         if spot:
             post_only = _SPOT_EDIT_POST_ONLY.get(name, post_only)
@@ -2686,9 +2916,31 @@ class CcxtBroker:
                 params.update(post_only)
             if asked.get("reduceOnly") and name in _EDIT_REDUCE_ONLY:
                 params["reduceOnly"] = True
-        if signal.trigger_price > 0:
-            params["stopPrice"] = signal.trigger_price
         return params
+
+    def _edit_request(self, placed: _PlacedOrder, price: Optional[float],
+                      last_price: Optional[float]) -> _triggers.Request:
+        """The edit after which a waiting order that was placed by a request of
+        _ccxt_triggers is ``placed``."""
+        market, signal, sent = self._market(placed.symbol), placed.signal, placed.request.params
+        if placed.ccxt_type == "trailing_stop_market":
+            _triggers.refuse_edit(market, "TRAILING_STOP", "a modify says nothing of its distance")
+        order = _triggers.Trigger(
+            placed.side, placed.ccxt_type.startswith("take_profit"), placed.trigger_price, price,
+            bool(sent.get("reduceOnly")))
+        recipe = _triggers.edit_of(market)
+        anew = self._edit_is_a_new_order()
+        if recipe is not None and recipe.replaces != anew:
+            _triggers.refuse_edit(market, order.name, "the installed ccxt has another edit of it")
+        if anew and recipe is not None:
+            request = self._trigger_request(placed.symbol, signal, order)
+        else:
+            request = self._with_rounded_price(
+                placed.symbol, order,
+                _triggers.edit(market, order, sent, self._restated(placed)))
+        if request.compare:
+            _triggers.check_side(market, order, request.trigger_price, last_price)
+        return request
 
     def _warn_post_only_lost(self) -> None:
         if self._warned_post_only_lost:
@@ -2707,11 +2959,24 @@ class CcxtBroker:
         if sig is None:
             return
         try:
-            await self._edit(lrvx_id, sym, side, sig)
+            last_price = None
+            placed = self._placed_orders.get(lrvx_id)
+            if (placed is not None and placed.request is not None and placed.request.compare
+                    and not self._has_triggered(lrvx_id)):
+                last_price = await self._last_price(placed.symbol)
+                if self._order_requests[lrvx_id].running > 1:
+                    return  # a cancel has gone out meanwhile
+            await self._edit(lrvx_id, sym, side, sig, last_price)
         finally:
             self._request_answered(lrvx_id)
 
-    async def _edit(self, lrvx_id: int, sym: Optional[str], side: str, sig: Any) -> None:
+    def _has_triggered(self, lrvx_id: int) -> bool:
+        progress = self._progress_of(self._lrvx_to_ccxt_order.get(lrvx_id, ""))
+        condition = progress.condition if progress is not None else None
+        return condition is not None and condition.triggered
+
+    async def _edit(self, lrvx_id: int, sym: Optional[str], side: str, sig: Any,
+                    last_price: Optional[float] = None) -> None:
         ccxt_id = self._lrvx_to_ccxt_order.get(lrvx_id)
         if ccxt_id is None:
             raise ValueError(
@@ -2741,7 +3006,7 @@ class CcxtBroker:
                     "it has placed is not known")
             if placed is not None and condition.triggered:
                 # An ordinary limit order by now.
-                placed = replace(placed, ccxt_type="limit", trigger_price=0.0,
+                placed = replace(placed, ccxt_type="limit", trigger_price=0.0, request=None,
                                  signal=_SignalAsModified(placed.signal, order_type="LIMIT"))
         if placed is not None:
             sym = placed.symbol or sym
@@ -2758,12 +3023,16 @@ class CcxtBroker:
                 placed.signal, quantity=new_qty, trigger_price=trigger, price=limit,
                 order_type=placed.signal.order_type)
             placed = replace(placed, trigger_price=trigger, signal=signal)
-            params = self._edit_params(placed)
-        size = new_qty
-        if progress is not None and self._edit_size_includes_filled(sym):
+            if placed.request is None:
+                params = self._edit_params(placed)
+            else:
+                request = self._edit_request(placed, price, last_price)
+                ccxt_type, price, params = request.type, request.price, dict(request.params)
+        size, filled = new_qty, progress.filled if progress is not None else 0.0
+        if self._edit_size_includes_filled(sym):
             # Both are multiples of 1e-8, their sum as floats need not be, and
             # ccxt cuts off what is smaller than the step of the market.
-            size = round(progress.filled + new_qty, 8)
+            size = round(filled + new_qty, 8)
         extra = (params,) if params else ()
         running = self._running_edits[ccxt_id] = _RunningEdit(symbol=sym)
         try:
@@ -2771,9 +3040,14 @@ class CcxtBroker:
             if placed is not None and lrvx_id in self._placed_orders:
                 self._placed_orders[lrvx_id] = placed
             if condition is not None:
-                condition.quantity = new_qty
+                if condition.placed_id is None:
+                    condition.quantity = new_qty
+                else:
+                    condition.resized = float(self._rounded(
+                        "amount_to_precision", sym, round(filled + new_qty, 8)))
                 if placed is not None:
                     condition.limit_price = _limit_price(placed.signal)
+                    condition.worst_price = float(price or 0.0)
                 condition.client_id = _client_id_in(params) or condition.client_id
             # An exchange that edits by cancel-and-replace answers with a new id.
             new_id = _id_after_edit(number, res)
@@ -2999,14 +3273,23 @@ class CcxtBroker:
 
     def _trigger_flag(self, progress: _OrderProgress) -> dict:
         """The ``params`` without which ccxt does not find the conditional order."""
-        name, spot = self.exchange_id, self._is_spot(progress.symbol)
+        name, spot = self._table_name, self._is_spot(progress.symbol)
         if name not in _CONDITIONAL_APART and name not in (
                 _CONDITIONAL_APART_ON_SPOT if spot else _CONDITIONAL_APART_ON_CONTRACTS):
+            return {}
+        if self._kucoin_unified_account():
             return {}
         if (progress.condition.trailing and name in _TRAILING_APART
                 and not (name == "bitget" and spot)):
             return {"trailing": True}
+        if progress.condition.closing and name == "htx":
+            return {"stopLossTakeProfit": True}
         return {"trigger": True}
+
+    def _kucoin_unified_account(self) -> bool:
+        """Such an account has one list for all of its orders. That of Bitget
+        keeps the conditional ones apart, as the others do."""
+        return bool(self._unified_account) and self.exchange_id != "bitget"
 
     def _name_of(self, ccxt_id: str) -> tuple:
         """The id by which the exchange knows the tracked order now, and the
@@ -3017,18 +3300,18 @@ class CcxtBroker:
             return ccxt_id, {}
         if condition.placed_id is not None:
             return condition.placed_id, {}
-        if condition.triggered and self.exchange_id in _TRIGGERED_KEEPS_ID:
+        if condition.triggered and self._table_name in _TRIGGERED_KEEPS_ID:
             return ccxt_id, {}
         return ccxt_id, self._trigger_flag(progress)
 
     def _places_another(self, progress: _OrderProgress) -> bool:
         """Whether the conditional order may place an order with another id."""
-        name = self.exchange_id
-        return name not in _TRIGGERED_KEEPS_ID or (
+        name = self._table_name
+        return name not in _TRIGGERED_KEEPS_ID or bool(self._unified_account) or (
             name in _TRIGGERED_MAY_KEEP_ID_ON_SPOT and self._is_spot(progress.symbol))
 
     def _can_be_asked_about(self, ccxt_id: str) -> bool:
-        return not (self.exchange_id in _CONDITIONAL_NOT_FETCHED and self._name_of(ccxt_id)[1])
+        return not (self._table_name in _CONDITIONAL_NOT_FETCHED and self._name_of(ccxt_id)[1])
 
     def _awaits_placed(self, progress: Optional[_OrderProgress]) -> bool:
         """Whether this is a conditional order that has triggered, and the id of
@@ -3048,7 +3331,7 @@ class CcxtBroker:
         progress = self._progress_of(ccxt_id)
         if progress is not None:
             return ccxt_id if progress.condition is not None else None
-        if self.exchange_id in _PLACED_ORDER_NAMES_IT:
+        if self._table_name in _PLACED_ORDER_NAMES_IT:
             conditional = _raw_value(o, ("algoOrderId",))
             if getattr(self._progress_of(conditional), "condition", None) is not None:
                 return conditional
@@ -3085,7 +3368,7 @@ class CcxtBroker:
         if tracked_id is None:
             return o
         progress = self._progress_of(tracked_id)
-        condition, name = progress.condition, self.exchange_id
+        condition, name = progress.condition, self._table_name
         ccxt_id, status = str(o.get("id") or tracked_id), str(o.get("status") or "")
         word = _raw_value(o, _STATUS_FIELDS).lower()
         if not self._places_another(progress):
@@ -3106,7 +3389,7 @@ class CcxtBroker:
             self._link(tracked_id, placed_id)
         if ccxt_id != tracked_id or placed_id == tracked_id or (
                 # OKX gives the id of the conditional order to both.
-                placed_id and name in ("myokx", "okx", "okxus")
+                placed_id and name in ("myokx", "okcoin", "okx", "okxus")
                 and word not in ("effective", "partially_effective", "order_failed")):
             return {**o, "id": tracked_id, "triggered": True}
 
@@ -3114,13 +3397,16 @@ class CcxtBroker:
         if word.startswith("fail"):
             status = "rejected"  # Bitget's word, which ccxt passes on
         filled = float(o.get("filled") or 0.0)
-        whole = filled >= float(o.get("amount") or condition.quantity) * (1 - 1e-9)
+        size = float(o.get("amount") or condition.quantity)
         said = _raw_value(o, _FILLED_FIELDS) if o.get("info") else o.get("average")
-        if apart and whole and not said:
+        if apart and filled >= size * (1 - 1e-9) and not said:
             filled = 0.0  # ccxt's guess
+        whole = filled >= (condition.resized or size) * (1 - 1e-9)
         if condition.placed_id is not None:
-            if not o.get("average"):
-                filled = 0.0  # the order it has placed tells the price
+            # The order it has placed tells the price, and whether this is the whole
+            # of it while an edit may be changing its size.
+            if not o.get("average") or not whole and tracked_id in self._running_edits:
+                filled = 0.0
             ended = status == "closed" and whole and filled > 0
         else:
             ended = (status in _ENDED_WITHOUT_FILL
@@ -3156,6 +3442,7 @@ class CcxtBroker:
                     f"order {progress.lrvx_id} (ccxt order {ccxt_id}) has placed, and that is "
                     f"{placed_id}: the position may differ from the account's, and a cancel may "
                     f"have gone to {condition.placed_id}"))
+            condition.resized = None
         condition.guessed = guessed
         if known is not None:
             finished = self._finished_orders.pop(placed_id, None)
@@ -3201,10 +3488,11 @@ class CcxtBroker:
         goes out with, or has one where that has none. An exchange may leave the
         kind of an order out, or show a market order as a limit one at 0."""
         kind, price = str(o.get("type") or "").lower(), float(o.get("price") or 0.0)
-        if not condition.limit_price:
-            return not (kind == "limit" and price)
-        return kind != "market" and (not price or bool(self._is_rounded(
-            ccxt_sym, price, condition.limit_price, "price_to_precision")))
+        wanted = condition.limit_price or condition.worst_price
+        if not (kind == "limit" and price) and not condition.limit_price:
+            return True
+        return kind != "market" and (not price or bool(wanted and self._is_rounded(
+            ccxt_sym, price, wanted, "price_to_precision")))
 
     def _may_have_placed(self, conditional: str, o: Mapping[str, Any]) -> bool:
         """Whether the conditional order has triggered and ``o`` tells of an order
@@ -3244,7 +3532,7 @@ class CcxtBroker:
         try:
             answered = await asyncio.gather(*(self._ask_about_conditional(i) for i in alike))
             again = [i for i, answer in zip(alike, answered) if answer]
-            if (again and self.exchange_id not in _NAMES_PLACED_ORDER
+            if (again and self._table_name not in _NAMES_PLACED_ORDER
                     and ccxt_id in self._strangers
                     and not any(self._may_have_placed(i, self._last_kept(ccxt_id))
                                 for i in alike)):
@@ -3274,7 +3562,7 @@ class CcxtBroker:
                 return False
             if await self._ask(fetch, progress.symbol, ccxt_id, early=True):
                 return True
-            if self._awaits_placed(progress) and self.exchange_id in _TRIGGERED_KEEPS_ID:
+            if self._awaits_placed(progress) and self._table_name in _TRIGGERED_KEEPS_ID:
                 return True  # it has not kept its id
             await asyncio.sleep(self.orders_check_delay)
         return False

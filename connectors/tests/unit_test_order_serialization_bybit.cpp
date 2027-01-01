@@ -235,8 +235,7 @@ TEST(BybitOrderSerialization, RejectedSubmitPublishesEventInsteadOfSilentlyDropp
 
   ASSERT_EQ(listener.rejections.size(), 1u);
   EXPECT_NE(listener.rejections[0].reason.find("110007"), std::string::npos);
-  EXPECT_FALSE(tracker.exists(order.id))
-      << "a rejected submit must not leave a tracker record behind";
+  EXPECT_EQ(tracker.getStatus(order.id), OrderEventStatus::REJECTED);
 }
 
 TEST(BybitOrderSerialization, ReplaceReadsRealExchangeIdInsteadOfEmptyString)

@@ -16,6 +16,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <memory>
@@ -560,7 +561,7 @@ TEST(L3OrderBookTest, BuildFromSnapShot)
   auto bookHolder = std::make_unique<L3OrderBook<>>();
 
   auto& book = *bookHolder;
-  book.buildFromSnapshot(snap);
+  ASSERT_EQ(book.buildFromSnapshot(snap), OrderStatus::Ok);
 
   auto bookSnap = book.exportSnapshot();
 
@@ -857,7 +858,7 @@ void followReference(std::uint64_t seed)
     if (dice < 2)
     {
       op = "rebuild from its own snapshot";
-      book.buildFromSnapshot(book.exportSnapshot());
+      actual = book.buildFromSnapshot(book.exportSnapshot());
     }
     else if (dice < 15)
     {
@@ -997,7 +998,7 @@ TEST(L3OrderBookTest, BuildFromSnapshotDropsWhatTheBookHeld)
   L3Snapshot snap;
   snap.orders_ = {{2, Price::fromRaw(70), Quantity::fromRaw(8), Side::SELL},
                   {4, Price::fromRaw(30), Quantity::fromRaw(9), Side::BUY}};
-  book.buildFromSnapshot(snap);
+  ASSERT_EQ(book.buildFromSnapshot(snap), OrderStatus::Ok);
 
   EXPECT_TRUE(Contents(book.exportSnapshot().orders_) == Contents(snap.orders_));
   EXPECT_EQ(book.bestBid(), Price::fromRaw(30));
@@ -1012,7 +1013,7 @@ TEST(L3OrderBookTest, BuildFromSnapshotDropsWhatTheBookHeld)
   EXPECT_EQ(book.addOrder(6, Price::fromRaw(20), qty, Side::BUY), OrderStatus::Ok);
   EXPECT_EQ(book.addOrder(7, Price::fromRaw(20), qty, Side::BUY), OrderStatus::NoCapacity);
 
-  book.buildFromSnapshot(L3Snapshot{});
+  ASSERT_EQ(book.buildFromSnapshot(L3Snapshot{}), OrderStatus::Ok);
   EXPECT_EQ(book.bestBid(), std::nullopt);
   EXPECT_EQ(book.bestAsk(), std::nullopt);
   EXPECT_TRUE(book.exportSnapshot().orders_.empty());
@@ -1025,9 +1026,247 @@ TEST(L3OrderBookTest, BuildFromSnapshotTakesTheFirstOrderOfARepeatedId)
                   {1, Price::fromRaw(60), Quantity::fromRaw(8), Side::SELL},
                   {2, Price::fromRaw(70), Quantity::fromRaw(9), Side::SELL}};
   L3OrderBook<4> book;
-  book.buildFromSnapshot(snap);
+  ASSERT_EQ(book.buildFromSnapshot(snap), OrderStatus::Ok);
 
   EXPECT_TRUE(Contents(book.exportSnapshot().orders_) == Contents({snap.orders_[0], snap.orders_[2]}));
+}
+
+namespace
+{
+
+using Orders = std::vector<OrderSnapshot>;
+
+L3Snapshot snapshotOf(Orders orders)
+{
+  L3Snapshot snap;
+  snap.orders_ = std::move(orders);
+  return snap;
+}
+
+// `count` bids, each a tick above the one before, with the ids from 1000 on.
+Orders risingBids(std::size_t count)
+{
+  Orders orders;
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    orders.push_back({OrderId{1000 + i}, Price::fromRaw(static_cast<std::int64_t>(10 + i)), Quantity::fromRaw(2), Side::BUY});
+  }
+  return orders;
+}
+
+// Empty when the two books hold the same orders in the same order and answer
+// every query the same way. The arguments are copies: a query warms a cache.
+template <std::size_t N>
+std::string difference(L3OrderBook<N> actual, L3OrderBook<N> expected)
+{
+  if (!CompareL3Snapshots{}(actual.exportSnapshot(), expected.exportSnapshot()))
+  {
+    return "the exported snapshots differ";
+  }
+  if (actual.bestBid() != expected.bestBid())
+  {
+    return "the best bids differ";
+  }
+  if (actual.bestAsk() != expected.bestAsk())
+  {
+    return "the best asks differ";
+  }
+  for (std::int64_t raw = 0; raw < 100; ++raw)
+  {
+    const Price price = Price::fromRaw(raw);
+    if (actual.bidAtPrice(price) != expected.bidAtPrice(price) ||
+        actual.askAtPrice(price) != expected.askAtPrice(price))
+    {
+      return "the quantities at " + std::to_string(raw) + " differ";
+    }
+  }
+  return {};
+}
+
+}  // namespace
+
+static_assert(std::is_same_v<decltype(std::declval<L3OrderBook<4>&>().buildFromSnapshot(std::declval<const L3Snapshot&>())),
+                             OrderStatus>);
+static_assert(noexcept(std::declval<L3OrderBook<4>&>().buildFromSnapshot(std::declval<const L3Snapshot&>())));
+
+TEST(L3OrderBookTest, ASnapshotOfExactlyMaxOrdersFits)
+{
+  const Quantity qty = Quantity::fromRaw(7);
+  L3OrderBook<4> book;
+  ASSERT_EQ(book.buildFromSnapshot(snapshotOf(risingBids(4))), OrderStatus::Ok);
+  EXPECT_TRUE(CompareL3Snapshots{}(book.exportSnapshot(), snapshotOf(risingBids(4))));
+  EXPECT_EQ(book.bestBid(), Price::fromRaw(13));
+  EXPECT_EQ(book.addOrder(1, Price::fromRaw(10), qty, Side::BUY), OrderStatus::NoCapacity);
+
+  // A full book takes another full snapshot.
+  const Orders other{{1, Price::fromRaw(50), qty, Side::BUY},
+                     {2, Price::fromRaw(60), qty, Side::SELL},
+                     {3, Price::fromRaw(50), qty, Side::BUY},
+                     {1003, Price::fromRaw(61), qty, Side::SELL}};
+  ASSERT_EQ(book.buildFromSnapshot(snapshotOf(other)), OrderStatus::Ok);
+  EXPECT_TRUE(Contents(book.exportSnapshot().orders_) == Contents(other));
+  EXPECT_EQ(book.addOrder(4, Price::fromRaw(50), qty, Side::BUY), OrderStatus::NoCapacity);
+
+  L3OrderBook<1> tiny;
+  EXPECT_EQ(tiny.buildFromSnapshot(snapshotOf(risingBids(1))), OrderStatus::Ok);
+  EXPECT_EQ(tiny.exportSnapshot().orders_.size(), 1u);
+}
+
+TEST(L3OrderBookTest, ASnapshotOverMaxOrdersIsRefusedAndTheBookStays)
+{
+  L3OrderBook<4> book;
+  ASSERT_EQ(book.addOrder(1, Price::fromRaw(50), Quantity::fromRaw(3), Side::BUY), OrderStatus::Ok);
+  ASSERT_EQ(book.addOrder(2, Price::fromRaw(60), Quantity::fromRaw(4), Side::SELL), OrderStatus::Ok);
+  ASSERT_EQ(book.addOrder(3, Price::fromRaw(50), Quantity::fromRaw(5), Side::BUY), OrderStatus::Ok);
+
+  EXPECT_EQ(book.buildFromSnapshot(snapshotOf(risingBids(5))), OrderStatus::NoCapacity);
+
+  const Orders held{{1, Price::fromRaw(50), Quantity::fromRaw(3), Side::BUY},
+                    {3, Price::fromRaw(50), Quantity::fromRaw(5), Side::BUY},
+                    {2, Price::fromRaw(60), Quantity::fromRaw(4), Side::SELL}};
+  EXPECT_TRUE(CompareL3Snapshots{}(book.exportSnapshot(), snapshotOf(held)));
+  EXPECT_EQ(book.bestBid(), Price::fromRaw(50));
+  EXPECT_EQ(book.bestAsk(), Price::fromRaw(60));
+  EXPECT_EQ(book.bidAtPrice(Price::fromRaw(50)), Quantity::fromRaw(8));
+  EXPECT_EQ(book.bidAtPrice(Price::fromRaw(10)), Quantity{});
+
+  // The one free place is still free, and a place that is freed is taken again.
+  EXPECT_EQ(book.modifyOrder(3, Quantity::fromRaw(6)), OrderStatus::Ok);
+  EXPECT_EQ(book.bidAtPrice(Price::fromRaw(50)), Quantity::fromRaw(9));
+  EXPECT_EQ(book.addOrder(1000, Price::fromRaw(51), Quantity::fromRaw(1), Side::BUY), OrderStatus::Ok);
+  EXPECT_EQ(book.addOrder(1001, Price::fromRaw(51), Quantity::fromRaw(1), Side::BUY), OrderStatus::NoCapacity);
+  EXPECT_EQ(book.removeOrder(1), OrderStatus::Ok);
+  EXPECT_EQ(book.addOrder(1001, Price::fromRaw(51), Quantity::fromRaw(1), Side::BUY), OrderStatus::Ok);
+  EXPECT_EQ(book.bestBid(), Price::fromRaw(51));
+
+  L3OrderBook<1> tiny;
+  ASSERT_EQ(tiny.addOrder(1, Price::fromRaw(50), Quantity::fromRaw(3), Side::BUY), OrderStatus::Ok);
+  EXPECT_EQ(tiny.buildFromSnapshot(snapshotOf(risingBids(2))), OrderStatus::NoCapacity);
+  EXPECT_EQ(tiny.bestBid(), Price::fromRaw(50));
+}
+
+// The first entry of a repeated id is held, also when the list ends with the
+// repeat.
+TEST(L3OrderBookTest, ASnapshotThatEndsWithARepeatedIdIsTaken)
+{
+  const Orders orders{{1, Price::fromRaw(50), Quantity::fromRaw(3), Side::BUY},
+                      {2, Price::fromRaw(60), Quantity::fromRaw(4), Side::SELL},
+                      {1, Price::fromRaw(51), Quantity::fromRaw(5), Side::BUY}};
+  L3OrderBook<4> book;
+  EXPECT_EQ(book.buildFromSnapshot(snapshotOf(orders)), OrderStatus::Ok);
+
+  const Orders held{orders[0], orders[1]};
+  EXPECT_TRUE(CompareL3Snapshots{}(book.exportSnapshot(), snapshotOf(held)));
+  EXPECT_EQ(book.bestBid(), Price::fromRaw(50));
+}
+
+// The book after a refusal goes on exactly like a copy taken before it.
+TEST(L3OrderBookTest, ARefusedSnapshotLeavesNoTraceInAnyBook)
+{
+  const Quantity qty = Quantity::fromRaw(7);
+  const auto filled = [&qty](std::initializer_list<OrderId> removed)
+  {
+    L3OrderBook<4> book;
+    EXPECT_EQ(book.addOrder(1, Price::fromRaw(50), qty, Side::BUY), OrderStatus::Ok);
+    EXPECT_EQ(book.addOrder(2, Price::fromRaw(49), qty, Side::BUY), OrderStatus::Ok);
+    EXPECT_EQ(book.addOrder(3, Price::fromRaw(60), qty, Side::SELL), OrderStatus::Ok);
+    EXPECT_EQ(book.addOrder(4, Price::fromRaw(50), qty, Side::BUY), OrderStatus::Ok);
+    for (const OrderId id : removed)
+    {
+      EXPECT_EQ(book.removeOrder(id), OrderStatus::Ok);
+    }
+    return book;
+  };
+  const std::vector<std::pair<std::string, L3OrderBook<4>>> books{
+      {"never used", L3OrderBook<4>{}},
+      {"full", filled({})},
+      {"without the first order", filled({1})},
+      {"without its best bids", filled({4, 1})},
+      {"without its asks", filled({3})},
+      {"emptied", filled({2, 1, 4, 3})},
+  };
+
+  const OrderSnapshot same{77, Price::fromRaw(20), qty, Side::BUY};
+  const std::vector<std::pair<std::string, Orders>> tooLong{
+      {"one too many", risingBids(5)},
+      {"many times the capacity", risingBids(50)},
+      {"one id repeated", {same, same, same, same, same}},
+      {"one repeated id among others",
+       {{1, Price::fromRaw(50), qty, Side::BUY},
+        {2, Price::fromRaw(49), qty, Side::BUY},
+        {3, Price::fromRaw(60), qty, Side::SELL},
+        {4, Price::fromRaw(50), qty, Side::BUY},
+        {4, Price::fromRaw(50), qty, Side::BUY}}},
+  };
+
+  for (const auto& [bookName, before] : books)
+  {
+    for (const auto& [listName, orders] : tooLong)
+    {
+      SCOPED_TRACE("book: " + bookName + ", snapshot: " + listName);
+      L3OrderBook<4> expected = before;
+      L3OrderBook<4> actual = before;
+      ASSERT_EQ(actual.buildFromSnapshot(snapshotOf(orders)), OrderStatus::NoCapacity);
+      ASSERT_EQ(difference(actual, expected), "");
+
+      const auto step = [&](const std::string& name, const auto& change)
+      {
+        EXPECT_EQ(change(actual), change(expected)) << name;
+        EXPECT_EQ(difference(actual, expected), "") << name;
+      };
+      for (const OrderId id : {1, 2, 3, 4, 77, 1000})
+      {
+        step("modify " + std::to_string(id), [id](auto& book)
+             { return book.modifyOrder(id, Quantity::fromRaw(static_cast<std::int64_t>(id) + 1)); });
+      }
+      for (const OrderId id : {1000, 77, 5, 6, 7})
+      {
+        step("add " + std::to_string(id), [&](auto& book)
+             { return book.addOrder(id, Price::fromRaw(48), qty, id % 2 == 0 ? Side::BUY : Side::SELL); });
+      }
+      for (const OrderId id : {3, 1000, 2, 77, 1, 4, 5, 6})
+      {
+        step("remove " + std::to_string(id), [id](auto& book)
+             { return book.removeOrder(id); });
+        step("add after the remove of " + std::to_string(id), [&](auto& book)
+             { return book.addOrder(id + 5000, Price::fromRaw(47), qty, Side::SELL); });
+      }
+
+      // The next snapshot that fits is taken as usual.
+      ASSERT_EQ(actual.buildFromSnapshot(snapshotOf(risingBids(4))), OrderStatus::Ok);
+      EXPECT_TRUE(CompareL3Snapshots{}(actual.exportSnapshot(), snapshotOf(risingBids(4))));
+    }
+  }
+}
+
+TEST(L3OrderBookTest, ARepeatedIdInAFullSnapshotFitsAndLeavesAPlace)
+{
+  const Quantity qty = Quantity::fromRaw(7);
+  Orders orders = risingBids(4);
+  orders[2].id = orders[0].id;
+  L3OrderBook<4> book;
+  ASSERT_EQ(book.buildFromSnapshot(snapshotOf(orders)), OrderStatus::Ok);
+
+  EXPECT_TRUE(Contents(book.exportSnapshot().orders_) == Contents({orders[0], orders[1], orders[3]}));
+  EXPECT_EQ(book.addOrder(1, Price::fromRaw(5), qty, Side::BUY), OrderStatus::Ok);
+  EXPECT_EQ(book.addOrder(2, Price::fromRaw(5), qty, Side::BUY), OrderStatus::NoCapacity);
+}
+
+TEST(L3OrderBookTest, TheDefaultBookTakesAFullSnapshotAndRefusesOneMore)
+{
+  constexpr std::size_t kMaxOrders = 8192;
+  auto book = std::make_unique<L3OrderBook<>>();
+  ASSERT_EQ(book->buildFromSnapshot(snapshotOf(risingBids(kMaxOrders))), OrderStatus::Ok);
+  EXPECT_EQ(book->exportSnapshot().orders_.size(), kMaxOrders);
+  EXPECT_EQ(book->bestBid(), Price::fromRaw(static_cast<std::int64_t>(10 + kMaxOrders - 1)));
+
+  ASSERT_EQ(book->removeOrder(1000), OrderStatus::Ok);
+  const L3Snapshot held = book->exportSnapshot();
+  for (const std::size_t count : {kMaxOrders + 1, std::size_t{10'000}})
+  {
+    EXPECT_EQ(book->buildFromSnapshot(snapshotOf(risingBids(count))), OrderStatus::NoCapacity) << count;
+    EXPECT_TRUE(CompareL3Snapshots{}(book->exportSnapshot(), held)) << count;
+  }
 }
 
 // bestBid and bestAsk with a cold cache read levels from the front until they
@@ -1061,7 +1300,7 @@ TEST(L3OrderBookTest, LevelsAreCountedAndTakeTheFirstFreePlace)
     EXPECT_EQ(places(), (Places{0, 1, 2}));
     EXPECT_EQ(count(), 3u);
 
-    book.buildFromSnapshot(book.exportSnapshot());
+    ASSERT_EQ(book.buildFromSnapshot(book.exportSnapshot()), OrderStatus::Ok);
     EXPECT_EQ(places(), (Places{0, 1, 2}));
     EXPECT_EQ(count(), 3u);
   }

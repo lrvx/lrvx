@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 import lrvx  # noqa: E402
 import lrvx.ccxt  # noqa: E402
+from lrvx import _ccxt_triggers  # noqa: E402
 from lrvx.ccxt import CcxtBroker  # noqa: E402
 from support.fake_ccxt import (  # noqa: E402
     CLIENT_ID_FORMS, BadResponse, ExchangeError, InsufficientFunds, ListingExchange, NetworkError,
@@ -94,6 +95,38 @@ class Listener(lrvx.Strategy):
             self.reasons.append(event.reject_reason)
 
 
+class OwnRequests(CcxtBroker):
+    """A broker whose user places the stops, take-profits and trailing stops it has
+    no request for, by a name the exchange itself has for the trigger or the distance.
+    They go out as ``stop_market`` and so on, with that name in the params."""
+
+    always = False
+
+    def order_params(self, ccxt_sym, sig):
+        params = super().order_params(ccxt_sym, sig)
+        kind, market = sig.order_type.upper(), self._market(ccxt_sym)
+        try:
+            if self.always and kind not in ("MARKET", "LIMIT", "CLOSE_POSITION"):
+                raise _ccxt_triggers.TriggerRefused
+            if kind == "TRAILING_STOP":
+                _ccxt_triggers.trailing(market, sig.side, sig.quantity, params, params)
+            elif "stopPrice" in params:
+                _ccxt_triggers.placement(market, _ccxt_triggers.Trigger(
+                    sig.side, kind.startswith(("TP", "TAKE_PROFIT")), params["stopPrice"],
+                    sig.price if kind.endswith("LIMIT") else None,
+                    bool(params.get("reduceOnly"))), params)
+        except _ccxt_triggers.TriggerRefused:
+            name = "callbackRatio" if kind == "TRAILING_STOP" else "triggerPx"
+            params[name] = params.get("stopPrice", 5.0)
+        return params
+
+
+class OwnStops(OwnRequests):
+    """The same with every one of them, whatever requests the broker has."""
+
+    always = True
+
+
 class ClosedSpy:
     """The broker's runner, with order_closed calls written down."""
 
@@ -112,7 +145,7 @@ class ClosedSpy:
 class Session:
     """A broker that runs, with one strategy on every symbol of the exchange."""
 
-    def __init__(self, exchange_id, exchange, *, broker_class=CcxtBroker, on_error=None,
+    def __init__(self, exchange_id, exchange, *, broker_class=OwnRequests, on_error=None,
                  **options):
         self.exchange = exchange
         self.errors = []
@@ -130,6 +163,7 @@ class Session:
     async def play(self, script):
         self.symbols = {name: await self.broker.add_symbol(name)
                         for name in self.exchange.markets}
+        self.first = next(iter(self.symbols))
         self.strategy = Listener(list(self.symbols.values()))
         self.broker.add_strategy(self.strategy)
         self.run = asyncio.create_task(self.broker.run(streams=("trades",), reconcile=False))
@@ -202,7 +236,7 @@ class Session:
         order = await (self.buy() if emit is None else self.send(emit))
         self.exchange.loses = None
         if what != "the id":
-            assert self.problems() == [TIMED_OUT], "the error is told at once"
+            assert self.problems() == [(self.first, TIMED_OUT[1])], "the error is told at once"
         return order
 
     def news(self):
@@ -226,7 +260,7 @@ class Session:
         problems = self.problems()
         [(where, text)] = [e for e in problems if "not known" in e[1]]
         assert [e for e in problems if "not known" not in e[1]] == list(besides)
-        assert where == BTC
+        assert where == self.first
         for part in (f"order {order} ", "POST timed out", "position may differ"):
             assert part in text
         assert [oid for oid in self.exchange.orders if oid in text] == list(alike)
@@ -977,6 +1011,7 @@ CONDITIONAL = {
 }
 STOP, TRAILING = CONDITIONAL["stop_market"], CONDITIONAL["trailing_stop"]
 each_conditional = pytest.mark.parametrize("emit", CONDITIONAL.values(), ids=CONDITIONAL)
+BY_LEVEL = {name: emit for name, emit in CONDITIONAL.items() if "trailing" not in name}
 
 
 @pytest.mark.parametrize("exchange_id", ["binance", "mexc", "okx", "gate"])
@@ -990,7 +1025,7 @@ def test_a_conditional_order_is_found_in_the_list_that_has_it(exchange_id, trigg
 
     async def script(s):
         order = await s.lose("the answer", emit)
-        if exchange_id != "binance" and x.orders["100"]["type"] == "trailing_stop_market":
+        if exchange_id != "binance" and "100" in x.trailing:
             await s.at(30)
             s.hears_that_it_is_unknown(order, alike=["100"])
             return
@@ -1055,7 +1090,7 @@ def test_okx_is_told_the_type_of_the_stops_to_list(exchange_id):
         await s.at(30)
         assert s.news() == [(order, "REJECTED")]
         assert x.listed == [(name, BTC, kind) for name in ALL_LISTS
-                            for kind in ({}, {"trigger": True, "ordType": "trigger"})] * 5
+                            for kind in ({}, {"trigger": True, "ordType": "conditional"})] * 5
 
     play(script, exchange_id, x)
 
@@ -1079,7 +1114,7 @@ STOP_LOSS, TAKE_PROFIT = {"stopLossPrice": 95.0}, {"takeProfitPrice": 120.0}
 @pytest.mark.parametrize("own, kind", [
     (STOP_LOSS, "conditional"), (TAKE_PROFIT, "conditional"),
     ({**STOP_LOSS, **TAKE_PROFIT}, "oco"),
-    ({"stopPrice": 95.0}, "trigger"), ({"triggerPrice": 95.0}, "trigger"),
+    ({"triggerPrice": 95.0}, "trigger"),
     ({"triggerPrice": 95.0, **STOP_LOSS}, "trigger"),
     ({"stopPrice": 95.0, **TAKE_PROFIT}, "trigger"),
     ({"triggerPrice": None, **STOP_LOSS, "takeProfitPrice": None}, "conditional"),
@@ -1097,7 +1132,10 @@ def test_an_order_with_a_trigger_of_the_users_is_found_on_okx(exchange_id, emit,
 
     async def script(s):
         order = await s.lose("the answer", emit)
-        assert x.params == [("create", "100", own)]
+        [(_, _, params)] = x.params
+        assert {key: value for key, value in params.items()
+                if key != "tdMode" and value is not None} == {
+                    key: value for key, value in own.items() if value is not None}
         await s.at(1)
         assert s.news() == [(order, "ACCEPTED")]
 
@@ -1235,7 +1273,7 @@ def test_an_order_that_shows_one_of_its_two_triggers_may_be_ours():
 
     async def script(s):
         order = await s.lose("the answer", STOP)
-        x.orders["100"].update(stopLossPrice=None)
+        x.orders["100"].update(stopLossPrice=None, triggerPrice=None, stopPrice=None)
         await s.at(30)
         s.hears_that_it_is_unknown(order, alike=["100"])
 
@@ -1257,7 +1295,7 @@ def test_an_order_with_no_value_for_the_trigger_is_not_a_stop():
 
 @pytest.mark.parametrize("trigger", [True, False], ids=["stops apart", "one list"])
 @pytest.mark.parametrize("own", [STOP_LOSS, TAKE_PROFIT], ids=str)
-@pytest.mark.parametrize("exchange_id", ["bitget", "bybit", "mexc", "gate"])
+@pytest.mark.parametrize("exchange_id", ["bitget", "bybit", "mexc"])
 def test_a_stop_loss_may_be_in_a_list_that_is_not_known(exchange_id, own, trigger):
     x = ListingExchange(BTC)
     x.apart = {"trigger": trigger, "trailing": False}
@@ -1270,8 +1308,11 @@ def test_a_stop_loss_may_be_in_a_list_that_is_not_known(exchange_id, own, trigge
     play(script, exchange_id, x, broker_class=sending(**own))
 
 
-@pytest.mark.parametrize("exchange_id", ["binance", "binanceusdm"])
-def test_binance_has_a_stop_loss_among_the_stops(exchange_id):
+@pytest.mark.parametrize("exchange_id", [
+    "aster", "binance", "binancecoinm", "binanceus", "binanceusdm", "bitvavo", "bydfi", "coinbase",
+    "cryptocom", "deribit", "derive", "extended", "gate", "gateeu", "hyperliquid", "kraken",
+    "krakenfutures", "kucoin", "lighter", "myokx", "nado", "okcoin", "okx", "okxus"])
+def test_a_stop_loss_is_known_to_be_among_the_stops(exchange_id):
     x = ListingExchange(BTC)
     x.apart = {"trigger": True, "trailing": False}
 
@@ -1280,7 +1321,66 @@ def test_binance_has_a_stop_loss_among_the_stops(exchange_id):
         await s.at(30)
         assert s.news() == [(order, "REJECTED")] and s.closed == [order]
 
-    play(script, exchange_id, x, broker_class=sending(**STOP_LOSS))
+    broker_class = sending(**STOP_LOSS)
+    if exchange_id == "lighter":  # ccxt wants a price there
+        broker_class._place_stop_market = _in_a_method_of_the_user
+    play(script, exchange_id, x, broker_class=broker_class)
+
+
+@pytest.mark.parametrize("apart", [True, False])
+@pytest.mark.parametrize("exchange_id", ["kucoin", "kucoinfutures"])
+def test_a_stop_of_a_unified_account_of_kucoin_may_be_in_no_list(exchange_id, apart):
+    x = ListingExchange(BTC)
+    x.apart = {"trigger": apart, "trailing": False}
+
+    async def unified():
+        return True
+    x.is_uta_enabled = unified
+
+    async def script(s):
+        order = await s.lose("the order", STOP)
+        await s.at(30)
+        s.hears_that_it_is_unknown(order)
+        assert {str(params) for _, _, params in x.listed} == {"{}"}
+
+    play(script, exchange_id, x)
+
+
+@pytest.mark.parametrize("lost", ["the answer", "the order"])
+@pytest.mark.parametrize("emit", BY_LEVEL.values(), ids=BY_LEVEL)
+def test_a_stop_of_the_contracts_of_htx_is_among_the_stop_losses(emit, lost):
+    class Htx(ListingExchange):
+        def _is_shown(self, name, symbol, params, order):
+            return (bool((params or {}).get("stopLossTakeProfit"))
+                    and order["status"] == "open" and name == "fetchOpenOrders")
+
+    x = Htx(BTC_SWAP)
+    x.apart = {"trigger": True, "trailing": True}
+
+    async def script(s):
+        order = await s.lose(lost, emit)
+        await s.at(1 if lost == "the answer" else 30)
+        assert s.news() == [(order, "ACCEPTED" if lost == "the answer" else "REJECTED")]
+
+    play(script, "htx", x, broker_class=CcxtBroker)
+
+
+def test_what_ccxt_writes_into_the_params_is_not_what_was_asked():
+    class Weex(ListingExchange):
+        async def create_order(self, symbol, type_, side, amount, price=None, params=None):
+            if params.get("stopLossPrice") is not None:
+                params["triggerPrice"] = str(params["stopLossPrice"])
+            return await super().create_order(symbol, type_, side, amount, price, params)
+
+    x = Weex(BTC_SWAP)
+    x.apart = {"trigger": True, "trailing": False}
+
+    async def script(s):
+        order = await s.lose("the order", STOP)
+        await s.at(30)
+        s.hears_that_it_is_unknown(order)
+
+    play(script, "weex", x, broker_class=with_params({"reduceOnly": True}))
 
 
 @everywhere
@@ -1604,8 +1704,8 @@ def test_the_names_of_orders_that_are_not_lost_are_not_kept(broker_class):
 # ── the client order id ──────────────────────────────────────────────
 
 # Exchanges the broker sends no id to, as it knows no rule for it.
-NOT_NAMED = ["mexc", "gateio", "bingx", "bitfinex", "bitmex", "bitstamp", "coinbaseadvanced",
-             "coinbaseexchange", "cryptocom", "deribit", "huobi", "an exchange of my own"]
+NOT_NAMED = ["mexc", "bingx", "bitfinex", "bitmex", "bitstamp", "coinbaseexchange", "cryptocom",
+             "deribit", "an exchange of my own"]
 
 
 def ids_sent(x):
@@ -1632,12 +1732,27 @@ def test_every_order_gets_an_id_of_its_own_in_the_form_of_the_exchange(exchange_
         s.news()
 
     play(script, exchange_id, x)
-    if exchange_id == "coinbase":  # ccxt sends this one, and drops the other
+    if exchange_id.startswith("coinbase"):  # ccxt sends this one, and drops the other
         for _, _, params in x.params:
             assert params.pop("client_order_id") == params["clientOrderId"]
     assert [without_client_id(params, exchange_id) for _, _, params in x.params] == [
         {}, {"timeInForce": "IOC"}, {}, {}]
     assert len(set(ids_sent(x))) == 4
+
+
+async def _in_a_method_of_the_user(self, sym, side, sig):
+    self._track_order(sym, sig, await self.exchange.create_order(
+        sym, sig.order_type, side, sig.quantity, sig.price or None, self._params_of(sym, sig)))
+
+
+class OwnTakeProfits(OwnRequests):
+    """A user who places the take-profits with a method of their own."""
+
+    _place_tp_market = _place_tp_limit = _in_a_method_of_the_user
+
+
+class OwnStopMarkets(OwnRequests):
+    _place_stop_market = _in_a_method_of_the_user
 
 
 @pytest.mark.parametrize("exchange_id", CLIENT_ID_FORMS)
@@ -1649,9 +1764,11 @@ def test_conditional_orders_get_an_id_where_the_exchange_gives_it_back(exchange_
         await s.send(emit)
         s.news()
 
-    play(script, exchange_id, x)
+    # The words of OwnRequests make a stop of a take-profit there.
+    play(script, exchange_id, x, broker_class=OwnTakeProfits if exchange_id in (
+        "krakenfutures", "whitebit") else OwnRequests)
     [(_, _, params)] = x.params
-    if exchange_id in ("okx", "okxus", "myokx", "gate", "gateeu"):
+    if exchange_id in ("okx", "okxus", "myokx", "gate", "gateeu", "gateio"):
         assert not {"clientOrderId", "text", "clOrdId"} & set(params)
     else:
         without_client_id(params, exchange_id)
@@ -1668,9 +1785,13 @@ def test_the_other_exchanges_get_no_id(exchange_id):
         await s.send(STOP)
         s.news()
 
-    play(script, exchange_id, x)
-    assert [params for _, _, params in x.params] == [
-        None, None, {"timeInForce": "IOC"}, {"stopPrice": 95.0}]
+    # Bitstamp has no stops on spot.
+    play(script, exchange_id, x,
+         broker_class=OwnStopMarkets if exchange_id == "bitstamp" else OwnRequests)
+    assert [params for _, _, params in x.params][:3] == [None, None, {"timeInForce": "IOC"}]
+    [stop] = [params for _, _, params in x.params][3:]
+    assert 95.0 in stop.values()
+    assert not {"clientOrderId", "text", "clOrdId", "clientOid"} & set(stop)
 
 
 @pytest.mark.parametrize("emit", [lambda s: s.limit_buy(99.0, 1.0), STOP], ids=["limit", "stop"])

@@ -30,6 +30,25 @@ size_t writeCallback(char* ptr, size_t size, size_t nmemb, void* userdata)
   return size * nmemb;
 }
 
+// The body of a POST, handed to libcurl once. There is deliberately no seek
+// callback: libcurl can only repeat a request whose body it can rewind.
+struct BodyReader
+{
+  std::string_view rest;
+  bool isTaken{false};
+};
+
+size_t readCallback(char* out, size_t size, size_t nmemb, void* userdata)
+{
+  auto* body = static_cast<BodyReader*>(userdata);
+  body->isTaken = true;
+  const size_t n = body->rest.copy(out, size * nmemb);
+  body->rest.remove_prefix(n);
+  return n;
+}
+
+std::string notSent(std::string_view why) { return std::string(kRequestNotSent).append(why); }
+
 // The completion callbacks run on a sender thread, inside curl_easy_perform's
 // stack frame. Every caller in this codebase parses the response with simdjson
 // in "exceptions on" mode (the default), and none of the five REST callbacks
@@ -133,7 +152,7 @@ void CurlTransport::stop()
   }
   for (auto& req : leftovers)
   {
-    invokeSafely(req.onError, "Transport stopped before the request was sent", "onError");
+    invokeSafely(req.onError, notSent("Transport stopped"), "onError");
   }
 }
 
@@ -142,7 +161,16 @@ void CurlTransport::post(std::string_view url, std::string_view body,
                          MoveOnlyFunction<void(std::string_view)> onSuccess,
                          MoveOnlyFunction<void(std::string_view)> onError)
 {
-  submit(url, body, headers, std::move(onSuccess), std::move(onError),
+  submit(false, url, body, headers, std::move(onSuccess), std::move(onError),
+         _timeoutConfig.connectTimeoutMs, _timeoutConfig.requestTimeoutMs);
+}
+
+void CurlTransport::get(std::string_view url,
+                        const std::vector<std::pair<std::string_view, std::string_view>>& headers,
+                        MoveOnlyFunction<void(std::string_view)> onSuccess,
+                        MoveOnlyFunction<void(std::string_view)> onError)
+{
+  submit(true, url, {}, headers, std::move(onSuccess), std::move(onError),
          _timeoutConfig.connectTimeoutMs, _timeoutConfig.requestTimeoutMs);
 }
 
@@ -152,17 +180,18 @@ void CurlTransport::postWithTimeout(
     MoveOnlyFunction<void(std::string_view)> onSuccess,
     MoveOnlyFunction<void(std::string_view)> onError, int requestTimeoutMs)
 {
-  submit(url, body, headers, std::move(onSuccess), std::move(onError),
+  submit(false, url, body, headers, std::move(onSuccess), std::move(onError),
          _timeoutConfig.connectTimeoutMs, requestTimeoutMs);
 }
 
 void CurlTransport::submit(
-    std::string_view url, std::string_view body,
+    bool isGet, std::string_view url, std::string_view body,
     const std::vector<std::pair<std::string_view, std::string_view>>& headers,
     MoveOnlyFunction<void(std::string_view)> onSuccess,
     MoveOnlyFunction<void(std::string_view)> onError, long connectTimeoutMs, long requestTimeoutMs)
 {
   Request req;
+  req.isGet = isGet;
   req.url.assign(url);
   req.body.assign(body);
   req.headers.reserve(headers.size());
@@ -180,7 +209,7 @@ void CurlTransport::submit(
     if (_stopping)
     {
       lk.unlock();
-      invokeSafely(req.onError, "Transport is stopped", "onError");
+      invokeSafely(req.onError, notSent("Transport is stopped"), "onError");
       return;
     }
     if (_queue.size() >= _dispatchConfig.maxQueueDepth)
@@ -188,7 +217,7 @@ void CurlTransport::submit(
       lk.unlock();
       LRVX_LOG_ERROR("[CurlTransport] send queue full (" << _dispatchConfig.maxQueueDepth
                                                          << "), refusing request to " << req.url);
-      invokeSafely(req.onError, "Transport send queue is full", "onError");
+      invokeSafely(req.onError, notSent("Transport send queue is full"), "onError");
       return;
     }
     _queue.push_back(std::move(req));
@@ -225,15 +254,20 @@ void CurlTransport::perform(Request& req)
   CURL* h = _pool.acquire();
   if (!h)
   {
-    invokeSafely(req.onError, "Connection pool exhausted or timeout", "onError");
+    invokeSafely(req.onError, notSent("Connection pool exhausted or timeout"), "onError");
     return;
   }
   curl_easy_reset(h);
 
   curl_easy_setopt(h, CURLOPT_URL, req.url.c_str());
-  curl_easy_setopt(h, CURLOPT_POST, 1L);
-  curl_easy_setopt(h, CURLOPT_POSTFIELDS, req.body.c_str());
-  curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE, static_cast<long>(req.body.size()));
+  BodyReader body{.rest = req.body};
+  if (!req.isGet)
+  {
+    curl_easy_setopt(h, CURLOPT_POST, 1L);
+    curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(req.body.size()));
+    curl_easy_setopt(h, CURLOPT_READFUNCTION, readCallback);
+    curl_easy_setopt(h, CURLOPT_READDATA, &body);
+  }
 
   // Millisecond timeouts, as the configuration and postWithTimeout() have
   // always claimed to take: the second-resolution options truncated 1500 ms to
@@ -247,7 +281,10 @@ void CurlTransport::perform(Request& req)
 
   // Connection reuse
   curl_easy_setopt(h, CURLOPT_FORBID_REUSE, 0L);
-  curl_easy_setopt(h, CURLOPT_FRESH_CONNECT, 0L);
+  // libcurl sends a request again when a kept connection turns out to be closed.
+  // A POST with a body is safe: readCallback gives the body out once. An empty
+  // one is never read, so it goes on a connection of its own.
+  curl_easy_setopt(h, CURLOPT_FRESH_CONNECT, !req.isGet && req.body.empty() ? 1L : 0L);
   curl_easy_setopt(h, CURLOPT_TCP_KEEPALIVE, 1L);
   curl_easy_setopt(h, CURLOPT_TCP_KEEPIDLE, 30L);
   curl_easy_setopt(h, CURLOPT_TCP_KEEPINTVL, 15L);
@@ -304,7 +341,14 @@ void CurlTransport::perform(Request& req)
   }
   else
   {
-    invokeSafely(req.onError, curl_easy_strerror(res), "onError");
+    // A POST whose body libcurl never asked for did not reach the venue whole.
+    // CURLINFO_REQUEST_SIZE cannot tell: it stays 0 after a timeout.
+    const bool isUnsent = !req.body.empty() && !body.isTaken;
+    // libcurl's own words for a repeat it could not make are about a local file.
+    const bool isRepeatRefused = res == CURLE_READ_ERROR || res == CURLE_SEND_FAIL_REWIND;
+    const char* why =
+        isRepeatRefused ? "The connection was closed without an answer" : curl_easy_strerror(res);
+    invokeSafely(req.onError, isUnsent ? notSent(why) : std::string(why), "onError");
   }
 }
 

@@ -18,6 +18,7 @@
 #include <lrvx/connector/abstract_exchange_connector.h>
 #include <lrvx/engine/symbol_registry.h>
 #include <lrvx/execution/bus/order_execution_bus.h>
+#include <lrvx/execution/order_tracker.h>
 #include <lrvx/log/abstract_logger.h>
 #include <lrvx/net/abstract_websocket_client.h>
 
@@ -109,6 +110,12 @@ class BybitExchangeConnector : public IExchangeConnector
 
   std::string exchangeId() const override { return "bybit"; }
 
+  // The tracker the order executor was built with, set before start(). The
+  // private stream reports fills and the ends of orders to it. Without this the
+  // tracker holds every order as live, and once it is full the executor rejects
+  // new ones. Not owned.
+  void setOrderTracker(OrderTracker* tracker) { _orderTracker = tracker; }
+
   SymbolId resolveSymbolId(std::string_view symbol);
 
   // Reads every configured symbol's instrument info (see
@@ -172,13 +179,6 @@ class BybitExchangeConnector : public IExchangeConnector
   // stop() and built again by the next start().
   std::unique_ptr<IWebSocketClient> makePublicClient() const;
 
-  // Advances the per-order fill watermark to the venue's cumulative filled
-  // quantity and writes the increment into ev.fillQty. Returns false when a
-  // fill status brings no new quantity -- the same execution already reached
-  // the bus from the other private topic, and republishing it would double the
-  // position.
-  bool applyFillWatermark(OrderEvent& ev, Quantity cumulative);
-
   BybitConfig _config;
 
   BookUpdateBus* _bookUpdateBus;
@@ -226,8 +226,8 @@ class BybitExchangeConnector : public IExchangeConnector
   // (cumExecQty), the execution topic as a single fill. Publishing both booked
   // twice the quantity that actually traded, and the cumulative half left
   // OrderEvent::fillQty at zero. Both are the watermark's job; see
-  // FillWatermark.
-  FillWatermark _reportedFill;
+  // BasicFillWatermark. The key is the venue's orderId, which an amend keeps.
+  BasicFillWatermark<std::string> _reportedFill;
 
   InstrumentSpecTable _specs;
 
@@ -239,6 +239,7 @@ class BybitExchangeConnector : public IExchangeConnector
 
   pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY> _bookPool;
   OrderExecutionBus* _orderBus = nullptr;
+  OrderTracker* _orderTracker = nullptr;
   std::thread _pingThread;
 };
 

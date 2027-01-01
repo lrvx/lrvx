@@ -12,6 +12,7 @@
 #include <lrvx/common.h>
 #include <lrvx/execution/events/order_event.h>
 #include <lrvx/execution/order.h>
+#include <lrvx/execution/order_tracker.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -28,6 +29,19 @@
 
 namespace lrvx
 {
+
+// An order as HyperliquidOrderLedger knows it. `key` is what the ledger's calls
+// take. It is the order's engine id, except for an order that replaced another
+// one under the engine id the two share: the venue has two orders then, and what
+// it reports of one must not count for the other.
+struct HyperliquidLedgerOrder : Order
+{
+  HyperliquidLedgerOrder() = default;
+  explicit HyperliquidLedgerOrder(const Order& order) : Order(order), key(order.id) {}
+  HyperliquidLedgerOrder(const Order& order, OrderId orderKey) : Order(order), key(orderKey) {}
+
+  OrderId key{};
+};
 
 // State the order executor and the user stream share about orders this process
 // sent to Hyperliquid.
@@ -63,25 +77,35 @@ class HyperliquidOrderLedger
                                   size_t maxFinished = 250'000,
                                   std::chrono::milliseconds turnWait = kDefaultTurnWait);
 
-  // Registers an order about to be sent under this cloid. Returns false,
-  // changing nothing, when the cloid or order id is already registered or the
-  // id is reserved by a pending replacement.
+  // Registers an order about to be sent under this cloid and returns its key.
+  // Returns nullopt, changing nothing, when the cloid or order id is already
+  // registered or the id is reserved by a pending replacement. The id of an
+  // order that ended REJECTED is free: it names the new order from here on, and
+  // reused() tells a late report about the earlier one from a report about it.
+  std::optional<OrderId> registerOrder(std::string_view cloid, const Order& order);
+
+  // The order the engine id names now: of those a modify left under one id, the
+  // last one the venue is known to have placed.
+  std::optional<HyperliquidLedgerOrder> findById(OrderId id) const;
+  // The engine id of the order under the key; the key itself when the ledger
+  // does not know it.
+  OrderId idOf(OrderId key) const;
+  // Empty for an unknown order.
+  std::string cloidOf(OrderId key) const;
+
+  // True when the key names another order by now than the one sent under this
+  // cloid: that one ended REJECTED and its id was registered again.
+  bool reused(OrderId key, std::string_view cloid) const;
+
+  // Binds a venue oid to the order sent under cloid. True when the oid is that
+  // order's afterwards, so rebinding its own oid returns true. Returns false,
+  // changing nothing, when the cloid is unknown or the oid is bound to another
+  // order.
   //
-  // inTracker false means the OrderTracker does not hold the order yet (the
-  // executor inserts it once the venue names the oid, and the stream can
-  // report a fill before that). Its increments then say tracked = false, and
-  // track() hands their total over.
-  bool registerOrder(std::string_view cloid, const Order& order, bool inTracker = true);
-
-  // The order is now in the tracker. Returns the quantity published while it
-  // was untracked, for the caller to add to the tracker; zero when it was
-  // already tracked or is unknown. Decided under the lock, so every published
-  // quantity reaches the tracker exactly once.
-  Quantity track(OrderId id);
-
-  // Binds a venue oid to the order sent under cloid. Returns false, changing
-  // nothing, when the cloid is unknown or the oid is bound to another order.
-  // Rebinding the order's own oid returns true.
+  // An order modified before its own oid was heard still waits for it. The oid
+  // then goes to the earliest such order under the cloid, except that the venue
+  // hands out growing oids: one above a later order's own is not an earlier
+  // order's. Returns false when it went to an order the cloid no longer names.
   //
   // A modify gives the order a new oid under the same cloid, and the stream can
   // report it before the modify's answer arrives. So while a replacement is
@@ -91,29 +115,43 @@ class HyperliquidOrderLedger
   // modify. An order with no oid yet binds the first oid it sees to itself.
   bool bindOid(std::string_view cloid, uint64_t oid);
 
+  // How many orders a new oid under the cloid can be of: those still waiting
+  // for their first, and the replacement of a modify in flight.
+  size_t possibleOwners(std::string_view cloid, uint64_t oid) const;
+
+  // Binds an oid the venue's answer to this very order names. Unlike a bind by
+  // cloid it never settles a replace, and it holds for an order whose cloid a
+  // modify has handed on already. Returns false, changing nothing, when the
+  // order is unknown or the oid is bound to another one.
+  bool bindOwnOid(OrderId key, uint64_t oid);
+
   // The oid most recently bound to the order; nullopt when none is or the
   // order is unknown.
-  std::optional<uint64_t> oidOf(OrderId id) const;
+  std::optional<uint64_t> oidOf(OrderId key) const;
 
-  // A modify is about to be sent for the cloid's order. Until it is settled
-  // (commitReplace, abortReplace, or a bind of the new oid) the cloid still
-  // names the old order and replacement.id is reserved: knows() is true for it
-  // and registerOrder refuses it. The replacement starts untracked (see
-  // registerOrder). Returns false, changing nothing, when the cloid is unknown,
-  // its order has completed, a replacement is already pending, or
-  // replacement.id is registered or reserved.
-  bool beginReplace(std::string_view cloid, const Order& replacement);
+  // A modify is about to be sent for the cloid's order. The replacement takes
+  // an engine id of its own or keeps the one of `old`. Returns its key. Until
+  // the modify is settled (commitReplace, abortReplace, or a bind of the new
+  // oid) the cloid and the engine id still name the old order, and the key is
+  // reserved: knows() is true for it and registerOrder refuses it. Returns
+  // nullopt, changing nothing, when the cloid does not name `old` (another
+  // replacement may have taken it over since the caller looked), `old` has
+  // completed, a replacement is already pending, or another order than `old`
+  // has replacement.id registered or reserved.
+  std::optional<OrderId> beginReplace(std::string_view cloid, OrderId old,
+                                      const Order& replacement);
 
   // The modify succeeded: the pending replacement takes over the cloid as in
-  // replaceOrder. Returns false when nothing was pending (a bind already
-  // committed it, or none was begun).
-  bool commitReplace(std::string_view cloid, Clock::time_point now = Clock::now());
+  // replaceOrder. Returns false when that replacement is not the pending one: a
+  // bind already committed it, and the next modify may be pending by now.
+  bool commitReplace(std::string_view cloid, OrderId replacement,
+                     Clock::time_point now = Clock::now());
 
   // The modify was refused or its answer never came. The replacement is
   // dropped, its id is free again, and the old order refuses new oids from now
-  // on. Returns false when nothing was pending, including when a bind already
-  // committed the replacement.
-  bool abortReplace(std::string_view cloid);
+  // on. Returns false when that replacement is not the pending one, as in
+  // commitReplace.
+  bool abortReplace(std::string_view cloid, OrderId replacement);
 
   // beginReplace and commitReplace in one step, for a caller that has already
   // put the replacement in the tracker.
@@ -122,17 +160,32 @@ class HyperliquidOrderLedger
   // and keeps its oids, so late fills under them still resolve to it. The cloid
   // resolves to the replacement, whose published total starts at zero. Returns
   // false, changing nothing, when the cloid is unknown, a replacement is
-  // pending, or replacement.id is registered or reserved.
+  // pending, or another order than the cloid's has replacement.id registered or
+  // reserved.
   bool replaceOrder(std::string_view cloid, const Order& replacement,
                     Clock::time_point now = Clock::now());
 
-  // True for an order held live or remembered, or an id reserved by a pending
+  // True for an order held live or remembered, or a key reserved by a pending
   // replacement.
-  bool knows(OrderId id) const;
+  bool knows(OrderId key) const;
+
+  // True when a replace begun and neither committed nor aborted names the key,
+  // as the old order or as the replacement.
+  bool replacePending(OrderId key) const;
+
+  // The venue confirmed a cancel by cloid, asked for `key`. Returns the order it
+  // ended: the one the cloid names now, or `key` for a cloid that is not
+  // registered. nullopt while a replacement is pending: either of the two may
+  // have been live, and canceled() names the one that was once the replace is
+  // settled.
+  std::optional<OrderId> cancelConfirmed(OrderId key, std::string_view cloid);
+
+  // True when a cancel by cloid is known to have ended the order.
+  bool canceled(OrderId key) const;
 
   // True when a modify replaced the order. The venue reports it canceled, but
   // only REPLACED and late fills are published for it.
-  bool replaced(OrderId id) const;
+  bool replaced(OrderId key) const;
 
   // REPLACED event for the old order of a committed modify. The commit claims
   // REPLACED as the old order's terminal status (unless another terminal was
@@ -145,22 +198,60 @@ class HyperliquidOrderLedger
   struct Replace
   {
     // filledQuantity is what was published for it at the commit.
-    Order order;
-    Order newOrder;
+    HyperliquidLedgerOrder order;
+    HyperliquidLedgerOrder newOrder;
     bool submitted{false};
   };
-  std::optional<Replace> takeReplace(OrderId oldId);
+  std::optional<Replace> takeReplace(OrderId oldKey);
+
+  // The modify's answer was lost and the venue did not tell what became of it.
+  // It stays pending: a bind of the new oid still commits it, and the order's
+  // own end says that it failed. Whoever completes the order calls
+  // takeFailedReplace after that, and so does the caller here, for an order
+  // that has ended already. It returns the modify once, aborted, for a
+  // REPLACE_REJECTED with kFailedReplace as the reason.
+  void leaveReplaceOpen(OrderId key, OrderId replacement);
+  std::optional<Replace> takeFailedReplace(OrderId key);
+  static constexpr const char* kFailedReplace =
+      "the venue did not carry the modify out: the order has ended";
+
+  // The tracker has one record for an engine id. It is about the order the id
+  // names once trackReplacement has put that order there; what the calls below
+  // are told of an earlier order under the id leaves it alone.
+
+  // Records a committed replace in the tracker: the old order as REPLACED, or
+  // its record handed to the replacement that keeps its id; the replacement
+  // under its cloid, with its oid if one is bound and what was published for it
+  // so far, canceled if its cancel was confirmed already. Does nothing for a
+  // replacement the tracker holds. oldId is the old order's engine id, and
+  // `replacement` the key of the new one.
+  // Whoever publishes the REPLACED calls it first, so a listener can cancel the
+  // replacement at once.
+  void trackReplacement(OrderTracker& tracker, OrderId oldId, OrderId replacement);
+
+  // Brings the tracker's filled quantity of the order up to what was published
+  // for it. Counts a fill that comes after the order's end as well, and none
+  // twice. Does nothing for an order the tracker does not hold yet:
+  // trackReplacement brings its fills along.
+  void trackFills(OrderTracker& tracker, OrderId key) const;
+
+  // Gives the tracker the order's oid, and with it the fills of an ended order,
+  // which the tracker takes only under an exchange id.
+  void trackOid(OrderTracker& tracker, OrderId key, uint64_t oid) const;
+
+  void trackCanceled(OrderTracker& tracker, OrderId key);
+  void trackRejected(OrderTracker& tracker, OrderId key, std::string_view reason) const;
 
   // The order as registered; its filledQuantity is not kept up to date
   // (published() is).
-  std::optional<Order> findByCloid(std::string_view cloid) const;
-  std::optional<Order> findByOid(uint64_t oid) const;
-  // By the oid when it is bound. Otherwise by the cloid, but only when that
-  // order has no oid yet, already has this oid, or oid is 0 (none given). An
-  // unknown nonzero oid never resolves to an order that has its own oid: it
-  // belongs to an evicted order, such as a replaced one, whose late fill must
-  // not count against the replacement that inherited the cloid.
-  std::optional<Order> find(std::string_view cloid, uint64_t oid) const;
+  std::optional<HyperliquidLedgerOrder> findByCloid(std::string_view cloid) const;
+  std::optional<HyperliquidLedgerOrder> findByOid(uint64_t oid) const;
+  // By the oid when it is bound. Otherwise by the cloid: the order it names
+  // when oid is 0 (none given), else the order bindOid would give the oid to as
+  // its first one. An unknown nonzero oid never resolves to an order that has
+  // its own oid: it belongs to an evicted order, such as a replaced one, whose
+  // late fill must not count against the replacement that inherited the cloid.
+  std::optional<HyperliquidLedgerOrder> find(std::string_view cloid, uint64_t oid) const;
 
   // What a report adds: one fill event to publish, and the order's filled
   // total after it.
@@ -171,8 +262,6 @@ class HyperliquidOrderLedger
     Quantity cumulative{};
     // cumulative reached the order's quantity.
     bool complete{false};
-    // False: the tracker does not hold the order yet, track() hands qty over.
-    bool tracked{true};
   };
 
   // The request's answer: totalSz filled in total at average avgPx. Returns
@@ -181,13 +270,13 @@ class HyperliquidOrderLedger
   // nothing was published before, or when that price would not be positive).
   // nullopt when it adds nothing, the order is unknown, or totalSz or avgPx is
   // not positive.
-  std::optional<Increment> onInlineTotal(OrderId id, Quantity totalSz, Price avgPx);
+  std::optional<Increment> onInlineTotal(OrderId key, Quantity totalSz, Price avgPx);
 
   // The stream: one fill of sz at px with trade id tid. Returns the part of
   // the stream's running total beyond what was published, at px. nullopt for a
   // repeated tid, a fill the answer already counted, an unknown order, or a
   // non-positive sz or px.
-  std::optional<Increment> onStreamFill(OrderId id, uint64_t tid, Quantity sz, Price px);
+  std::optional<Increment> onStreamFill(OrderId key, uint64_t tid, Quantity sz, Price px);
 
   // Both threads publish status events, so each claims a status before
   // publishing it, under the order's turn so the bus sees claim order. Per
@@ -206,7 +295,7 @@ class HyperliquidOrderLedger
   //  - fills are not status events and go out even after a terminal status.
   // A complete increment's publisher claims FILLED with it. False for an
   // unknown order.
-  bool claimStatus(OrderId id, OrderEventStatus status);
+  bool claimStatus(OrderId key, OrderEventStatus status);
 
   // An order's turn to claim and publish, so the other thread cannot publish
   // between a claim and its event. Everything one report publishes goes out
@@ -231,23 +320,23 @@ class HyperliquidOrderLedger
 
    private:
     friend class HyperliquidOrderLedger;
-    Turn(HyperliquidOrderLedger* ledger, OrderId id) : _ledger(ledger), _id(id) {}
+    Turn(HyperliquidOrderLedger* ledger, OrderId key) : _ledger(ledger), _key(key) {}
     void release();
 
     HyperliquidOrderLedger* _ledger{nullptr};
-    OrderId _id{};
+    OrderId _key{};
   };
-  [[nodiscard]] Turn turn(OrderId id);
+  [[nodiscard]] Turn turn(OrderId key);
 
-  std::optional<OrderEventStatus> terminalStatus(OrderId id) const;
+  std::optional<OrderEventStatus> terminalStatus(OrderId key) const;
 
   // Zero when the order is unknown.
-  Quantity published(OrderId id) const;
+  Quantity published(OrderId key) const;
 
   // The order reached a terminal state at `now`; it stays resolvable for the
   // retention period. Only the first call starts the retention clock. Runs
   // eviction against `now`.
-  void complete(OrderId id, Clock::time_point now = Clock::now());
+  void complete(OrderId key, Clock::time_point now = Clock::now());
 
   // Live plus remembered finished orders.
   size_t size() const;
@@ -255,7 +344,7 @@ class HyperliquidOrderLedger
  private:
   struct Entry
   {
-    Order order;
+    HyperliquidLedgerOrder order;
     std::string cloid;
     std::vector<uint64_t> oids;
     int64_t publishedQty{0};
@@ -265,27 +354,54 @@ class HyperliquidOrderLedger
     std::unordered_set<uint64_t> tids;
     bool completed{false};
     Clock::time_point completedAt{};
-    bool tracked{true};
-    // Published while not tracked, for track() to hand over.
-    int64_t untrackedQty{0};
-    std::optional<Order> pendingReplacement;
+    // The order a modify replaced with this one.
+    std::optional<OrderId> predecessor;
+    // The last oid known of the orders before this one, which may be forgotten
+    // by now: the venue's oids only grow, so this order's own is above it.
+    uint64_t oidBefore{0};
+    std::optional<HyperliquidLedgerOrder> pendingReplacement;
     bool replaced{false};
     bool replaceAborted{false};
+    bool replaceLeftOpen{false};
+    // While a replacement is pending, this may be its cancel instead.
+    bool canceled{false};
     // One bit per claimed OrderEventStatus.
     uint64_t claimed{0};
     std::optional<OrderEventStatus> terminal;
+    // For an order that took over the engine id of another one: the tracker's
+    // record under that id is about this order.
+    bool tracked{false};
   };
 
   bool claimLocked(Entry& entry, OrderEventStatus status);
-  Entry* entryLocked(OrderId id);
-  const Entry* entryLocked(OrderId id) const;
-  void completeLocked(OrderId id, Clock::time_point now);
+  Entry* entryLocked(OrderId key);
+  const Entry* entryLocked(OrderId key) const;
+  // The key of the order the engine id names now.
+  OrderId keyOfLocked(OrderId id) const;
+  OrderId newKeyLocked();
+  // The engine id to tell the tracker of the order under; nullopt when the
+  // tracker's record under it is about another order.
+  std::optional<OrderId> trackedIdLocked(OrderId key) const;
+  void trackFillsLocked(OrderTracker& tracker, OrderId key) const;
+  // The key a replacement of `old` takes; nullopt when its id is taken.
+  std::optional<OrderId> keyOfReplacementLocked(const Entry& old, const Order& replacement);
+  // The orders under one cloid that still wait for their first oid and can own
+  // an unbound one.
+  struct Waiting
+  {
+    std::optional<OrderId> earliest;
+    size_t count{0};
+  };
+  Waiting withoutOidLocked(OrderId named, uint64_t oid) const;
+  void abortLocked(Entry& entry);
+  void completeLocked(OrderId key, Clock::time_point now);
   void evictLocked(Clock::time_point now);
+  void forgetLocked(std::unordered_map<OrderId, Entry>::iterator entry);
   // Hands the cloid over to `replacement` and completes the order it named.
   void replaceLocked(std::unordered_map<std::string, OrderId>::iterator byCloid,
-                     const Order& replacement, bool tracked, Clock::time_point now);
+                     const HyperliquidLedgerOrder& replacement, Clock::time_point now);
   Increment publishLocked(Entry& entry, Quantity qty, Price price, Quantity cumulative);
-  void releaseTurn(OrderId id);
+  void releaseTurn(OrderId key);
 
   struct TurnHolder
   {
@@ -298,6 +414,7 @@ class HyperliquidOrderLedger
   std::chrono::milliseconds _turnWait;
   mutable std::mutex _mutex;
   std::condition_variable _turnReleased;
+  // Everything below is by key.
   std::unordered_map<OrderId, TurnHolder> _turns;
   std::unordered_map<OrderId, Entry> _entries;
   std::unordered_map<std::string, OrderId> _byCloid;
@@ -305,6 +422,9 @@ class HyperliquidOrderLedger
   std::deque<OrderId> _completed;
   std::unordered_set<OrderId> _reserved;
   std::unordered_map<OrderId, Replace> _replaceDue;
+  // Engine id to the key of the order it names, where the two differ.
+  std::unordered_map<OrderId, OrderId> _keys;
+  uint64_t _lastKey{0};
 };
 
 }  // namespace lrvx

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -136,8 +137,19 @@ class OrderGroup
   OrderGroupPolicy policy() const noexcept { return _policy; }
 
   // Risk limits applied across the basket. Zeroed by default — call
-  // setRiskLimits to enable any of the three caps.
-  void setRiskLimits(const GroupRiskLimits& limits) noexcept { _limits = limits; }
+  // setRiskLimits to enable any of the three caps. A maxConcentrationPct
+  // that is negative or NaN throws std::invalid_argument and leaves the
+  // limits as they were.
+  void setRiskLimits(const GroupRiskLimits& limits)
+  {
+    if (!(limits.maxConcentrationPct >= 0))
+    {
+      throw std::invalid_argument("maxConcentrationPct is " +
+                                  std::to_string(limits.maxConcentrationPct) +
+                                  "; it has to be zero (no limit) or a positive number");
+    }
+    _limits = limits;
+  }
   const GroupRiskLimits& riskLimits() const noexcept { return _limits; }
 
   // OneSided pair latency budget. After the leader leg submits, the
@@ -185,23 +197,29 @@ class OrderGroup
   // Run the configured limits against the current legs. Each leg
   // contributes `referencePrice * targetQty` to gross notional;
   // for limit legs the leg's stored limitPrice is used, for market
-  // legs the caller supplies a reference price via marketRefPrices
-  // (one entry per leg in addMarketLeg order; missing entries are
-  // treated as zero-priced and skip the gross check).
+  // legs the caller supplies a reference price via marketRefPrices:
+  // one entry per leg in the order the legs were added, limit legs
+  // included. The entry of a limit leg is not read; zero is no price.
   // `equity` is the strategy's current equity; only consulted when
   // maxConcentrationPct > 0. Returns a breach record; .denied=false
   // means submit is allowed.
+  //
+  // A limit that the priced legs exceed is reported first. Otherwise a
+  // market leg without a price, or an equity that is not a positive
+  // finite number, is denied as `missingReference` if a limit needs it.
   GroupRiskBreach precheckSubmission(double equity = 0.0,
                                      const std::vector<Price>& marketRefPrices = {}) const
   {
     GroupRiskBreach out;
-    if (_limits.maxGrossNotional.raw() == 0 && _limits.maxConcentrationPct == 0 &&
-        _limits.maxLegQty.raw() == 0)
+    if (_legs.empty() ||
+        (_limits.maxGrossNotional.raw() == 0 && _limits.maxConcentrationPct == 0 &&
+         _limits.maxLegQty.raw() == 0))
     {
       return out;
     }
 
     double grossNotional = 0.0;
+    std::optional<size_t> unpricedLeg;  // the first market leg without a price
     for (size_t i = 0; i < _legs.size(); ++i)
     {
       const auto& l = _legs[i];
@@ -219,9 +237,13 @@ class OrderGroup
       {
         price = l.limitPrice.toDouble();
       }
-      else if (i < marketRefPrices.size())
+      else if (i < marketRefPrices.size() && marketRefPrices[i].raw() != 0)
       {
         price = marketRefPrices[i].toDouble();
+      }
+      else if (!unpricedLeg)
+      {
+        unpricedLeg = i;
       }
       grossNotional += std::abs(price * l.targetQty.toDouble());
     }
@@ -247,6 +269,33 @@ class OrderGroup
             "vs equity";
         return out;
       }
+    }
+
+    if (unpricedLeg &&
+        (_limits.maxGrossNotional.raw() != 0 || _limits.maxConcentrationPct > 0))
+    {
+      out.denied = true;
+      out.rule = "missingReference";
+      out.detail = "market leg " + std::to_string(*unpricedLeg) + " has no reference price";
+      if (*unpricedLeg < marketRefPrices.size())
+      {
+        out.detail += ": its entry is 0 or not a finite number";
+      }
+      else
+      {
+        out.detail += " (prices: " + std::to_string(marketRefPrices.size()) +
+                      ", legs: " + std::to_string(_legs.size()) +
+                      "); the list has one entry per leg, limit legs included";
+      }
+      return out;
+    }
+
+    if (_limits.maxConcentrationPct > 0 && !(equity > 0 && std::isfinite(equity)))
+    {
+      out.denied = true;
+      out.rule = "missingReference";
+      out.detail = "equity is " + std::to_string(equity) +
+                   "; the concentration limit needs a positive finite number";
     }
     return out;
   }

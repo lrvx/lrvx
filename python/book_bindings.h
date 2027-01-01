@@ -282,11 +282,16 @@ class PyL3Book
       o.side = parseSide(side);
       snap.orders_.push_back(o);
     }
-    _book.buildFromSnapshot(snap);
+    if (_book.buildFromSnapshot(snap) != OrderStatus::Ok)
+    {
+      throw py::value_error("build_from_snapshot: the list has " + std::to_string(snap.orders_.size()) +
+                            " orders, the book holds at most " + std::to_string(kMaxOrders));
+    }
   }
 
  private:
-  L3OrderBook<8192> _book;
+  static constexpr std::size_t kMaxOrders = 8192;
+  L3OrderBook<kMaxOrders> _book;
 };
 
 }  // namespace
