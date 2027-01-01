@@ -102,10 +102,23 @@ MUTATIONS: list[Mutation] = [
     // for it: this is its only chance to leave the group. Whether it filled
     // first is decided already -- the print is in oco_'s pending list and
     // processOco still cancels the siblings, this id simply is not one of them.
-    oco_.unlink(o.id);
+    // Unless its only fill is still to be decided: an accept is that print, so
+    // the order stays in the group until its last hold is resolved.
+    if (!out.filled.isZero() || !hasHoldsFor(o.id))
+    {
+      oco_.unlink(o.id);
+    }
+    // Its connection was noted when a part of it was held, and the hold can be
+    // over already. (A residual the book refused has no such hold: one that is
+    // over leaves the place of its maker free.)
+    forgetNameAndSession(o.id);
     lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,""",
         new="""    releaseReservationExceptHeld(o.id);
+    // Its connection was noted when a part of it was held, and the hold can be
+    // over already. (A residual the book refused has no such hold: one that is
+    // over leaves the place of its maker free.)
+    forgetNameAndSession(o.id);
     lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,""",
         target=OCO_TEST,
@@ -193,21 +206,21 @@ MUTATIONS: list[Mutation] = [
     # ---- risk-block clientOrderId captured after the resting-hold hook -----
     Mutation(
         name="matcher-risk-block-clord-captured-after-hook",
-        why=("moves blockedClOrd's capture from before the onRestingHolds_ hook to after it -- "
+        why=("moves blockedClOrd's capture from before the resting-hold hook to after it -- "
              "the comment says the capture exists BECAUSE the hook may reshape the book, so "
              "reading m-> after it ran is the bug the comment warns against"),
         file=MATCHER,
         old="""            const OrderId blockedId = m->id;
             const uint64_t blockedAcct = m->accountId;
             const uint64_t blockedClOrd = m->clientOrderId;
-            if (onRestingHolds_ && onRestingHolds_(blockedId, order.id, leaves))
+            if (resolveHolds(book, blockedId, order.id, leaves))
             {
               continue;  // hook may have reshaped the book -- re-peek
             }
             sink(OrderCanceled{blockedId, order.symbol, lim.reason, blockedAcct, blockedClOrd,""",
         new="""            const OrderId blockedId = m->id;
             const uint64_t blockedAcct = m->accountId;
-            if (onRestingHolds_ && onRestingHolds_(blockedId, order.id, leaves))
+            if (resolveHolds(book, blockedId, order.id, leaves))
             {
               continue;  // hook may have reshaped the book -- re-peek
             }
@@ -282,7 +295,8 @@ MUTATIONS: list[Mutation] = [
         name="quote-instrument-state-not-consulted",
         why="applyQuote no longer asks instrumentStateRefusal() at all before cancelling the two legs",
         file=QUOTE,
-        old="""  if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
+        old="""  if (const RejectReason r = places ? instrumentStateRefusal() : RejectReason::None;
+      r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
     return;
@@ -296,7 +310,8 @@ MUTATIONS: list[Mutation] = [
         name="quote-instrument-state-checked-after-cancels",
         why="applyQuote still asks instrumentStateRefusal(), but after both legs are already cancelled -- too late to save them",
         file=QUOTE,
-        old="""  if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
+        old="""  if (const RejectReason r = places ? instrumentStateRefusal() : RejectReason::None;
+      r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
     return;
@@ -394,10 +409,32 @@ MUTATIONS: list[Mutation] = [
         why=("a side the position does not cover refuses the whole quote, so a maker at its limit "
              "cannot reprice the other side"),
         file=QUOTE,
-        old="""      continue;  // refused or cut to size by the position""",
-        new="""      return RejectReason::PositionLimitExceeded;""",
+        old="""      (void)perpRiskGate(sized);""",
+        new="""      if (const RejectReason r = perpRiskGate(sized); r != RejectReason::None)
+      {
+        return r;
+      }""",
         target=ATOM_TEST,
         test="RejectAtomicity.ASideThePositionDoesNotCoverLeavesTheOtherQuoted",
+    ),
+    Mutation(
+        name="quote-refusal-does-not-read-a-side-the-position-cut",
+        why=("a reduce-only side larger than the position is not checked at all, so its fault is "
+             "found by onNew, after the old quote is gone"),
+        file=QUOTE,
+        old="""cut ? priceRefusal(leg.price) : validateTerms(leg);""",
+        new="""cut ? RejectReason::None : validateTerms(leg);""",
+        target=ATOM_TEST,
+        test="RejectAtomicity.AReduceOnlySideThePositionCutsIsRefusedWholeForItsOtherFaults",
+    ),
+    Mutation(
+        name="quote-refusal-reads-the-size-the-position-cut",
+        why="a reduce-only side that asks to close more than the venue takes in one order is refused",
+        file=QUOTE,
+        old="""      cut = sized.quantity != leg.quantity;""",
+        new="""""",
+        target=ATOM_TEST,
+        test="RejectAtomicity.AReduceOnlySideLargerThanAnOrderMayBeClosesThePosition",
     ),
     Mutation(
         name="quote-refusal-takes-the-id-of-a-stop",
@@ -590,12 +627,19 @@ MUTATIONS: list[Mutation] = [
   // whole book by design (SessionEffect::CancelBookAfter), so there is nothing
   // left for the quote to protect. It is refused here anyway, for the same
   // reason the other two are -- the legs would be refused below.
-  if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
+  //
+  // A quote that places nothing is a cancel, and a cancel is taken in every
+  // state: a maker must be able to leave a book it cannot trade in.
+  const bool places = q.bidQty.raw() > 0 || q.askQty.raw() > 0;
+  if (const RejectReason r = places ? instrumentStateRefusal() : RejectReason::None;
+      r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
     return;
   }""",
-        new="""  if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
+        new="""  const bool places = q.bidQty.raw() > 0 || q.askQty.raw() > 0;
+  if (const RejectReason r = places ? instrumentStateRefusal() : RejectReason::None;
+      r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
     return;
@@ -658,7 +702,14 @@ MUTATIONS: list[Mutation] = [
              "that id's last-look holds on the way through -- a hold belonging to a print that "
              "has not been decided yet"),
         file=VALIDATE,
-        old="""    oco_.unlink(o.id);
+        old="""    if (!out.filled.isZero() || !hasHoldsFor(o.id))
+    {
+      oco_.unlink(o.id);
+    }
+    // Its connection was noted when a part of it was held, and the hold can be
+    // over already. (A residual the book refused has no such hold: one that is
+    // over leaves the place of its maker free.)
+    forgetNameAndSession(o.id);
     lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});""",
@@ -666,6 +717,10 @@ MUTATIONS: list[Mutation] = [
     {
       oco_.unlink(o.id);
     }
+    // Its connection was noted when a part of it was held, and the hold can be
+    // over already. (A residual the book refused has no such hold: one that is
+    // over leaves the place of its maker free.)
+    forgetNameAndSession(o.id);
     lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});""",

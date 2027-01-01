@@ -14,8 +14,7 @@
  *    shuts every connection fd down before joining);
  *  - the WebSocket path pings at half the idle window and drops a peer that
  *    never answers;
- *  - DisconnectCanceller prunes terminally-resolved orders, so a disconnect
- *    flush never cancels an order that already filled.
+ *  - a disconnect after the order filled cancels nothing.
  */
 #include "lrvx-venue/matching_book.h"
 #include "lrvx-venue/matching_engine.h"
@@ -257,15 +256,18 @@ void test_ws_idle_disconnect()
 
 // COD pruning: an order that terminally resolved (full fill) while the session
 // was up must NOT be canceled by the disconnect flush.
-void test_cod_prunes_filled_orders()
+void test_cod_after_the_order_filled()
 {
-  std::printf("test_cod_prunes_filled_orders\n");
+  std::printf("test_cod_after_the_order_filled\n");
   GatewayCounters counters;
   SessionRegistry registry({}, &counters);
   std::mutex m;
-  int cancelCmds = 0;
+  int answersToCancel = 0;
   MatchingEngine<MatchingBook> eng(cfg(), [&](const OutboundEvent& e)
-                                   { registry.route(e); });
+                                   {
+                                     answersToCancel += std::holds_alternative<OrderCanceled>(e) ||
+                                                        std::holds_alternative<CancelRejected>(e);
+                                     registry.route(e); });
 
   TcpGateway gw([](const uint8_t* p, size_t n)
                 { return SbeOrderEntryCodec::decode(p, n); },
@@ -278,10 +280,6 @@ void test_cod_prunes_filled_orders()
   const int port = gw.start(0, [&](const InboundCommand& c, const TcpGateway::Responder&, int64_t)
                             {
                               std::lock_guard<std::mutex> lk(m);
-                              if (std::get_if<CancelOrder>(&c) != nullptr)
-                              {
-                                ++cancelCmds;
-                              }
                               eng.submit(c); });
   CHECK(port > 0);
 
@@ -293,12 +291,12 @@ void test_cod_prunes_filled_orders()
   std::vector<uint8_t> frame;
   CHECK(net::readFrame(c, frame));  // Accepted
 
-  // A foreign aggressor fills the whole order: terminal -> COD must untrack it.
+  // A foreign aggressor fills the whole order.
   {
     std::lock_guard<std::mutex> lk(m);
     eng.submit(InboundCommand{mk(2, Side::BUY, 100, 5, /*acct*/ 2)});
   }
-  // Wait until the terminal report was routed (the observer pruned on route).
+  // Wait until the last report was routed.
   CHECK(waitUntil([&]
                   { return registry.lastSeq(1) >= 3; }));  // Accepted, Trade, Executed
 
@@ -306,7 +304,7 @@ void test_cod_prunes_filled_orders()
   gw.stop();
 
   std::lock_guard<std::mutex> lk(m);
-  CHECK(cancelCmds == 0);  // no cancel for the long-gone order
+  CHECK(answersToCancel == 0);  // the order is long gone
   CHECK(eng.book().empty());
 }
 
@@ -317,7 +315,7 @@ TEST(Liveness, EngineSuite)
   test_idle_disconnect_cod();
   test_stop_with_silent_client();
   test_ws_idle_disconnect();
-  test_cod_prunes_filled_orders();
+  test_cod_after_the_order_filled();
   std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
   EXPECT_EQ(g_failures, 0);
 }

@@ -428,14 +428,13 @@ MUTATIONS: list[Mutation] = [
     ),
     Mutation(
         name="registry-offered-in-reverse-stream-order",
-        why="recover() still applies every record to the engine in stream order, but offers "
+        why="replay() still applies every record to the engine in stream order, but offers "
             "them to the registry in REVERSE order. Each of the four control-plane records the "
             "acceptance test journals is an absolute set, not an increment, so replaying them "
             "backward into the registry produces a different final configuration than the one "
             "the WAL actually describes",
         file=SEQUENCED_SHARD,
-        old="      const auto records = Journal::loadTimed(path);\n"
-            "      replaying_ = true;\n"
+        old="      replaying_ = true;\n"
             "      for (const auto& [ts, cmd] : records)\n"
             "      {\n"
             "        engine_.submit(cmd, ts);\n"
@@ -450,8 +449,7 @@ MUTATIONS: list[Mutation] = [
             "    }\n"
             "\n"
             "    // Apply a snapshot file",
-        new="      const auto records = Journal::loadTimed(path);\n"
-            "      replaying_ = true;\n"
+        new="      replaying_ = true;\n"
             "      for (const auto& [ts, cmd] : records)\n"
             "      {\n"
             "        engine_.submit(cmd, ts);\n"

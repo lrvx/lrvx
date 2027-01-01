@@ -29,7 +29,10 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -229,6 +232,9 @@ class SequencedShard
   ~SequencedShard()
   {
     stopIdleSweeper();
+    // The bus applies what it still holds, a checkpoint included, so it stops
+    // while the members a checkpoint uses exist.
+    ingress_.stop();
     waitCheckpointPublish();  // never destroy members under a live background writer
   }
 
@@ -239,12 +245,6 @@ class SequencedShard
     return outbound_.subscribe(l, required, waitMode_);
   }
 
-  // Checkpoint hook: runs on the consumer thread after each checkpoint
-  // generation is published (snapshot renamed in, journal rotated), with the
-  // boundary ts of the new generation. The gateway harness uses it to persist
-  // session-layer sidecars at the same durability point -- e.g. the FIX
-  // session sidecar (FixSessionSidecar::write to
-  // FixSessionSidecar::pathFor(journal base), i.e. `<base>.fixsessions`).
   // Who runs this shard's consumers.
   //
   // By default the shard owns three threads -- the matching consumer, the
@@ -385,11 +385,44 @@ class SequencedShard
     return effMaxBytes_.load(std::memory_order_relaxed);
   }
 
-  // Keep it fast: matching is paused for its duration. Set before start().
+  // Checkpoint hook: runs on the consumer thread at each checkpoint, after the
+  // journal has rotated, with the boundary ts of the new generation. Keep it
+  // fast: matching is paused for its duration. Set before start().
+  //
+  // Not for state that moves with every message, such as session numbers: the
+  // journal goes on after the checkpoint and what was saved here falls behind
+  // it. That is what the two hooks below are for.
   void onCheckpoint(std::function<void(int64_t boundaryTs)> hook)
   {
     checkpointHook_ = std::move(hook);
   }
+
+  // For what has to agree with the journal to the record (see
+  // FixSessionSidecar). onRecovered runs inside start(), after recovery and
+  // before a command is accepted or an event published. onStopped runs at the
+  // end of stop(), once, and only for a shard that has started and has not
+  // failed. `lastTs` is the timestamp of the last record, 0 for an empty
+  // journal; the value at a stop is the value at the start that follows it. An
+  // exception out of either is reported and otherwise ignored. Set before
+  // start().
+  void onRecovered(std::function<void(int64_t lastTs)> hook) { recoveredHook_ = std::move(hook); }
+  void onStopped(std::function<void(int64_t lastTs)> hook) { stoppedHook_ = std::move(hook); }
+
+  // What start() does with a journal damaged in the middle: a record that does
+  // not verify with more bytes behind it, or a segment cut short although a
+  // later one exists. By default it throws JournalDamageError and touches
+  // nothing, because the commands behind the damage may have been acknowledged.
+  //
+  // With this on, start() goes back to the state just before the damage and
+  // serves from there. The damaged file is kept whole as `<file>.damaged` and
+  // the segments after it are renamed the same way; none of them is replayed.
+  // Set before start(), for the one start an operator has decided on. The
+  // record a crash cut short at the end of the journal needs no permission.
+  void allowDamagedHistory(bool on) noexcept { allowDamagedHistory_ = on; }
+  // Whether start() has gone back that way: commands behind the damage may have
+  // been acknowledged, and are not part of the state.
+  bool historyDropped() const noexcept { return historyDropped_; }
+  SymbolId symbol() const noexcept { return symbol_; }
 
   void start()
   {
@@ -398,12 +431,25 @@ class SequencedShard
     // command is served. Replayed events are not re-published outbound --
     // reconnecting clients reconcile via snapshots, not a re-broadcast of
     // history.
+    //
+    // Throws, having applied nothing, when the history cannot be replayed in
+    // full: JournalFormatError, JournalDamageError, or std::runtime_error when
+    // the files themselves are missing.
     recovered_ = recoverAll();
+    runHook(recoveredHook_, "recovery");
     outbound_.setOwnConsumerThreads(ownThreads_);
     ingress_.setOwnConsumerThreads(ownThreads_);
+    const bool orphans = engine().hasSessionOrders();
     outbound_.start();  // must be live before the matching thread publishes
     ingress_.subscribe(&consumer_, true, waitMode_);
     ingress_.start();
+    if (orphans)
+    {
+      // The connections these orders were tied to ended with the process that
+      // had them. The first command is what their ends would have sent, and is
+      // journaled like it.
+      submit(InboundCommand{MassCancel{0, symbol_, kEverySession}});
+    }
     if (idleSweepNs_ > 0 && ownThreads_)
     {
       startIdleSweeper();
@@ -509,7 +555,20 @@ class SequencedShard
     outbound_.flush();
     outbound_.stop();
     waitCheckpointPublish();  // a checkpoint in flight publishes before shutdown
-    journal_.flush();
+    try
+    {
+      journal_.flush();
+    }
+    catch (const std::exception& e)
+    {
+      failed_.store(true, std::memory_order_release);
+      std::fprintf(stderr, "lrvx-venue: ERROR shard for symbol %u stopped with an unsafe journal: %s\n",
+                   static_cast<unsigned>(symbol_), e.what());
+    }
+    if (ready_ && !failed())
+    {
+      runHook(std::exchange(stoppedHook_, {}), "stop");
+    }
   }
 
   // The shard stopped applying because a command threw part-way through. Its
@@ -638,12 +697,11 @@ class SequencedShard
     {
     }
 
-    // Replay the journal's intact prefix into the engine (suppressing outbound
+    // Replay journal records into the engine (suppressing outbound
     // re-publication) and seed the timestamp floor, so records appended after
     // recovery stay monotonic relative to the recovered stream.
-    uint64_t recover(const std::string& path)
+    uint64_t replay(const std::vector<std::pair<int64_t, InboundCommand>>& records)
     {
-      const auto records = Journal::loadTimed(path);
       replaying_ = true;
       for (const auto& [ts, cmd] : records)
       {
@@ -733,7 +791,16 @@ class SequencedShard
       {
         return;
       }
-      journal_.sync();
+      try
+      {
+        journal_.sync();
+      }
+      catch (const std::exception& e)
+      {
+        staged_->clear();
+        owner_->noteApplyFailure(lastBatchTs_, e.what());
+        return;
+      }
       const int64_t published = venueMonoNs();  // one stamp: one barrier
       for (EngineEventMsg& m : *staged_)
       {
@@ -743,8 +810,9 @@ class SequencedShard
       staged_->clear();
       // Checkpointing is deferred to here for the same reason: a snapshot
       // taken mid-batch would capture state whose journal records are not
-      // durable yet.
-      if (lastBatchTs_ != 0)
+      // durable yet. A command of this batch may have failed half applied, and
+      // that state must not become a snapshot.
+      if (lastBatchTs_ != 0 && !owner_->failed())
       {
         owner_->maybeCheckpoint(lastBatchTs_);
       }
@@ -757,6 +825,9 @@ class SequencedShard
 
     MatchingEngine<Book>& engine() noexcept { return engine_; }
     const MatchingEngine<Book>& engine() const noexcept { return engine_; }
+
+    // Not while the consumer runs.
+    int64_t lastTs() const noexcept { return lastTs_; }
 
    private:
     // Every applied record, offered to the registry in the order the engine
@@ -802,6 +873,28 @@ class SequencedShard
 
   // ---- checkpoint machinery (consumer thread unless noted) ----
 
+  void runHook(const std::function<void(int64_t)>& hook, const char* when) const
+  {
+    if (!hook)
+    {
+      return;
+    }
+    try
+    {
+      hook(consumer_.lastTs());
+    }
+    catch (const std::exception& e)
+    {
+      std::fprintf(stderr, "lrvx-venue: WARN %s hook of the shard for symbol %u failed: %s\n", when,
+                   static_cast<unsigned>(symbol_), e.what());
+    }
+    catch (...)
+    {
+      std::fprintf(stderr, "lrvx-venue: WARN %s hook of the shard for symbol %u failed\n", when,
+                   static_cast<unsigned>(symbol_));
+    }
+  }
+
   static std::string initialJournalPath(const std::string& base, const Generations& g)
   {
     return g.segments.empty() ? base : segmentPath(base, g.segments.back());
@@ -823,38 +916,24 @@ class SequencedShard
                                             : scanGenerations(journalPath_);
     startGenerations_.reset();
     int64_t chosen = -1;
+    std::string unread;  // why the newest snapshot could not be read, if it could not
     for (auto it = g.snapshots.rbegin(); it != g.snapshots.rend(); ++it)
     {
-      if (validateSnapshot(snapshotPath(journalPath_, *it)))
+      std::string why;
+      if (validateSnapshot(snapshotPath(journalPath_, *it), why))
       {
         chosen = *it;
         break;
       }
+      if (it == g.snapshots.rbegin())
+      {
+        unread = why;
+      }
       std::fprintf(stderr, "lrvx-venue: WARN snapshot %s invalid, falling back a generation\n",
                    snapshotPath(journalPath_, *it).c_str());
     }
-    uint64_t n = 0;
-    if (chosen >= 0)
-    {
-      recoveredSnapshot_ = consumer_.applySnapshot(snapshotPath(journalPath_, chosen));
-      n += recoveredSnapshot_;
-      for (const int64_t ts : g.segments)
-      {
-        if (ts >= chosen)
-        {
-          n += consumer_.recover(segmentPath(journalPath_, ts));
-        }
-      }
-      // Continue appending to the newest segment of the recovered history. A
-      // crash between snapshot publish and segment rotation leaves a snapshot
-      // with no segment of its own -- open (create) that segment now, so new
-      // records never land in a segment older than the snapshot they follow.
-      const int64_t cur =
-          (!g.segments.empty() && g.segments.back() >= chosen) ? g.segments.back() : chosen;
-      journal_.reopen(segmentPath(journalPath_, cur), Journal::OpenMode::Append);
-      lastCheckpointTs_ = chosen;
-    }
-    else
+    std::vector<int64_t> cuts;  // the files that follow the snapshot, oldest first
+    if (chosen < 0)
     {
       // Falling back a generation is unbounded, but what pruning keeps is not.
       // Once no snapshot validates, the only thing covering history before the
@@ -864,26 +943,179 @@ class SequencedShard
       // before the oldest surviving segment, and would then be served. Refuse
       // instead: a venue that will not start is an incident, a venue that
       // starts on a truncated ledger is a disaster.
-      const bool haveLegacy = std::filesystem::exists(journalPath_);
-      if (!haveLegacy && (!g.snapshots.empty() || !g.segments.empty()))
+      //
+      // A pre-checkpoint journal without a record to replay is one that is
+      // gone: a checkpoint is taken behind a record, and this constructor
+      // creates the file.
+      if ((!g.snapshots.empty() || !g.segments.empty()) &&
+          Journal::loadReported(journalPath_).records.empty())
       {
         throw std::runtime_error(
             "lrvx-venue: no snapshot validates and the pre-checkpoint journal " + journalPath_ +
             " is gone, so history cannot be replayed in full. Refusing to start on a "
-            "truncated state -- restore a good snapshot generation from backup.");
+            "truncated state -- restore a good snapshot generation from backup." +
+            (unread.empty() ? "" : " The newest snapshot was refused: " + unread));
       }
       if (!g.snapshots.empty())
       {
         std::fprintf(stderr, "lrvx-venue: WARN no valid snapshot for %s, full-history replay\n",
                      journalPath_.c_str());
       }
-      n += consumer_.recover(journalPath_);  // legacy single file (absent -> 0 records)
-      for (const int64_t ts : g.segments)
-      {
-        n += consumer_.recover(segmentPath(journalPath_, ts));
-      }
+      cuts.push_back(kBeforeCheckpoints);  // legacy single file (absent -> 0 records)
     }
-    return n;
+    // A checkpoint opens its segment before it publishes its snapshot, so a
+    // snapshot asks for a segment even when the directory has none: that one
+    // is lost, not unwritten.
+    std::set<int64_t> taken(g.segments.begin(), g.segments.end());
+    taken.insert(g.snapshots.begin(), g.snapshots.end());
+    for (auto cut = taken.lower_bound(chosen); cut != taken.end(); ++cut)
+    {
+      cuts.push_back(*cut);
+    }
+
+    Journal::LoadReport newest;
+    bool missing = false;
+    const size_t end = readableHistory(cuts, chosen >= 0 && isOnItsOwn(g), newest, missing);
+    const std::string current = historyFile(cuts[end - 1]);
+
+    // Continue appending where the recovered history ends. The files are put in
+    // order before the engine sees a record, so a start() that fails here can
+    // be called again.
+    journal_.reopen(current, Journal::OpenMode::Append);
+    historyDropped_ = missing || end < cuts.size() || newest.tail == Journal::Tail::Corrupt;
+    if (historyDropped_)
+    {
+      setAsideDamage(cuts, end, newest);
+    }
+    if (newest.tail != Journal::Tail::Intact)
+    {
+      journal_.cutTo(newest.stopOffset);
+      std::fprintf(stderr, "lrvx-venue: WARN %s; the file now ends there\n",
+                   Journal::stopMessage(current, newest).c_str());
+    }
+    syncDir();  // the file may be a new one, and its name has to last as well
+
+    uint64_t n = 0;
+    if (chosen >= 0)
+    {
+      recoveredSnapshot_ = consumer_.applySnapshot(snapshotPath(journalPath_, chosen));
+      n += recoveredSnapshot_;
+      lastCheckpointTs_ = chosen;
+    }
+    for (size_t i = 0; i + 1 < end; ++i)
+    {
+      n += consumer_.replay(Journal::loadTimed(historyFile(cuts[i])));
+    }
+    return n + consumer_.replay(newest.records);
+  }
+
+  // The journal file a cut opened; what was written before any checkpoint is in
+  // the file the shard was given.
+  static constexpr int64_t kBeforeCheckpoints = -1;
+  std::string historyFile(int64_t cut) const
+  {
+    return cut == kBeforeCheckpoints ? journalPath_ : segmentPath(journalPath_, cut);
+  }
+
+  // A snapshot and nothing else is a venue raised from a copy of it: there is
+  // no sign of a command behind it. The pre-checkpoint journal is empty when
+  // this constructor made it. Where one generation is kept, a venue that lost
+  // its only segment leaves the same files, so there it is taken for that.
+  bool isOnItsOwn(const Generations& g) const
+  {
+    std::error_code ec;
+    return checkpointCfg_.retainGenerations > 1 && g.segments.empty() && g.snapshots.size() == 1 &&
+           std::filesystem::file_size(journalPath_, ec) == 0;
+  }
+
+  // How many of these files make up a history without a hole, what the last of
+  // those holds and whether it is one that should be there and is `missing`.
+  // Behind a snapshot on its own there may be no file.
+  // A file is read here and again when it is replayed, except the
+  // last one: nothing may be applied before all of them are known to be good,
+  // and holding every file's records at once costs more than a second read.
+  size_t readableHistory(const std::vector<int64_t>& cuts, bool snapshotOnItsOwn,
+                         Journal::LoadReport& newest, bool& missing) const
+  {
+    for (size_t i = 0; i < cuts.size(); ++i)
+    {
+      const std::string file = historyFile(cuts[i]);
+      newest = Journal::loadReported(file);
+      const bool last = i + 1 == cuts.size();
+      missing = !snapshotOnItsOwn && !std::filesystem::exists(file);
+      if (!missing && (newest.tail == Journal::Tail::Intact ||
+                       (last && newest.tail == Journal::Tail::Torn)))
+      {
+        continue;
+      }
+      const std::string what = missing ? "journal '" + file + "' is missing"
+                                       : Journal::stopMessage(file, newest);
+      if (!allowDamagedHistory_)
+      {
+        const std::string later =
+            last ? "" : ", and " + std::to_string(cuts.size() - i - 1) + " later segment(s) follow it";
+        throw JournalDamageError(
+            "lrvx-venue: " + what + later +
+            ". What is recorded behind that point may have been acknowledged, so the shard does "
+            "not start without it. Restore the file from a copy, or start once with "
+            "allowDamagedHistory(true) to go back to the state before the damage.");
+      }
+      if (missing)
+      {
+        std::fprintf(stderr, "lrvx-venue: WARN %s; the history goes on from there\n", what.c_str());
+      }
+      return i + 1;
+    }
+    return cuts.size();
+  }
+
+  // Take the damage out of the way of the next start: everything behind
+  // the history that is kept is renamed, newest first, and the file it ends in
+  // is copied whole when there is something to cut from it. The caller cuts it
+  // last of all, so a crash anywhere in between leaves either the damage to be
+  // found again or the history ending at it, never a journal with a hole.
+  void setAsideDamage(const std::vector<int64_t>& cuts, size_t end,
+                      const Journal::LoadReport& last)
+  {
+    const auto setAside = [](const std::string& file)
+    {
+      if (!std::filesystem::exists(file))
+      {
+        return;
+      }
+      const std::string kept = unusedName(file + ".damaged");
+      std::filesystem::rename(file, kept);
+      std::fprintf(stderr, "lrvx-venue: WARN %s was not replayed and is now %s\n", file.c_str(),
+                   kept.c_str());
+    };
+    for (size_t i = cuts.size(); i > end; --i)
+    {
+      // The snapshot of a later cut did not validate, or the history would
+      // start from it. Left behind, it would ask for its segment next time.
+      setAside(snapshotPath(journalPath_, cuts[i - 1]));
+      setAside(historyFile(cuts[i - 1]));
+    }
+    if (last.tail == Journal::Tail::Intact)
+    {
+      return;  // the file was missing, and is a new one now
+    }
+    const std::string file = historyFile(cuts[end - 1]);
+    const std::string kept = unusedName(file + ".damaged");
+    std::filesystem::copy_file(file, kept);
+    Journal{kept, Journal::Sync::Off, Journal::OpenMode::Append}.flush();
+    syncDir();
+    std::fprintf(stderr, "lrvx-venue: WARN %s is damaged, its copy is %s\n", file.c_str(),
+                 kept.c_str());
+  }
+
+  static std::string unusedName(const std::string& wanted)
+  {
+    std::string name = wanted;
+    for (int i = 1; std::filesystem::exists(name); ++i)
+    {
+      name = wanted + "." + std::to_string(i);
+    }
+    return name;
   }
 
   // Scratch-validate a snapshot file end-to-end -- framing/CRC via loadTimed,
@@ -891,20 +1123,22 @@ class SequencedShard
   // record, which is written last), every Restore* invariant, and the state
   // hash at SnapshotEnd -- against a throwaway engine + ledger. The real
   // engine is touched only after the whole file verified, so a corrupt
-  // snapshot can never pollute it.
-  bool validateSnapshot(const std::string& path)
+  // snapshot can never pollute it. `why` is set when the file cannot be read.
+  bool validateSnapshot(const std::string& path, std::string& why)
   {
     std::vector<std::pair<int64_t, InboundCommand>> records;
     try
     {
       records = Journal::loadTimed(path);
     }
-    catch (const JournalFormatError& e)
+    catch (const std::runtime_error& e)
     {
-      // A snapshot in a format this build does not read is one more generation
-      // that does not validate. Falling back is already the designed answer to
-      // that; the reason is printed so the fallback is not read as bit rot.
+      // A snapshot in a format this build does not read, or one the system
+      // does not hand over, is one more generation that does not validate.
+      // Falling back is already the designed answer to that; the reason is
+      // printed so the fallback is not read as bit rot.
       std::fprintf(stderr, "lrvx-venue: WARN %s\n", e.what());
+      why = e.what();
       return false;
     }
     if (records.size() < 2 || !std::holds_alternative<SnapshotBegin>(records.front().second) ||
@@ -1010,78 +1244,22 @@ class SequencedShard
         return;
       }
     }
-    auto clone = consumer_.engine().cloneForSnapshot(Book{bookProto_});
-    journal_.flush();
-    journal_.reopen(segmentPath(journalPath_, ts), Journal::OpenMode::Truncate);
-    syncDir();
-    lastCheckpointTs_ = ts;
-    if (checkpointHook_)
+    // Nothing here may escape: this is the consumer thread, and an exception
+    // out of it stops the shard for good. A checkpoint that did not happen
+    // leaves the shard on the segment it was writing.
+    try
     {
-      checkpointHook_(ts);  // sidecar persistence rides the same boundary (consumer thread)
+      startCheckpoint(ts, LaneHold{lane_});
     }
-    // The next threshold is a fresh cut, so shards that drifted into step
-    // during this segment do not stay there.
-    rollThresholds();
-    auto publish = [this, ts, lane = lane_, cl = std::move(clone)]() mutable -> bool
+    catch (const std::exception& e)
     {
-      // Whatever happens below, the lane is handed back: it covers the
-      // snapshot write as well as the pause, so that one lane means one
-      // snapshot on the disk at a time and one publish thread, not seventy.
-      struct LaneGuard
-      {
-        CheckpointLane* l;
-        ~LaneGuard()
-        {
-          if (l != nullptr)
-          {
-            l->leave();
-          }
-        }
-      } laneGuard{lane};
-      const std::string snap = snapshotPath(journalPath_, ts);
-      // Everything below runs on a task whose result is only ever waited on,
-      // never got: an exception escaping here would be stored in the future
-      // and destroyed with it, taking the only evidence that the checkpoint
-      // did not happen. Writing the snapshot can throw for ordinary reasons --
-      // the Journal constructor throws when it cannot open the file, and the
-      // generation sweep touches the filesystem -- so the task converts every
-      // failure into the same visible shape instead: a WARN naming the
-      // snapshot and the reason, and a bump of checkpointPublishFailures_.
-      try
-      {
-        const std::string tmp = snap + ".tmp";
-        {
-          Journal out(tmp, Journal::Sync::Off, Journal::OpenMode::Truncate);
-          cl.engine->writeSnapshot(out);
-          out.flush();  // durable BEFORE the rename publishes it
-        }
-        std::error_code ec;
-        std::filesystem::rename(tmp, snap, ec);
-        if (ec)
-        {
-          return notePublishFailure(snap, ec.message().c_str());
-        }
-        syncDir();
-        pruneGenerations();
-        checkpoints_.fetch_add(1, std::memory_order_release);
-        return true;
-      }
-      catch (const std::exception& e)
-      {
-        return notePublishFailure(snap, e.what());
-      }
-      catch (...)
-      {
-        return notePublishFailure(snap, "unknown exception");
-      }
-    };
+      notePublishFailure(snapshotPath(journalPath_, ts), e.what());
+      rollThresholds();
+    }
+    catch (...)
     {
-      // Still the consumer thread, still not matching: the mutex and the
-      // thread the spawn creates are part of the stall, and a thread spawn is
-      // tens of microseconds -- the same order as the clone this gauge was
-      // built to report. The pause closes after the spawn returns.
-      std::lock_guard<std::mutex> lk(ckptMx_);
-      ckptPending_ = std::async(std::launch::async, std::move(publish)).share();
+      notePublishFailure(snapshotPath(journalPath_, ts), "unknown exception");
+      rollThresholds();
     }
     const int64_t pauseNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now() - pause0)
@@ -1095,6 +1273,104 @@ class SequencedShard
       // thread.
       lane_->notePause(pauseNs);
     }
+  }
+
+  // The lane covers the snapshot write as well as the pause, so that one lane
+  // means one snapshot on the disk at a time and one publish thread, not
+  // seventy. Whoever ends up holding this hands the lane back, on any way out.
+  struct LeaveLane
+  {
+    void operator()(CheckpointLane* lane) const noexcept { lane->leave(); }
+  };
+  using LaneHold = std::unique_ptr<CheckpointLane, LeaveLane>;
+
+  void startCheckpoint(int64_t ts, LaneHold hold)
+  {
+    auto clone = consumer_.engine().cloneForSnapshot(Book{bookProto_});
+    try
+    {
+      journal_.flush();
+    }
+    catch (const std::exception& e)
+    {
+      noteApplyFailure(ts, e.what());
+      return;
+    }
+    journal_.reopen(segmentPath(journalPath_, ts), Journal::OpenMode::Truncate);
+    syncDir();
+    lastCheckpointTs_ = ts;
+    if (checkpointHook_)
+    {
+      try
+      {
+        checkpointHook_(ts);  // sidecar persistence rides the same boundary (consumer thread)
+      }
+      catch (const std::exception& e)
+      {
+        std::fprintf(stderr, "lrvx-venue: WARN checkpoint hook failed at ts=%lld: %s\n",
+                     static_cast<long long>(ts), e.what());
+      }
+      catch (...)
+      {
+        std::fprintf(stderr, "lrvx-venue: WARN checkpoint hook failed at ts=%lld\n",
+                     static_cast<long long>(ts));
+      }
+    }
+    // The next threshold is a fresh cut, so shards that drifted into step
+    // during this segment do not stay there.
+    rollThresholds();
+    auto publish = [this, ts, lane = std::move(hold), cl = std::move(clone)]() mutable -> bool
+    {
+      const LaneHold held = std::move(lane);  // until this returns, not until the task is freed
+      const std::string snap = snapshotPath(journalPath_, ts);
+      const std::string tmp = snap + ".tmp";
+      const auto failed = [&](const char* why)
+      {
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+        return notePublishFailure(snap, why);
+      };
+      // Everything below runs on a task whose result is only ever waited on,
+      // never got: an exception escaping here would be stored in the future
+      // and destroyed with it, taking the only evidence that the checkpoint
+      // did not happen. Writing the snapshot can throw for ordinary reasons --
+      // the Journal constructor throws when it cannot open the file, and the
+      // generation sweep touches the filesystem -- so the task converts every
+      // failure into the same visible shape instead: a WARN naming the
+      // snapshot and the reason, and a bump of checkpointPublishFailures_.
+      try
+      {
+        {
+          Journal out(tmp, Journal::Sync::Off, Journal::OpenMode::Truncate);
+          cl.engine->writeSnapshot(out);
+          out.flush();  // durable BEFORE the rename publishes it
+        }
+        std::error_code ec;
+        std::filesystem::rename(tmp, snap, ec);
+        if (ec)
+        {
+          return failed(ec.message().c_str());
+        }
+        syncDir();
+        pruneGenerations();
+        checkpoints_.fetch_add(1, std::memory_order_release);
+        return true;
+      }
+      catch (const std::exception& e)
+      {
+        return failed(e.what());
+      }
+      catch (...)
+      {
+        return failed("unknown exception");
+      }
+    };
+    // Still the consumer thread, still not matching: the mutex and the thread
+    // the spawn creates are part of the stall, and a thread spawn is tens of
+    // microseconds -- the same order as the clone the pause gauge was built to
+    // report. The pause closes after this returns.
+    std::lock_guard<std::mutex> lk(ckptMx_);
+    ckptPending_ = std::async(std::launch::async, std::move(publish)).share();
   }
 
   // A failed publish leaves the previous generation as the newest valid one,
@@ -1164,13 +1440,19 @@ class SequencedShard
   // the reader wants a threshold, not a particular one, and reading the
   // previous segment's cut one sweep longer costs a sweep interval of delay
   // on a checkpoint request.
+  //
+  // Counted from where the segment is now: zero after a rotation, and after a
+  // checkpoint that could not rotate the next one is a whole threshold away.
+  // Without that a full disk would have every sweep ask again.
   void rollThresholds() noexcept
   {
-    effMaxRecords_.store(cut(checkpointCfg_.maxSegmentRecords, checkpointCfg_.triggerJitterPct,
-                             splitmix64(jitterState_)),
+    effMaxRecords_.store(journal_.count() + cut(checkpointCfg_.maxSegmentRecords,
+                                                checkpointCfg_.triggerJitterPct,
+                                                splitmix64(jitterState_)),
                          std::memory_order_relaxed);
-    effMaxBytes_.store(cut(checkpointCfg_.maxSegmentBytes, checkpointCfg_.triggerJitterPct,
-                           splitmix64(jitterState_)),
+    effMaxBytes_.store(journal_.bytes() + cut(checkpointCfg_.maxSegmentBytes,
+                                              checkpointCfg_.triggerJitterPct,
+                                              splitmix64(jitterState_)),
                        std::memory_order_relaxed);
   }
 
@@ -1292,10 +1574,14 @@ class SequencedShard
   std::atomic<uint64_t> effMaxRecords_{0};
   std::atomic<uint64_t> effMaxBytes_{0};
   std::function<void(int64_t)> checkpointHook_;
+  std::function<void(int64_t)> recoveredHook_;
+  std::function<void(int64_t)> stoppedHook_;
   std::atomic<uint64_t> checkpoints_{0};
   std::atomic<uint64_t> checkpointPublishFailures_{0};
   std::atomic<bool> failed_{false};
   std::atomic<int64_t> failedAtTs_{0};
+  bool allowDamagedHistory_{false};  // before start() only
+  bool historyDropped_{false};
   int64_t lastCheckpointTs_{0};  // consumer thread (and pre-start recovery) only
   // Background snapshot publish: at most one in flight (doCheckpoint waits for
   // the previous). Guarded by ckptMx_ against checkpointNow()/stop() readers.

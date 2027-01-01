@@ -207,8 +207,7 @@ this side rather than as a declined capability.
 
 `FixInitiatorSidecar` persists the two counters that have to survive: the next
 outbound `34` and the next inbound `34` expected. It writes through a temporary
-file, an `fsync` and an atomic rename, with a trailing CRC32 -- the journal's
-discipline, and the same one the venue's `FixSessionSidecar` uses. A torn or
+file, an `fsync` and an atomic rename, with a trailing CRC32. A torn or
 corrupt file loads as absent, which costs a `141=Y` on the next Logon and never
 a wrong sequence space.
 
@@ -224,6 +223,10 @@ lrvx::fix::FixInitiatorSidecar::write(path, initiator.seqState());
 The resend log is deliberately not persisted. A ResendRequest reaching into the
 pre-restart range is answered with GapFill, the same honest signal the venue
 gives for history it no longer holds.
+
+A lrvx venue that has crashed no longer has its half of the numbers. It answers
+a Logon that continues them with a `Logout` whose `58` names `141=Y`; the next
+Logon has to set it ([what the venue keeps](perimeter.md#fix-sessions-across-a-restart)).
 
 ## Reading a lrvx venue's reports
 

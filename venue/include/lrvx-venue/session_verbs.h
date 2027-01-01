@@ -65,8 +65,13 @@ SessionVerbHandler makeSbeSessionVerbs(Engine& engine)
     }
     if (tid == static_cast<uint16_t>(SbeOrderEntryCodec::InTmpl::AccountSnapshotRequest))
     {
+      if (!registry.live(account))
+      {
+        return true;
+      }
       const auto snap = engine.snapshotAccount(account);
       const SymbolId sym = engine.config().id;
+      Frames frames;
       std::vector<uint8_t> frame;
       uint32_t count = 0;
       for (const auto& o : snap.openOrders)
@@ -77,7 +82,7 @@ SessionVerbHandler makeSbeSessionVerbs(Engine& engine)
             OutboundEvent{OrderAccepted{o.id, sym, o.side, o.price, o.leaves, true, Quantity{},
                                         account, 0, o.cumQty}},
             frame);
-        registry.enqueueRaw(account, frame);
+        frames.push_back(frame);
         ++count;
       }
       for (const auto& st : snap.pendingStops)
@@ -87,7 +92,7 @@ SessionVerbHandler makeSbeSessionVerbs(Engine& engine)
             OutboundEvent{OrderAccepted{st.id, sym, st.side, st.trigger, st.quantity, false,
                                         Quantity{}, account}},
             frame);
-        registry.enqueueRaw(account, frame);
+        frames.push_back(frame);
         ++count;
       }
       SbeOrderEntryCodec::SnapshotEnd se;
@@ -97,7 +102,8 @@ SessionVerbHandler makeSbeSessionVerbs(Engine& engine)
       se.openOrders = count;
       se.lastSeq = registry.lastSeq(account);
       SbeOrderEntryCodec::encodeSnapshotEnd(se, frame);
-      registry.enqueueRaw(account, std::move(frame));
+      frames.push_back(std::move(frame));
+      registry.enqueueReplay(account, std::move(frames));
       return true;
     }
     return false;

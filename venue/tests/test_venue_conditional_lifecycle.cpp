@@ -1389,7 +1389,7 @@ void openHeld(Desk<MatchingBook>& d, const NewOrder& o, double bid = 3)
   {
     expected.push_back(o.tif == TimeInForce::IOC
                            ? "canceled 7/1/1007 ImmediateOrCancelResidual, leaves 1, filled 0"
-                           : "accepted 7/1/1007 sell 1 @ 93 resting, filled 0");
+                           : "accepted 7/1/1007 sell 3 @ 93 resting, filled 0");
   }
   ASSERT_EQ(d.print(95), expected);
 }

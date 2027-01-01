@@ -74,7 +74,7 @@ bool MatchingEngine<Book>::applySnapshotRecord(const InboundCommand& cmd, int64_
   // own segment, and goes through the live path -- which is correct, and is
   // also why a NEW snapshot-only record that nobody added a branch for would
   // be handed to submit(), drop out of its chain, and be reported as applied.
-  static_assert(std::variant_size_v<InboundCommand> == 37,
+  static_assert(std::variant_size_v<InboundCommand> == 38,
                 "new InboundCommand alternative: if it is a snapshot-only record, give it a "
                 "branch above or in applyComponentRestore -- falling through to submit() "
                 "reports it as applied when it was not");
@@ -119,8 +119,8 @@ bool MatchingEngine<Book>::applySnapshotBegin(const SnapshotBegin& b)
 
 // The records a component owns: handed to whoever keeps that state, with the
 // engine adding only the check the component cannot make for itself -- a peg
-// spec must reference a restored resting order, a clOrdId batch must fit the
-// wire array. std::nullopt means the record is not one of these.
+// spec must reference a restored order, resting or held whole, a clOrdId batch
+// must fit the wire array. std::nullopt means the record is not one of these.
 template <class Book>
 std::optional<bool> MatchingEngine<Book>::applyComponentRestore(const InboundCommand& cmd)
 {
@@ -131,7 +131,7 @@ std::optional<bool> MatchingEngine<Book>::applyComponentRestore(const InboundCom
   }
   if (const auto* r = std::get_if<RestorePeg>(&cmd))
   {
-    if (!book_.contains(r->id))
+    if (!book_.contains(r->id) && !hasHoldsFor(r->id))
     {
       return false;
     }
@@ -255,7 +255,8 @@ bool MatchingEngine<Book>::applyRestoreOrder(const RestoreOrder& r)
   {
     return false;
   }
-  trackResting(r.id, r.accountId, STPMode::None);  // set by the RestoreOrderStp that follows
+  // The mode is set by the RestoreOrderStp that follows.
+  trackResting(r.id, r.accountId, STPMode::None, r.session);
   if (r.renamed)
   {
     names_.rename(r.id, r.accountId, r.clientOrderId);
@@ -293,6 +294,7 @@ bool MatchingEngine<Book>::applyRestoreStop(const RestoreStop& r)
   // No processTriggers: a restore is not a market event; an in-the-money
   // stop at write time would already have fired live.
   stops_.add(r.order, r.trigger, r.order.type == OrderType::TRAILING_STOP);
+  sessions_.tie(r.order.id, r.order.session);
   // The same registration the live admission path makes (onNew): a GTD
   // conditional that never reaches the expiry book never expires at all, so a
   // restore that only rebuilt the stop book left the recovered venue holding
@@ -319,6 +321,10 @@ bool MatchingEngine<Book>::applyRestoreHeld(const RestoreHeld& r)
   h.takerExpiryNs = r.takerExpiryNs;
   h.makerReduceOnly = r.makerReduceOnly;
   h.takerReduceOnly = r.takerReduceOnly;
+  h.makerPostOnly = r.makerPostOnly;
+  h.takerLastLook = r.takerLastLook;
+  h.makerPeak = r.makerPeak;
+  h.takerPeak = r.takerPeak;
   h.refAtHoldRaw = r.refAtHoldRaw;
   // The names the submitters gave the two legs. Without them a restored hold
   // resolves under zeroes -- and, because stateHash folds a non-zero id in,
@@ -328,25 +334,48 @@ bool MatchingEngine<Book>::applyRestoreHeld(const RestoreHeld& r)
   h.takerClientOrderId = r.takerClientOrderId;
   h.makerCumQtyAtHold = r.makerCumQtyAtHold;
   h.takerCumQtyAtHold = r.takerCumQtyAtHold;
-  lastLook_.insertRestored(h);
-  // Tracking follows the recorded live truth rather than being re-derived: a
-  // held maker stays tracked even fully off the book (see createHeld), and
-  // the flag also carries snapshots written before the matcher's own removals
-  // learned to resolve holds first. Idempotent when the maker also rests
-  // (RestoreOrder tracked it). The taker is tracked only while resting.
   // Reservations backing the legs arrive as RestoreReservation records --
   // nothing is re-derived here.
-  if (r.makerTracked)
+  if (!restoreHeldLeg(h.maker, h.makerAccount, h.makerClientOrderId,
+                      {r.makerTracked, r.makerRenamed, r.makerSession, r.makerDueNs, r.makerOcoGroup}) ||
+      !restoreHeldLeg(h.taker, h.takerAccount, h.takerClientOrderId,
+                      {r.takerTracked, r.takerRenamed, r.takerSession, r.takerDueNs, r.takerOcoGroup}))
   {
-    trackResting(h.maker, h.makerAccount, stpOf(h.maker));
+    return false;
   }
-  if (r.makerRenamed)
+  lastLook_.insertRestored(h);
+  return true;
+}
+
+// One leg of a restored hold. Tracking follows the recorded live truth rather
+// than being re-derived: a held maker stays tracked even fully off the book (see
+// createHeld), and so does a resting order that an amend made an aggressor. An
+// order the file has already described, by its RestoreOrder or by an earlier
+// hold, has to be described the same way again.
+template <class Book>
+bool MatchingEngine<Book>::restoreHeldLeg(OrderId id, uint64_t account, uint64_t clientOrderId,
+                                          const engine::HeldLeg& leg)
+{
+  if (book_.contains(id) || hasHoldsFor(id))
   {
-    names_.rename(h.maker, h.makerAccount, h.makerClientOrderId);
+    return heldLeg(id) == leg;
   }
-  if (r.takerRenamed)
+  sessions_.tie(id, leg.session);  // a taker that never rested goes with its connection too
+  if (leg.tracked)
   {
-    names_.rename(h.taker, h.takerAccount, h.takerClientOrderId);
+    trackResting(id, account, stpOf(id), leg.session);
+  }
+  if (leg.renamed)
+  {
+    names_.rename(id, account, clientOrderId);
+  }
+  if (static_cast<bool>(leg.dueNs))
+  {
+    expiry_.set(id, leg.dueNs);
+  }
+  if (leg.ocoGroup != 0)
+  {
+    oco_.link(id, account, leg.ocoGroup);
   }
   return true;
 }

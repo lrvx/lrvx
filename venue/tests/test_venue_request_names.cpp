@@ -14,7 +14,6 @@
  * The requests are the bytes a client sends and the answers the bytes it gets
  * back, one line each, as in test_venue_order_names.cpp.
  */
-#include "lrvx-venue/cancel_on_disconnect.h"
 #include "lrvx-venue/event_hash.h"
 #include "lrvx-venue/fix_codec.h"
 #include "lrvx-venue/fix_session.h"
@@ -815,18 +814,10 @@ std::vector<Taken<Book>> takenOff()
     { return Reports{canceled(o, leaves, 0, why)}; }; };
   const auto massCancel = [](D& d)
   { return d.send(MassCancel{OWNER, SYM, {}}); };
+  // The connection the order came through, and what its end is to the engine.
+  constexpr uint32_t CONNECTION = 7;
   const auto disconnect = [](D& d)
-  {
-    DisconnectCanceller session(true);
-    for (const auto& [ts, c] : d.sent)
-    {
-      session.track(c);
-    }
-    Reports all;
-    session.flush([&](const InboundCommand& c, const DisconnectCanceller::Responder&, int64_t)
-                  { all = d.send(c); });
-    return all;
-  };
+  { return d.send(MassCancel{OWNER, SYM, CONNECTION}); };
   const auto quote = [](D& d, double size, uint64_t name)
   {
     Quote q;
@@ -883,7 +874,9 @@ std::vector<Taken<Book>> takenOff()
        },
        [](const Order& o)
        { return Reports{canceled(o, 9, 0, CancelReason::SelfTradePrevention), accepted({3, 3}, 5, 100)}; }},
-      {"a lost connection", plain, disconnect, because(CancelReason::UserRequested)},
+      {"a lost connection", order([](NewOrder& o)
+                                  { o.session = CONNECTION; }),
+       disconnect, because(CancelReason::UserRequested)},
       {"a new quote in its place", [=](D& d)
        { quote(d, 10, 300); }, [=](D& d)
        { return quote(d, 0, 301); },
@@ -1461,7 +1454,7 @@ TYPED_TEST(VenueRequestNames, AResentAnswerNamesTheRequestAndTheOrderAsTheFirstO
         return true;
       },
       [] {});
-  FixConnection session(host, registry, OWNER, 1);
+  FixConnection session(host, registry, OWNER, writer, 1);
   uint64_t seq = 0;
   const auto say = [&](Fields f)
   {

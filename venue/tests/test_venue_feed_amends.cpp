@@ -258,18 +258,12 @@ class Feed
     if (const auto* o = std::get_if<NewOrder>(&c); o != nullptr && !isLive(o->id))
     {
       peaks_.erase(o->id);
-      outgrown_.erase(o->id);
       if (o->visibleQuantity.raw() > 0 && o->visibleQuantity < o->quantity)
       {
         peaks_[o->id] = o->visibleQuantity;
       }
     }
     engine_.submit(c, now);
-    // Asked now, because a refused hold is reported after what it gave back.
-    for (const auto& [id, what] : overPeak_)
-    {
-      fail("more than the peak: " + what);
-    }
     compare();
   }
 
@@ -296,17 +290,6 @@ class Feed
     {
       holds_.emplace_back(h->heldId, h->makerAccount);
     }
-    else if (const auto* r = std::get_if<FillRejected>(&e))
-    {
-      // The book puts what a refused hold gives back on top of the size it
-      // shows, which can come to more than the peak. From then on the order is
-      // held to the book alone.
-      for (const OrderId id : {r->makerId, r->takerId})
-      {
-        outgrown_.insert(id);
-        overPeak_.erase(id);
-      }
-    }
     else if (const auto* r = std::get_if<OrderRejected>(&e))
     {
       refusal_ = r->reason;
@@ -324,9 +307,9 @@ class Feed
     {
       lines_.push_back(line(what, m.id, m.price.toDouble(), m.qty.toDouble()));
       if (const auto peak = peaks_.find(m.id);
-          peak != peaks_.end() && peak->second < m.qty && !outgrown_.contains(m.id))
+          peak != peaks_.end() && peak->second < m.qty)
       {
-        overPeak_.try_emplace(m.id, lines_.back());
+        fail("more than the peak: " + lines_.back());
       }
     };
     const auto known = followed_.find(m.id);
@@ -451,8 +434,6 @@ class Feed
   Orders followed_;                                   // from the messages alone
   std::set<Price> prices_;                            // every one the feed has named
   std::map<OrderId, Quantity> peaks_;                 // of the icebergs
-  std::set<OrderId> outgrown_;                        // those a refused hold came back to
-  std::map<OrderId, std::string> overPeak_;           // the first message that showed more
   std::vector<std::pair<uint64_t, uint64_t>> holds_;  // id, maker account
   MatchingEngine<Book> engine_;
 };
@@ -1112,8 +1093,11 @@ class Flow
 
   NewOrder order()
   {
-    NewOrder o = limit(++lastId_, pick(0, 1) == 0 ? BUY : SELL, near(), pick(1, 9),
-                       static_cast<uint64_t>(pick(1, static_cast<int>(ACCOUNTS))));
+    const Side side = pick(0, 1) == 0 ? BUY : SELL;
+    const double price = near();
+    const int size = pick(1, 9);
+    const auto account = static_cast<uint64_t>(pick(1, static_cast<int>(ACCOUNTS)));
+    NewOrder o = limit(++lastId_, side, price, size, account);
     o.stp = static_cast<STPMode>(pick(0, 4));
     if (pick(0, 9) < 4)
     {
