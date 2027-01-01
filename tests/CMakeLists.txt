@@ -20,7 +20,7 @@ function(add_lrvx_test name)
   if(TARGET Threads::Threads)
     target_link_libraries(${name} PRIVATE Threads::Threads)
   endif()
-  add_test(NAME ${name} COMMAND ${name})
+  lrvx_register_gtest(${name})
 endfunction()
 
 # The same test source built a second time under extra compile definitions.
@@ -40,7 +40,7 @@ function(add_lrvx_test_variant name source)
   if(TARGET Threads::Threads)
     target_link_libraries(${name} PRIVATE Threads::Threads)
   endif()
-  add_test(NAME ${name} COMMAND ${name})
+  lrvx_register_gtest(${name})
 endfunction()
 
 add_lrvx_test(test_book_update_bus)

@@ -7935,8 +7935,12 @@ brew install cmake ninja lz4
 Uses vcpkg for dependencies:
 
 ```powershell
-vcpkg install lz4:x64-windows gtest:x64-windows benchmark:x64-windows
+vcpkg install lz4:x64-windows benchmark:x64-windows
 ```
+
+Configure with `-DLRVX_FETCH_GTEST=ON`, which builds GoogleTest from source. A
+test linked with the GoogleTest DLLs of vcpkg finds no tests, and ctest then
+reports it as failed.
 
 ## See Also
 

@@ -51,9 +51,9 @@ foreach(test_src IN LISTS TEST_SOURCES)
     # unit_test_* are offline (no network) and always registered; the
     # integration_test_* ones hit live exchanges and stay opt-in.
     if(test_name MATCHES "^unit_test_")
-        add_test(NAME ${test_name} COMMAND ${test_name})
+        lrvx_register_gtest(${test_name})
     elseif(LRVX_RUN_CONNECTOR_INTEGRATION_TESTS)
-        add_test(NAME ${test_name} COMMAND ${test_name})
+        lrvx_register_gtest(${test_name})
     endif()
 endforeach()
 
