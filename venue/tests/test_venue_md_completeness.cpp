@@ -23,7 +23,10 @@
 
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace lrvx;
@@ -764,4 +767,625 @@ TEST(MdCompleteness, EngineSuite)
   test_fix_carries_time_status_and_derivatives();
   std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
   EXPECT_EQ(g_failures, 0);
+}
+
+namespace
+{
+// The book as an ordinary FIX client keeps it: entries by MDEntryID, New adds
+// one, Change resizes one it has, Delete removes one it has. A message that
+// does not fit is counted, not repaired.
+struct FixBook
+{
+  struct Entry
+  {
+    std::string side;
+    std::string price;
+    std::string size;
+  };
+  std::map<std::string, Entry> entries;
+  int misfits{0};
+
+  void read(const std::vector<uint8_t>& bytes)
+  {
+    size_t at = 0;
+    size_t len = 0;
+    while (at < bytes.size() &&
+           FixMdCodec::messageLength(bytes.data() + at, bytes.size() - at, len) == 1)
+    {
+      apply(FixMdCodec::parseOrdered(
+          std::string_view(reinterpret_cast<const char*>(bytes.data()) + at, len)));
+      at += len;
+    }
+    EXPECT_EQ(at, bytes.size());
+  }
+
+  void apply(const std::vector<std::pair<int, std::string>>& f)
+  {
+    const std::string type = FixMdCodec::first(f, 35);
+    if (type == "W")
+    {
+      entries.clear();
+      // An entry runs from its 269 to its 278.
+      Entry e;
+      for (const auto& [tag, value] : f)
+      {
+        e.side = tag == 269 ? value : e.side;
+        e.price = tag == 270 ? value : e.price;
+        e.size = tag == 271 ? value : e.size;
+        if (tag == 278)
+        {
+          entries[value] = e;
+        }
+      }
+      return;
+    }
+    const std::string side = FixMdCodec::first(f, 269);
+    if (type != "X" || (side != "0" && side != "1"))
+    {
+      return;  // a trade, a status or the derivatives layer
+    }
+    const std::string action = FixMdCodec::first(f, 279);
+    const std::string id = FixMdCodec::first(f, 278);
+    const bool known = entries.count(id) != 0;
+    if (known == (action == "0"))
+    {
+      ++misfits;
+      return;
+    }
+    if (action == "2")
+    {
+      entries.erase(id);
+      return;
+    }
+    entries[id] = Entry{side, FixMdCodec::first(f, 270), FixMdCodec::first(f, 271)};
+  }
+
+  // Displayed size by side and price.
+  std::map<std::pair<bool, int64_t>, int64_t> levels() const
+  {
+    std::map<std::pair<bool, int64_t>, int64_t> out;
+    for (const auto& [id, e] : entries)
+    {
+      const int64_t size = Quantity::fromDouble(std::stod(e.size)).raw();
+      if (size != 0)
+      {
+        out[{e.side == "0", Price::fromDouble(std::stod(e.price)).raw()}] += size;
+      }
+    }
+    return out;
+  }
+};
+
+// A FIX subscriber without a socket: the encoder of its session and the book
+// it keeps from what the encoder writes.
+struct FixSubscriber
+{
+  FixMdEncoder enc{SymbolScales{}};
+  FixBook book;
+
+  explicit FixSubscriber(const MarketDataPublisher<>& md)
+  {
+    std::string logon;
+    FixMdCodec::add(logon, 35, "A");
+    FixMdCodec::add(logon, 34, "1");
+    FixMdCodec::add(logon, 108, "30");
+    say(logon);
+    std::string request;
+    FixMdCodec::add(request, 35, "V");
+    FixMdCodec::add(request, 34, "2");
+    FixMdCodec::add(request, 262, "R");
+    FixMdCodec::add(request, 263, "1");
+    FixMdCodec::add(request, 55, std::to_string(SYM));
+    say(request);
+    std::vector<uint8_t> out;
+    enc.snapshot(SYM, md.snapshotAtomic(), out);
+    book.read(out);
+  }
+
+  void say(const std::string& body)
+  {
+    const std::string framed = FixCodec::frame(body);
+    size_t consumed = 0;
+    std::vector<MdRequest> requests;
+    std::vector<uint8_t> reply;
+    EXPECT_EQ(enc.parse(reinterpret_cast<const uint8_t*>(framed.data()), framed.size(), consumed,
+                        requests, reply),
+              MdEncoder::Parse::Ok);
+  }
+
+  void hear(const MdMessage& m)
+  {
+    std::vector<uint8_t> out;
+    enc.increment(m, out);
+    book.read(out);
+  }
+};
+
+// An instrument whose makers have the last look, and its FIX subscribers.
+struct LastLookFeed
+{
+  std::vector<std::unique_ptr<FixSubscriber>> clients;
+  std::vector<std::pair<uint64_t, uint64_t>> held;  // hold id, maker's account
+  std::unique_ptr<MarketDataPublisher<>> md;
+  std::unique_ptr<MatchingEngine<MatchingBook>> eng;
+  int64_t ts{SEC};
+
+  LastLookFeed()
+  {
+    SymbolConfig c = cfg();
+    c.lastLookWindowNs = DurationNs{1'000 * SEC};
+    md = std::make_unique<MarketDataPublisher<>>(
+        [this](const MdMessage& m)
+        {
+          for (const auto& s : clients)
+          {
+            s->hear(m);
+          }
+        },
+        px(0.01), SYM);
+    eng = std::make_unique<MatchingEngine<MatchingBook>>(
+        c,
+        [this](const OutboundEvent& e)
+        {
+          if (const auto* h = std::get_if<FillHeld>(&e))
+          {
+            held.emplace_back(h->heldId, h->makerAccount);
+          }
+          md->onEvent(e, eng->engineTimeNs());
+        });
+    join();
+  }
+
+  FixSubscriber& join()
+  {
+    clients.push_back(std::make_unique<FixSubscriber>(*md));
+    return *clients.back();
+  }
+
+  void send(const InboundCommand& c) { eng->submit(c, ts += 1'000); }
+
+  void quote(OrderId id, Side s, double p, double q, uint64_t acct = 1)
+  {
+    NewOrder o = limit(id, s, p, q, acct);
+    o.lastLook = true;
+    send(o);
+  }
+
+  // Trades what it can at once and leaves nothing in the book.
+  void take(OrderId id, Side s, double p, double q, uint64_t acct = 2)
+  {
+    NewOrder o = limit(id, s, p, q, acct);
+    o.tif = TimeInForce::IOC;
+    send(o);
+  }
+
+  void decide(size_t i, bool accept)
+  {
+    LastLookDecision d;
+    d.heldId = held.at(i).first;
+    d.symbol = SYM;
+    d.accept = accept;
+    d.accountId = held.at(i).second;
+    held.erase(held.begin() + static_cast<long>(i));
+    send(d);
+  }
+
+  // Displayed size by side and price, as the engine has it.
+  std::map<std::pair<bool, int64_t>, int64_t> levels() const
+  {
+    std::map<std::pair<bool, int64_t>, int64_t> out;
+    eng->book().forEachOrder(
+        [&](const RestingOrder& r)
+        {
+          if (r.leaves.raw() != 0)
+          {
+            out[{r.side == Side::BUY, r.price.raw()}] += r.leaves.raw();
+          }
+        });
+    return out;
+  }
+};
+
+void expectBooksAgree(const LastLookFeed& feed)
+{
+  for (size_t i = 0; i < feed.clients.size(); ++i)
+  {
+    SCOPED_TRACE("client " + std::to_string(i));
+    EXPECT_EQ(feed.clients[i]->book.levels(), feed.levels());
+    EXPECT_EQ(feed.clients[i]->book.misfits, 0);
+  }
+}
+}  // namespace
+
+// While the maker decides, a quote taken whole shows no size and a FIX client
+// is told to delete it. Refused, the fill comes back to the book, so the quote
+// has to come back to the client's book as a new entry: a change of an entry
+// it has deleted is dropped by any client that keeps to the protocol.
+TEST(MdFixBook, AQuoteComesBackAfterARefusedFill)
+{
+  LastLookFeed feed;
+  feed.quote(10, Side::BUY, 100, 5);
+  expectBooksAgree(feed);
+  feed.take(20, Side::SELL, 100, 5);
+  ASSERT_EQ(feed.held.size(), 1u);
+  expectBooksAgree(feed);
+  feed.decide(0, false);
+  ASSERT_EQ(feed.levels().size(), 1u);
+  expectBooksAgree(feed);
+
+  // It is an ordinary entry again.
+  feed.take(21, Side::SELL, 100, 2);
+  feed.decide(0, true);
+  expectBooksAgree(feed);
+  feed.send(CancelOrder{10, SYM, {}, 1});
+  EXPECT_TRUE(feed.levels().empty());
+  expectBooksAgree(feed);
+}
+
+// A client that joins while the maker decides ends up with the same book as
+// one that was there all along.
+TEST(MdFixBook, AClientThatJoinsDuringAHoldGetsTheQuoteBackToo)
+{
+  LastLookFeed feed;
+  feed.quote(10, Side::BUY, 100, 5);
+  feed.take(20, Side::SELL, 100, 5);
+  ASSERT_EQ(feed.held.size(), 1u);
+  feed.join();
+  expectBooksAgree(feed);
+  feed.decide(0, false);
+  ASSERT_EQ(feed.levels().size(), 1u);
+  expectBooksAgree(feed);
+}
+
+// Two fills held at once and refused one by one: the quote comes back with the
+// first and grows with the second.
+TEST(MdFixBook, AQuoteComesBackInParts)
+{
+  LastLookFeed feed;
+  feed.quote(10, Side::SELL, 100, 5);
+  feed.take(20, Side::BUY, 100, 3);
+  feed.take(21, Side::BUY, 100, 2, 3);
+  ASSERT_EQ(feed.held.size(), 2u);
+  expectBooksAgree(feed);
+  feed.decide(0, false);
+  expectBooksAgree(feed);
+  feed.decide(0, false);
+  ASSERT_EQ(feed.levels().size(), 1u);
+  EXPECT_EQ(feed.levels().begin()->second, qty(5).raw());
+  expectBooksAgree(feed);
+}
+
+// A quote deleted when its whole size was held is not deleted a second time
+// when the maker takes the fill, or when the quote is canceled meanwhile.
+TEST(MdFixBook, AQuoteIsDeletedOnce)
+{
+  for (const bool canceled : {false, true})
+  {
+    SCOPED_TRACE(canceled ? "canceled during the hold" : "the fill is accepted");
+    LastLookFeed feed;
+    feed.quote(10, Side::BUY, 100, 5);
+    feed.take(20, Side::SELL, 100, 5);
+    ASSERT_EQ(feed.held.size(), 1u);
+    if (canceled)
+    {
+      feed.send(CancelOrder{10, SYM, {}, 1});
+    }
+    feed.decide(0, true);
+    EXPECT_TRUE(feed.levels().empty());
+    expectBooksAgree(feed);
+  }
+}
+
+// An amend can send a resting order across the book into a hold. While it is
+// held whole it shows nothing, and refused it comes back as a new entry.
+TEST(MdFixBook, AnAmendedOrderComesBackAfterARefusedFill)
+{
+  for (const double size : {2.0, 5.0})
+  {
+    for (const bool accept : {false, true})
+    {
+      SCOPED_TRACE(std::to_string(size) + (accept ? " accepted" : " refused"));
+      LastLookFeed feed;
+      feed.quote(10, Side::BUY, 100, 2);
+      feed.send(limit(20, Side::SELL, 101, 4, 2));
+      ModifyOrder m;
+      m.id = 20;
+      m.symbol = SYM;
+      m.newPrice = px(100);
+      m.newQty = qty(size);
+      m.accountId = 2;
+      feed.send(m);
+      ASSERT_EQ(feed.held.size(), 1u);
+      expectBooksAgree(feed);
+      feed.decide(0, accept);
+      expectBooksAgree(feed);
+    }
+  }
+}
+
+namespace
+{
+// Any mix of quotes, takers, answers and cancels, with a client joining now
+// and then: after every command every client's book is the engine's.
+void randomCommands(bool amendsAndIcebergs)
+{
+  std::mt19937_64 rng(20270101);
+  const auto pick = [&](uint64_t n)
+  { return rng() % n; };
+  for (int run = 0; run < 20; ++run)
+  {
+    LastLookFeed feed;
+    OrderId id = 1;
+    for (int step = 0; step < 300; ++step)
+    {
+      const uint64_t what = pick(amendsAndIcebergs ? 12 : 10);
+      const uint64_t acct = 1 + pick(2);
+      const double price = 100 + static_cast<double>(pick(3));
+      const double size = 1 + static_cast<double>(pick(4));
+      if (what < 6)
+      {
+        // Account 1 quotes with the last look, account 2 trades against it.
+        NewOrder o = limit(id++, pick(2) != 0 ? Side::BUY : Side::SELL, price, size,
+                           what < 3 ? 1 : 2);
+        o.lastLook = what < 3;
+        if (what >= 3 && pick(2) != 0)
+        {
+          o.tif = TimeInForce::IOC;
+        }
+        else if (amendsAndIcebergs && pick(3) == 0)
+        {
+          o.visibleQuantity = qty(1);
+        }
+        feed.send(o);
+      }
+      else if (what < 9 && !feed.held.empty())
+      {
+        feed.decide(pick(feed.held.size()), pick(2) != 0);
+      }
+      else if (what < 10)
+      {
+        feed.send(CancelOrder{1 + pick(id), SYM, {}, acct});
+      }
+      else
+      {
+        ModifyOrder m;
+        m.id = 1 + pick(id);
+        m.symbol = SYM;
+        m.newPrice = px(price);
+        m.newQty = qty(size);
+        m.accountId = acct;
+        feed.send(m);
+      }
+      if (step % 100 == 50)
+      {
+        feed.join();
+      }
+      expectBooksAgree(feed);
+      if (testing::Test::HasFailure())
+      {
+        FAIL() << "run " << run << ", step " << step;
+      }
+    }
+  }
+}
+}  // namespace
+
+TEST(MdFixBook, EveryClientsBookIsTheEnginesAfterEveryCommand)
+{
+  randomCommands(false);
+}
+
+TEST(MdFixBook, EveryClientsBookIsTheEnginesWithAmendsAndIcebergs)
+{
+  randomCommands(true);
+}
+
+namespace
+{
+// The venue's own reports about one resting order, as the publisher gets them.
+OrderAccepted accepted(OrderId id, Side side, double price, double shown)
+{
+  OrderAccepted e;
+  e.id = id;
+  e.symbol = SYM;
+  e.side = side;
+  e.price = px(price);
+  e.leavesQty = qty(shown);
+  return e;
+}
+
+FillHeld heldWhole(OrderId maker, double price, double size)
+{
+  FillHeld e;
+  e.heldId = 1;
+  e.symbol = SYM;
+  e.makerId = maker;
+  e.takerId = 900;
+  e.price = px(price);
+  e.qty = qty(size);
+  return e;
+}
+
+OrderModified amended(OrderId id, double price, double leaves, double shown)
+{
+  OrderModified e;
+  e.id = id;
+  e.symbol = SYM;
+  e.price = px(price);
+  e.leavesQty = qty(leaves);
+  e.displayLeaves = qty(shown);
+  return e;
+}
+
+OrderCanceled ended(OrderId id, CancelReason reason)
+{
+  OrderCanceled e;
+  e.id = id;
+  e.symbol = SYM;
+  e.reason = reason;
+  return e;
+}
+
+void expectOnly(const std::vector<MdMessage>& out, MdType type, OrderId id, Side side, double price,
+                double size)
+{
+  ASSERT_EQ(out.size(), 1u);
+  EXPECT_EQ(static_cast<int>(out[0].type), static_cast<int>(type));
+  EXPECT_EQ(out[0].id, id);
+  EXPECT_TRUE(out[0].side == side);
+  EXPECT_EQ(out[0].price.raw(), px(price).raw());
+  EXPECT_EQ(out[0].qty.raw(), qty(size).raw());
+}
+
+using Depth = std::map<std::pair<bool, int64_t>, int64_t>;  // bid or not, price -> size
+
+// The entries of the public book by price. The depth at the prices used here
+// has to say the same, and no entry may be there with nothing to show.
+Depth entries(const MarketDataPublisher<>& md)
+{
+  Depth sums;
+  const MdSnapshot snap = md.snapshotAtomic();
+  for (const MdMessage& m : snap.orders)
+  {
+    EXPECT_NE(m.qty.raw(), 0) << "entry " << m.id;
+    sums[{m.side == Side::BUY, m.price.raw()}] += m.qty.raw();
+  }
+  Depth depth;
+  for (const double p : {98.0, 99.0, 100.0, 101.0, 102.0})
+  {
+    for (const bool bid : {true, false})
+    {
+      const Quantity there = bid ? md.book().bidAtPrice(px(p)) : md.book().askAtPrice(px(p));
+      if (!there.isZero())
+      {
+        depth[{bid, px(p).raw()}] = there.raw();
+      }
+    }
+  }
+  EXPECT_EQ(depth, sums);
+  return sums;
+}
+}  // namespace
+
+// The entry goes with the size, and the end of the order has nothing to add.
+TEST(MdZeroSize, AnOrderThatEndsWhileHeldWholeIsDeletedOnce)
+{
+  for (const CancelReason reason : {CancelReason::UserRequested, CancelReason::Expired})
+  {
+    SCOPED_TRACE(reason == CancelReason::Expired ? "expired" : "canceled");
+    Feed f;
+    f.md.onEvent(accepted(10, Side::BUY, 100, 5), 1);
+    f.out.clear();
+    f.md.onEvent(heldWhole(10, 100, 5), 2);
+    f.md.onEvent(ended(10, reason), 3);
+    expectOnly(f.out, MdType::Executed, 10, Side::BUY, 100, 0);
+    EXPECT_TRUE(entries(f.md).empty());
+  }
+}
+
+TEST(MdZeroSize, AnAmendOfAnOrderHeldWholeIsSeenWhenItShowsAgain)
+{
+  Feed f;
+  f.md.onEvent(accepted(10, Side::BUY, 100, 5), 1);
+  f.md.onEvent(heldWhole(10, 100, 5), 2);
+  f.out.clear();
+  f.md.onEvent(amended(10, 99, 5, 0), 3);
+  EXPECT_TRUE(f.out.empty());
+  EXPECT_TRUE(entries(f.md).empty());
+
+  f.md.onEvent(amended(10, 99, 5, 5), 4);
+  expectOnly(f.out, MdType::AddOrder, 10, Side::BUY, 99, 5);
+  EXPECT_EQ(entries(f.md), (Depth{{{true, px(99).raw()}, qty(5).raw()}}));
+}
+
+// The entry is deleted where it stood. A subscriber has nothing at the new
+// price.
+TEST(MdZeroSize, AnAmendThatLeavesNothingShownDeletesTheEntryAtItsOldPrice)
+{
+  {
+    SCOPED_TRACE("the publisher alone");
+    Feed f;
+    f.md.onEvent(accepted(20, Side::SELL, 101, 4), 1);
+    f.out.clear();
+    f.md.onEvent(amended(20, 100, 4, 0), 2);
+    expectOnly(f.out, MdType::Executed, 20, Side::SELL, 101, 0);
+    EXPECT_TRUE(entries(f.md).empty());
+  }
+
+  // Order 20 is amended to the price of a quote with the last look, and the
+  // quote holds all of it.
+  SCOPED_TRACE("with an engine");
+  SymbolConfig c = cfg();
+  c.lastLookWindowNs = DurationNs{1'000 * SEC};
+  Feed f(c);
+  NewOrder maker = limit(10, Side::BUY, 100, 4);
+  maker.lastLook = true;
+  f.eng.submit(maker, 1'000);
+  f.eng.submit(limit(20, Side::SELL, 101, 4, 2), 2'000);
+  f.out.clear();
+  ModifyOrder m;
+  m.id = 20;
+  m.symbol = SYM;
+  m.newPrice = px(100);
+  m.newQty = qty(4);
+  m.accountId = 2;
+  f.eng.submit(m, 3'000);
+  std::vector<MdMessage> about;
+  for (const MdMessage& seen : f.out)
+  {
+    if (seen.id == 20)
+    {
+      about.push_back(seen);
+    }
+  }
+  expectOnly(about, MdType::Executed, 20, Side::SELL, 101, 0);
+  EXPECT_TRUE(entries(f.md).empty());
+}
+
+TEST(MdZeroSize, TheEntriesAreTheDepthAndNoneIsEmpty)
+{
+  LastLookFeed feed;
+  const auto expectTheEnginesBook = [&](const char* after)
+  {
+    SCOPED_TRACE(after);
+    EXPECT_EQ(entries(*feed.md), feed.levels());
+  };
+  feed.quote(10, Side::BUY, 100, 5);
+  feed.quote(11, Side::BUY, 100, 3);
+  expectTheEnginesBook("two quotes");
+  feed.take(20, Side::SELL, 100, 5);
+  expectTheEnginesBook("the first is held whole");
+  feed.take(21, Side::SELL, 100, 1);
+  expectTheEnginesBook("the second is held in part");
+  feed.send(limit(30, Side::SELL, 101, 4, 2));
+  expectTheEnginesBook("an offer above them");
+  ModifyOrder m;
+  m.id = 30;
+  m.symbol = SYM;
+  m.newPrice = px(100);
+  m.newQty = qty(2);
+  m.accountId = 2;
+  feed.send(m);
+  ASSERT_EQ(feed.held.size(), 3u);
+  EXPECT_TRUE(feed.levels().empty());
+  expectTheEnginesBook("the offer is amended into the rest: everything is held");
+
+  feed.decide(0, false);
+  expectTheEnginesBook("the first fill is refused");
+  feed.decide(0, false);
+  expectTheEnginesBook("the second fill is refused");
+  feed.decide(0, true);
+  expectTheEnginesBook("the third fill is accepted");
+  EXPECT_FALSE(feed.levels().empty());
+
+  feed.take(22, Side::SELL, 100, 6);
+  EXPECT_TRUE(feed.levels().empty());
+  expectTheEnginesBook("both are held whole");
+  feed.send(CancelOrder{10, SYM, {}, 1});
+  expectTheEnginesBook("one of them is canceled");
+  while (!feed.held.empty())
+  {
+    feed.decide(0, false);
+    expectTheEnginesBook("the rest is refused");
+  }
 }

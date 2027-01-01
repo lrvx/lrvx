@@ -242,7 +242,7 @@ class Feed
   double shows(OrderId id) const
   {
     const auto it = followed_.find(id);
-    return it == followed_.end() || it->second.size.isZero() ? -1 : it->second.size.toDouble();
+    return it == followed_.end() ? -1 : it->second.size.toDouble();
   }
   // The reason of the last refusal, of an order or of an amend.
   RejectReason refusal() const { return refusal_; }
@@ -317,6 +317,10 @@ class Feed
     {
       case MdType::AddOrder:
         say("added");
+        if (known != followed_.end())
+        {
+          fail("an order the feed has already: " + lines_.back());
+        }
         followed_[m.id] = Shown{m.side, m.price, m.qty};
         prices_.insert(m.price);
         break;
@@ -333,6 +337,10 @@ class Feed
           fail("a fill adds to the order: " + lines_.back());
         }
         known->second.size = m.qty;
+        if (m.qty.isZero())
+        {
+          followed_.erase(known);
+        }
         break;
       case MdType::Replace:
         say("changed");
@@ -364,18 +372,10 @@ class Feed
     return s;
   }
 
-  // An order that last look holds whole is not in the book and stays in the
-  // feed with no size, because a refusal brings it back. Any other order with
-  // no size has traded.
+  // An entry ends when its size does, whether the order has traded or last look
+  // holds it whole. A refusal brings a held order back as a new entry.
   void compare()
   {
-    std::set<OrderId> held;
-    engine_.forEachHold(
-        [&](const auto& h)
-        {
-          held.insert(h.maker);
-          held.insert(h.taker);
-        });
     Orders book;
     std::map<std::pair<Side, Price>, Quantity> levels;
     engine_.book().forEachOrder(
@@ -387,19 +387,11 @@ class Feed
     Orders snapshot;
     for (const MdMessage& m : md_->snapshotAtomic().orders)
     {
-      if (!m.qty.isZero() || !held.contains(m.id))
-      {
-        snapshot[m.id] = Shown{m.side, m.price, m.qty};
-      }
+      snapshot[m.id] = Shown{m.side, m.price, m.qty};
     }
-    std::erase_if(followed_, [&](const auto& o)
-                  { return o.second.size.isZero() && !held.contains(o.first); });
-    Orders messages = followed_;
-    std::erase_if(messages, [](const auto& o)
-                  { return o.second.size.isZero(); });
-    if (messages != book)
+    if (followed_ != book)
     {
-      fail("the book has " + text(book) + "the messages add up to " + text(messages));
+      fail("the book has " + text(book) + "the messages add up to " + text(followed_));
     }
     if (snapshot != book)
     {
@@ -694,12 +686,13 @@ TYPED_TEST(VenueFeedAmends, TheFeedFollowsTheBookWhenAWholePeakWasHeld)
   EXPECT_EQ(f.send(1, limit(2, BUY, 100, 2)), (Lines{filled(1, 100, 2)}));
   EXPECT_EQ(f.answer(1, false).size(), 1U);
   EXPECT_LT(f.shows(1), 10);
-  // All of it held, one peak after the other: out of the book, not of the feed.
+  // All of it held, one peak after the other: out of the book and of the feed,
+  // so the part that comes back is a new entry.
   f.all(cancel(1), cancel(2), lastLook(iceberg(limit(3, SELL, 100, 4), 2)));
   EXPECT_EQ(f.send(3, limit(4, BUY, 100, 4)), (Lines{filled(3, 100, 2), filled(3, 100, 0)}));
   EXPECT_EQ(f.shows(3), -1);
-  EXPECT_EQ(f.answer(3, true), (Lines{filled(3, 100, 0)}));
-  EXPECT_EQ(f.wait(3, WINDOW_NS + 1), (Lines{changed(3, 100, 2)}));
+  EXPECT_EQ(f.answer(3, true), Lines{});
+  EXPECT_EQ(f.wait(3, WINDOW_NS + 1), (Lines{added(3, 100, 2)}));
 }
 
 TYPED_TEST(VenueFeedAmends, ATakerWhoseRemainderRestsAsAnIceberg)
@@ -756,7 +749,8 @@ TYPED_TEST(VenueFeedAmends, AnAmendedOrderHeldWholeShowsNothingUntilTheAnswer)
     SCOPED_TRACE(accept);
     Feed<TypeParam> f;
     f.all(limit(1, SELL, 101, 10), lastLook(limit(2, BUY, 100, 12)));
-    EXPECT_EQ(f.send(1, amend(1, 100, 10)), (Lines{changed(1, 100, 0)}));
+    // The entry goes from the price it was shown at.
+    EXPECT_EQ(f.send(1, amend(1, 100, 10)), (Lines{filled(1, 101, 0)}));
     f.answer(1, accept);
     EXPECT_EQ(f.shows(1), accept ? -1 : 10);
   }
@@ -910,7 +904,7 @@ TYPED_TEST(VenueFeedAmends, ARejectedOrderWithTheNumberOfALiveOneLeavesThatOneIn
   }
 }
 
-// Last look holds all of it, so the order is in the feed with no size.
+// Last look holds all of it, so the order is not in the feed until the answer.
 TYPED_TEST(VenueFeedAmends, ARejectedOrderWithTheNumberOfAHeldOneLeavesThatOneInTheFeed)
 {
   Feed<TypeParam> f;
@@ -918,7 +912,7 @@ TYPED_TEST(VenueFeedAmends, ARejectedOrderWithTheNumberOfAHeldOneLeavesThatOneIn
   EXPECT_EQ(f.shows(1), -1);
   EXPECT_EQ(f.send(limit(1, SELL, 100, 5, 6)), Lines{});
   EXPECT_EQ(f.refusal(), RejectReason::DuplicateOrderId);
-  EXPECT_EQ(f.answer(1, false), (Lines{changed(1, 100, 5)}));
+  EXPECT_EQ(f.answer(1, false), (Lines{added(1, 100, 5)}));
 }
 
 // Some refusals name a number that is not the order's: the bid of a quote that

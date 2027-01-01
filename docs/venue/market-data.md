@@ -38,6 +38,13 @@ publisher is constructed. One publisher serves one symbol; several publishers
 may share a multicast group, and the symbol in every root block is what a
 consumer demultiplexes on before any gap accounting.
 
+**An order is an entry of the book while it shows a size.** `Executed` with a
+remaining quantity of zero deletes the entry, and no `Cancel` follows it. The
+order itself may still be working: last look can hold all of it, or an amend can
+leave it without a shown quantity. When it shows a size again it comes back as an
+`AddOrder`, under the same id. In between the feed says nothing about it, and a
+snapshot leaves it out.
+
 ## Time: `engineTsNs` and `sendTsNs`
 
 Every message on every path carries two nanosecond timestamps, and they mean
@@ -243,7 +250,8 @@ strictly in seq order per `(symbol, epoch)`:
   request does not strand the consumer.
 - An epoch change drops held state, resets the stream to seq 1 and fires
   `onEpoch` so the consumer can re-snapshot.
-- `reset()` fast-forwards a stream after a snapshot was applied.
+- `reset()` fast-forwards a stream after a snapshot was applied. What was held
+  under another epoch is dropped.
 
 `UdpMdSubscriber::setGapDetector` wires this into `recv()`: with a detector
 attached, `recv()` only surfaces in-order messages; without one it is the raw
@@ -262,8 +270,11 @@ length-prefixed frames, one request per connection:
 
 - client sends `ResendRequest{symbol, fromSeq}` (`fromSeq=0` = late joiner);
 - if `fromSeq` is inside the ring, the server replays the increments with
-  `seq >= fromSeq` and closes (EOF terminates the replay);
-- otherwise it answers `SnapshotRequired` followed by `SnapshotBegin` + the
+  `seq >= fromSeq` and closes (EOF terminates the replay). The next number to be
+  emitted replays nothing;
+- otherwise (`fromSeq` is older than the ring, or a number the feed has not
+  reached, which can only come from an earlier run of the publisher) it answers
+  `SnapshotRequired` followed by `SnapshotBegin` + the
   instrument's current state + `AddOrder` body messages (`seq=0`, epoch set) +
   `SnapshotEnd{lastSeq}`; the consumer applies the body and resumes the
   incremental feed at `lastSeq+1`.
@@ -348,9 +359,15 @@ while (rsub.recv(m)) book.apply(m);   // strictly in seq order, holes already re
   `maxGapBeforeSnapshot` → snapshot recovery (`fromSeq = 0`): the body goes to
   `onSnapshot`, the sequencer fast-forwards to `lastSeq + 1` and the
   incremental feed continues. A deep gap takes this path because the server
-  would route it there anyway once the ring has trimmed.
+  would route it there anyway once the ring has trimmed. A restart that is first
+  seen in the answer to a `ResendRequest` is an epoch change too: that replay is
+  not applied, and the snapshot is asked for instead. So it is when the answer
+  brings nothing: a new run that is one message short of the number asked for
+  has nothing to replay.
 - **Failure** → bounded retries with doubling backoff (`maxAttempts`,
-  `initialBackoff`), never an eternal loop. On exhaustion the incident is
+  `initialBackoff`), never an eternal loop. A request for the snapshot that is
+  answered without one is a failure too: the server has no publisher for the
+  symbol, or is stopping. On exhaustion the incident is
   counted in `recoveriesFailed()` and the stream falls back to plain gap
   semantics — the detector re-raises on further traffic and recovery re-arms
   (a test drives exactly that: server down → bounded failure → clean `recv()`
@@ -414,7 +431,10 @@ below):
 
 - `Subscribe{symbol, fromSeq, snapshotOnly}` — start streaming. `fromSeq = 0`
   asks for the atomic snapshot followed by increments; `fromSeq > 0` resumes
-  at that seq. `snapshotOnly` serves one book and leaves no subscription.
+  at that seq. `snapshotOnly` serves one book, whatever `fromSeq` is, and starts
+  no subscription. One the connection already has for the symbol goes on without
+  a hole: the increments up to the book's `lastSeq` come ahead of it, the others
+  behind it.
 - `Unsubscribe{symbol}` — stop that symbol; the others keep flowing. One
   connection carries any number of symbols.
 - `ResendRequest{symbol, fromSeq}` — the same verb the recovery channel uses,
@@ -423,15 +443,16 @@ below):
 **Subscribing mid-stream.** A snapshot taken while the feed is moving must
 neither lose an increment nor let one jump ahead of the book it belongs to.
 The symbol is registered *unarmed* first, so every increment from that instant
-is encoded and parked in a bounded buffer; the snapshot is then taken outside
+is parked in a bounded buffer; the snapshot is then taken outside
 the session lock; finally the snapshot frames are queued, the parked
 increments past `lastSeq` are queued behind them, and the subscription arms at
 `lastSeq + 1`. A test drives exactly that race and checks the joiner's book
 against a consumer that watched from the first message.
 
 **Resend.** `fromSeq` inside the ring is replayed from it
-(`MdCounters::resendServed`). `fromSeq` older than the ring's tail gets the
-explicit `SnapshotRequired` followed by a full snapshot
+(`MdCounters::resendServed`). `fromSeq` older than the ring's tail, or a number
+the feed has not reached, gets the explicit `SnapshotRequired` followed by a full
+snapshot
 (`MdCounters::snapshotsServed`) — the same two-way answer the recovery channel
 gives, without a second connection. Replayed increments may arrive behind
 newer live ones; a consumer sequences with `GapDetector` exactly as on the
@@ -457,7 +478,9 @@ expected to beat back.
 **Publisher restart.** A message whose `epoch` differs from the
 subscription's resets the delivery position, so a feed that restarted at
 `seq = 1` is not filtered out as stale by a subscription still expecting
-`seq = 500`. The subscriber sees the epoch change and re-subscribes.
+`seq = 500`. The subscriber sees the epoch change and re-subscribes. A number
+from before the restart is answered like any other: with the book when the new
+run has not reached it, and with a replay under the new `epoch` when it has.
 
 **Counters.** `subscribers` (live sessions), `slowConsumerDisconnects`,
 `idleDisconnects`, `subscribeRejects`, plus the shared `resendServed` /
@@ -512,10 +535,10 @@ collapses repeats into a map, while market data is built on repeating groups
 | Tag | Field | Handling |
 |---|---|---|
 | 262 | MDReqID | required; echoed on every W/X/Y |
-| 263 | SubscriptionRequestType | `0` snapshot, `1` snapshot + updates, `2` unsubscribe; anything else → `35=Y`, `281=4` |
+| 263 | SubscriptionRequestType | `0` snapshot (a subscription to the symbol keeps its own 262 and entry types), `1` snapshot + updates, `2` unsubscribe; anything else → `35=Y`, `281=4` |
 | 264 | MarketDepth | `0` or absent = full book; a positive depth → `35=Y`, `281=5` |
 | 267 / 269 | MDEntryTypes | `0` bid, `1` offer, `2` trade; omitted = all three; unknown → `35=Y`, `281=8` |
-| 146 / 55 | Symbols | one subscription per symbol; none → `35=Y`, `281=0` |
+| 146 / 55 | Symbols | one subscription per symbol, a symbol named twice is served once; none → `35=Y`, `281=0` |
 
 **Outbound**
 
@@ -533,7 +556,8 @@ collapses repeats into a map, while market data is built on repeating groups
   tags 5001/5002.
 - **35=f SecurityStatus** — 324, 55, 326 `SecurityTradingStatus`, 60, 58, and
   5003 for a volatility-pause deadline. Sent on every trading-status
-  transition regardless of the `MDEntryType` filter.
+  transition regardless of the `MDEntryType` filter. 324 is the 262 of the
+  subscription; ahead of a book it is the 262 of the request the book answers.
 - **35=Y MarketDataRequestReject** — 262, 281 `MDReqRejReason`, 58.
 
 **Session layer.** Deliberately a light one — Logon (35=A), Heartbeat (35=0),
