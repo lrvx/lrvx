@@ -193,6 +193,7 @@ class MatchingEngine
   void setFatFinger(Quantity maxOrderQty, Volume maxOrderNotional) noexcept;
   void setPositionLimit(Quantity maxPositionQty) noexcept;
   void setMaxOpenOrders(uint32_t n) noexcept;
+  void setMaxIcebergPeaks(uint32_t n) noexcept;
   void setMarginBps(int32_t initialBps, int32_t maintenanceBps) noexcept;
 
   // engine/publications.inl
@@ -301,6 +302,7 @@ class MatchingEngine
   RejectReason instrumentStateRefusal() const;
   RejectReason validateConditional(const NewOrder& o) const;
   RejectReason sizeLimitRefusal(const NewOrder& o) const;
+  RejectReason peakRefusal(Quantity peak, Quantity total) const;
   bool atOpenOrderCap(uint64_t account) const;
   bool idInUse(OrderId id) const;
   RejectReason priceRefusal(Price p) const;
@@ -327,8 +329,9 @@ class MatchingEngine
       ro.leaves = peak;
     }
   }
-  // An order that shows itself whole is not an iceberg. Asked once its size is
-  // final: a reduce-only order may have been cut to its position first.
+  // An order that shows itself whole is not an iceberg. Asked about the size it
+  // was sent with, before a reduce-only order is cut to its position: an iceberg
+  // that was cut keeps its peak, an amend can make the order larger again.
   static void settlePeak(NewOrder& o)
   {
     if (o.visibleQuantity.raw() < 0 || o.visibleQuantity >= o.quantity)
@@ -400,6 +403,7 @@ class MatchingEngine
     Quantity filled{};
     bool reduceOnly{false};
     uint64_t clientOrderId{0};
+    Quantity peak{};
   };
   std::optional<OpenOrder> openOrder(OrderId id) const;
   std::optional<OrderId> orderNamed(OrderId id, OrderRef idIs, uint64_t account) const;

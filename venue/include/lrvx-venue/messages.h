@@ -574,6 +574,7 @@ enum RiskLimitField : uint16_t
   RiskMaxOpenOrders = 1u << 2,
   RiskMaxPosition = 1u << 3,
   RiskMargin = 1u << 4,  // initialMarginBps + maintenanceMarginBps
+  RiskIcebergPeaks = 1u << 5,
 };
 
 // Live risk limits.
@@ -594,7 +595,7 @@ struct SetRiskLimits
   Quantity maxOrderQty{};
   Volume maxOrderNotional{};
   uint32_t maxOpenOrders{};
-  uint8_t pad2_[4]{};  // explicit alignment padding
+  uint32_t maxIcebergPeaks{};
   Quantity maxPositionQty{};
   int32_t initialMarginBps{};
   int32_t maintenanceMarginBps{};

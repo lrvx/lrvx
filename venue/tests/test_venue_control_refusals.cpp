@@ -281,7 +281,8 @@ const std::vector<Verb>& verbs()
         {"maxOpenOrders", "25"},
         {"maxPositionQty", "7.5", Kind::Decimal},
         {"initialMarginBps", "1000"},
-        {"maintenanceMarginBps", "600"}},
+        {"maintenanceMarginBps", "600"},
+        {"maxIcebergPeaks", "40"}},
        [](const Console& c, const std::string& answer)
        {
          if (const auto* m = only<SetRiskLimits>(c, answer))
@@ -289,7 +290,8 @@ const std::vector<Verb>& verbs()
            EXPECT_EQ(m->symbol, 1u);
            EXPECT_EQ(m->fields, RiskLimitField::RiskLuld | RiskLimitField::RiskFatFinger |
                                     RiskLimitField::RiskMaxOpenOrders |
-                                    RiskLimitField::RiskMaxPosition | RiskLimitField::RiskMargin);
+                                    RiskLimitField::RiskMaxPosition | RiskLimitField::RiskMargin |
+                                    RiskLimitField::RiskIcebergPeaks);
            EXPECT_EQ(m->luldBps, 500);
            EXPECT_EQ(m->luldHaltNs.count(), 1000);
            EXPECT_EQ(m->maxOrderQty, qty(3));
@@ -298,6 +300,7 @@ const std::vector<Verb>& verbs()
            EXPECT_EQ(m->maxPositionQty, qty(7.5));
            EXPECT_EQ(m->initialMarginBps, 1000);
            EXPECT_EQ(m->maintenanceMarginBps, 600);
+           EXPECT_EQ(m->maxIcebergPeaks, 40u);
          }
        }},
       {"setAccountRiskLimits",
