@@ -14441,6 +14441,15 @@ lrvx.BacktestResult(
 | `mark_price(symbol, price)` | `None` | The price an open position in `symbol` is valued at; the last call wins. A symbol never marked is valued at its last fill |
 | `open_positions()` | `ndarray` | Positions still open as a `PyOpenPosition` structured array, ascending symbol id |
 
+Money and quantity hold up to about 92.2 billion. Past that the constructor and
+the methods above raise `OverflowError` naming the number that does not fit (the
+initial capital, the size of a fill, the value of a position, the equity), and so
+does a run of `BacktestRunner`. Count the money or the quantity in thousands for a larger
+account or a quote currency with large numbers.
+
+A NaN is refused with `ValueError` that names it: the initial capital, a fee rate once it is
+used, the price or the quantity of `record_fill`, the price of `mark_price`.
+
 ### `stats()` keys
 
 The [`Stats`](engine.md#stats) object returned by `Engine.run()` is a different, smaller set, but the key names are the same.

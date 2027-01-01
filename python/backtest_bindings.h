@@ -19,6 +19,7 @@
 #include "order_type_bindings.h"
 #include "rate_limit_bindings.h"
 
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -641,6 +642,8 @@ class PyBacktestResult
   void recordFill(uint64_t orderId, uint32_t symbol, const std::string& sideStr, double price,
                   double qty, int64_t timestampNs, bool isMaker)
   {
+    requireNumber(price, "the price of a fill");
+    requireNumber(qty, "the size of a fill");
     Fill fill{};
     fill.orderId = orderId;
     fill.symbol = symbol;
@@ -700,7 +703,7 @@ class PyBacktestResult
 
   void markPrice(uint32_t symbol, double price)
   {
-    _result->markPrice(symbol, Price::fromDouble(price));
+    _result->markPrice(symbol, price);
   }
 
   py::array_t<PyOpenPosition> openPositions() const
@@ -745,6 +748,15 @@ class PyBacktestResult
   }
 
  private:
+  // Price and Quantity turn a NaN into zero.
+  static void requireNumber(double value, const char* what)
+  {
+    if (std::isnan(value))
+    {
+      throw py::value_error(std::string("backtest: ") + what + " is not a number");
+    }
+  }
+
   BacktestConfig _config;
   std::unique_ptr<BacktestResult> _result;
 };
