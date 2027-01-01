@@ -1749,16 +1749,18 @@ TYPED_TEST(VenuePegBand, ShardStartsFromItsCheckpointsAfterTheNarrowing)
     ASSERT_EQ(Shard::scanGenerations(base).snapshots.size(), 2u);
     ASSERT_FALSE(std::filesystem::exists(base)) << "the journal before the checkpoints is still there";
 
-    Ledger ledger;
-    Shard shard(cfg(), base, makeBook<TypeParam>(), Journal::Sync::Off, clock);
-    shard.engine().setLedger(&ledger, VENUE_ACCT);
-    EXPECT_NO_THROW(shard.start());
-    if (shard.ready())
     {
-      EXPECT_EQ(shard.engine().stateHash(), hash);
-      EXPECT_EQ(ordersOf(shard.engine().book()), orders);
-      EXPECT_FALSE(crossed(shard.engine().book()));
-      shard.stop();
+      Ledger ledger;
+      Shard shard(cfg(), base, makeBook<TypeParam>(), Journal::Sync::Off, clock);
+      shard.engine().setLedger(&ledger, VENUE_ACCT);
+      EXPECT_NO_THROW(shard.start());
+      if (shard.ready())
+      {
+        EXPECT_EQ(shard.engine().stateHash(), hash);
+        EXPECT_EQ(ordersOf(shard.engine().book()), orders);
+        EXPECT_FALSE(crossed(shard.engine().book()));
+        shard.stop();
+      }
     }
     std::filesystem::remove_all(dir);
   }
