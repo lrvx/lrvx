@@ -77,6 +77,7 @@ class QuoteLegs
     o.visibleQuantity = q.visibleQuantity;
     o.expiryNs = q.expiryNs;
     o.clientOrderId = q.clientOrderId;
+    o.session = q.session;
     return o;
   }
 };
@@ -124,6 +125,7 @@ class QuoteLadderLegs
     q.visibleQuantity = l.visibleQuantity;
     q.expiryNs = l.expiryNs;
     q.clientOrderId = l.clientOrderId;
+    q.session = l.session;
     return q;
   }
 };

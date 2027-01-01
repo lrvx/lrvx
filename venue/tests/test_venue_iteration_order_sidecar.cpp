@@ -9,8 +9,8 @@
  * Hash-bucket order must not reach anything observable (perimeter half).
  *
  * The FIX session sidecar is the venue's only hand-rolled binary file outside
- * the journal: `<base>.fixsessions`, written at every checkpoint boundary with
- * a CRC32 over the whole payload. Both halves of it -- FixSessionHost's
+ * the journal: `<base>.fixsessions`, written at a clean stop with a CRC32 over
+ * the whole payload. Both halves of it -- FixSessionHost's
  * inbound expectedIn and SessionRegistry's outbound lastSeq -- were serialized
  * by walking an unordered_map, so the BYTES, and the CRC over them, were a
  * function of which standard library the venue was built against rather than
@@ -109,7 +109,7 @@ void test_fix_session_sidecar_accounts_sorted()
   std::vector<uint64_t> descending = kAccounts;
   std::sort(descending.begin(), descending.end(), std::greater<uint64_t>());
 
-  FixSessionHost host;
+  FixSessionHost host{SymbolScales{}};
   const auto seed = blobOf(descending);
   CHECK(host.restore(seed.data(), seed.size()) == seed.size());
 
@@ -126,7 +126,7 @@ void test_fix_session_sidecar_accounts_sorted()
   // The bytes are a function of the state, not of how the state was reached:
   // a host seeded in the opposite order writes the identical payload, CRC
   // included. This is the claim a replica diffing sidecars actually relies on.
-  FixSessionHost other;
+  FixSessionHost other{SymbolScales{}};
   const auto ascending = blobOf(want);
   CHECK(other.restore(ascending.data(), ascending.size()) == ascending.size());
   std::vector<uint8_t> out2;

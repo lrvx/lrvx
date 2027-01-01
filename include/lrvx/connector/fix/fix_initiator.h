@@ -48,10 +48,11 @@
  * discipline the venue's sidecar uses -- tmp file, fsync, atomic rename,
  * trailing CRC32, and a torn file that loads as absent rather than as a wrong
  * sequence space. With a restored sidecar, a Logon without 141=Y continues the
- * pre-restart space and the acceptor accepts it. The resend LOG is not
- * persisted, so a ResendRequest reaching into the pre-restart range is answered
- * with GapFill -- the same honest signal the venue gives for history it no
- * longer holds.
+ * pre-restart space, and an acceptor that has kept its half accepts it (a lrvx
+ * venue keeps it across a clean stop, not across a crash). The resend LOG is
+ * not persisted, so a ResendRequest reaching into the pre-restart range is
+ * answered with GapFill -- the same honest signal the venue gives for history it
+ * no longer holds.
  *
  * Transport: none. FixInitiator hands finished FIX messages to a SendFn and is
  * fed complete messages through onFrame(), so it runs over the framed TCP
@@ -77,6 +78,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -101,6 +103,8 @@ struct FixInitiatorConfig
   // How many application messages stay replayable for a counterparty's
   // ResendRequest. Older ones gap-fill.
   size_t resendLogCapacity{4096};
+  // The instruments whose raws are not counted at 1e8.
+  InstrumentScales scales{};
 };
 
 // The two counters that have to survive a restart, and nothing else.
@@ -248,8 +252,17 @@ class FixInitiator
   // them at a boundary that means something to it rather than on every message.
   using SeqObserver = std::function<void(const FixSeqState&)>;
 
+  // Throws std::invalid_argument when a scale is not a power of ten.
   explicit FixInitiator(FixInitiatorConfig cfg = {}) : cfg_(std::move(cfg))
   {
+    for (const auto& [symbol, scale] : cfg_.scales)
+    {
+      if (!decwire::powerOfTen(scale.price) || !decwire::powerOfTen(scale.qty))
+      {
+        throw std::invalid_argument("FixInitiator: instrument " + std::to_string(symbol) +
+                                    ": the scales must be powers of ten");
+      }
+    }
     hbNs_ = proposedHeartBtNs();
   }
 
@@ -338,12 +351,9 @@ class FixInitiator
   // body for a future resend. False = not sent, and it never will be: not
   // logged on, an order type FIX 4.4 has no value for, or the write failed. A
   // failed write keeps its 34, which a ResendRequest gets back as a GapFill.
-  bool submit(const NewOrderRequest& o, int64_t nowNs) { return sendApp(ClientCodec::encode(o), nowNs); }
-  bool cancel(const CancelRequest& c, int64_t nowNs) { return sendApp(ClientCodec::encode(c), nowNs); }
-  bool replace(const CancelReplaceRequest& r, int64_t nowNs)
-  {
-    return sendApp(ClientCodec::encode(r), nowNs);
-  }
+  bool submit(const NewOrderRequest& o, int64_t nowNs) { return sendRequest(o, nowNs); }
+  bool cancel(const CancelRequest& c, int64_t nowNs) { return sendRequest(c, nowNs); }
+  bool replace(const CancelReplaceRequest& r, int64_t nowNs) { return sendRequest(r, nowNs); }
 
   // Close the session with a reason the counterparty can read in tag 58. Keep
   // feeding onFrame() until it answers Disconnect: what the counterparty sent
@@ -569,7 +579,7 @@ class FixInitiator
     }
     if (type == "8" || type == "9" || type == "3" || type == "j")
     {
-      auto decoded = ClientCodec::decode(msg);
+      auto decoded = ClientCodec::decode(msg, cfg_.scales);
       if (decoded)
       {
         report = *decoded;
@@ -785,6 +795,12 @@ class FixInitiator
     // worth on replay.
     return send_(encodeAdmin(type, s, cfg_.senderCompId, cfg_.targetCompId, sendingTime(nowNs),
                              fields));
+  }
+
+  template <class Request>
+  bool sendRequest(const Request& r, int64_t nowNs)
+  {
+    return sendApp(ClientCodec::encode(r, scaleOf(cfg_.scales, r.symbol)), nowNs);
   }
 
   bool sendApp(const std::string& bare, int64_t nowNs)

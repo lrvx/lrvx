@@ -600,7 +600,7 @@ void test_closed_on_the_sbe_wire()
 void test_closed_on_the_fix_wire()
 {
   std::printf("test_closed_on_the_fix_wire\n");
-  FixMdEncoder enc;
+  FixMdEncoder enc{SymbolScales{}};
   std::vector<MdRequest> reqs;
   std::vector<uint8_t> reply;
   size_t consumed = 0;

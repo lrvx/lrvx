@@ -59,6 +59,7 @@ METRICS = "venue/include/lrvx-venue/metrics.h"
 CONTRACT = "test_venue_ladder_book_contract"
 INDEX = "test_venue_ladder_book_index"
 REASONS = "test_venue_reject_reasons"  # pre-existing, not part of this task
+LAST_LOOK = "test_venue_engine_last_look"  # a book refuses there on request
 BOTH = [CONTRACT, INDEX]
 
 
@@ -272,68 +273,30 @@ MUTATIONS: list[Mutation] = [
         why="canRest stops checking the bottom of the ladder, so the gate the engine asks "
             "before it commits an order to matching passes a price with no level",
         file=BOOK,
-        old="""    const int32_t lvl = levelOf(p);
-    return lvl >= 0 && lvl < numLevels_;""",
-        new="""    const int32_t lvl = levelOf(p);
-    return lvl < numLevels_;""",
+        old="    return levelOf(p) >= 0;",
+        new="    return levelOf(p) >= 0 || p.raw() < base_;",
     ),
     Mutation(
         name="level-of-truncates-toward-zero",
-        why="the original bug: the window (base - tick, base) divides out to 0, so a price "
-            "under the ladder is filed on the base level and quoted at the level's price",
+        why="a price between two levels is filed on the one nearer the base, and a price just "
+            "under the ladder on the base level, and both are quoted at the level's price",
         file=BOOK,
-        old="    const int64_t l = floorDiv(p.raw() - base_, tick_);",
-        new="    const int64_t l = (p.raw() - base_) / tick_;",
-        occurrence=1,
-        expected_occurrences=2,
+        old="    if (above < 0 || l >= numLevels_ || above % tick_ != 0)",
+        new="    if (l < 0 || l >= numLevels_)",
     ),
     Mutation(
-        name="clamp-level-truncates-toward-zero",
-        why="the same truncation on the taker's side: a limit under the base clamps to level 0 "
+        name="reach-of-truncates-toward-zero",
+        why="the same truncation on the taker's side: a limit under the base reaches level 0 "
             "and sweeps the depth resting above it",
         file=BOOK,
-        old="    const int64_t l = floorDiv(p.raw() - base_, tick_);",
-        new="    const int64_t l = (p.raw() - base_) / tick_;",
-        occurrence=2,
-        expected_occurrences=2,
+        old="takerSide == Side::BUY ? floorDiv(above, tick_) : -floorDiv(-above, tick_);",
+        new="above / tick_;",
     ),
     # ---- the one door onto the book ---------------------------------------
-    Mutation(
-        name="rest-on-book-skips-full",
-        why="the last-node gate the book's own comment always asked for is not consulted",
-        file=VALIDATE,
-        old="""  if (book_.full())
-  {
-    return RejectReason::BookCapacityExceeded;
-  }
-""",
-        new="",
-    ),
     Mutation(
         name="rest-on-book-reasons-swapped",
         why="an out-of-band price answers BookCapacityExceeded and an exhausted pool answers "
             "InvalidPrice: the client is told to change the one thing that is not wrong",
-        file=VALIDATE,
-        old="""  if (!book_.canRest(ro.price))
-  {
-    return RejectReason::InvalidPrice;
-  }
-  if (book_.full())
-  {
-    return RejectReason::BookCapacityExceeded;
-  }""",
-        new="""  if (!book_.canRest(ro.price))
-  {
-    return RejectReason::BookCapacityExceeded;
-  }
-  if (book_.full())
-  {
-    return RejectReason::InvalidPrice;
-  }""",
-    ),
-    Mutation(
-        name="rest-on-book-switch-reasons-swapped",
-        why="the same swap one level down, on the answers addResting itself gives",
         file=VALIDATE,
         old="""    case BookAddResult::PriceOutOfBand:
       // The client's price, and nothing the venue can do about it -- the same
@@ -355,15 +318,15 @@ MUTATIONS: list[Mutation] = [
         why="the pre-commit price gate is gone, so an unrepresentable price is discovered only "
             "after the order has matched -- it prints, and then it is canceled, not rejected",
         file=VALIDATE,
-        old="""    // The book's own band, which the collar above knows nothing about: the
-    // collar is optional config, the ladder's geometry is not. Asked here,
-    // before the order is committed to matching, so a price the book cannot
-    // represent is refused while refusing still costs nothing -- by the time
-    // addResting sees it the order may already have printed.
-    if (!book_.canRest(o.price))
-    {
-      return RejectReason::InvalidPrice;
-    }
+        old="""  // The book's own band, which the collar above knows nothing about: the
+  // collar is optional config, the ladder's geometry is not. Asked here,
+  // before the order is committed to matching, so a price the book cannot
+  // represent is refused while refusing still costs nothing -- by the time
+  // addResting sees it the order may already have printed.
+  if (!book_.canRest(p))
+  {
+    return RejectReason::InvalidPrice;
+  }
 """,
         new="",
     ),
@@ -372,28 +335,25 @@ MUTATIONS: list[Mutation] = [
         why="an amend to a price the book has no level for is no longer refused up front: it "
             "lifts the order off the book and then cannot put it back",
         file=ORDERS,
-        old="""  // The book's own band, for the same reason submit asks: an amend to a price
-  // the book has no level for would take the order off the book and then fail
-  // to put it back. Refused here, the original order is still resting.
-  if (!book_.canRest(newPrice))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidPrice, acct, true});
-    return;
-  }
-""",
-        new="",
+        old="""  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);
+      r != RejectReason::None)""",
+        new="""  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);
+      r != RejectReason::None && book_.canRest(newPrice))""",
     ),
     # ---- the engine's re-entry paths --------------------------------------
     Mutation(
         name="triggered-stop-ignores-the-refusal",
         why="a triggered stop's residual is acked as working whatever the book answered",
         file=ORDERS,
-        old="""      if (const RejectReason why = restOnBook(agg->side, rro); why != RejectReason::None)
+        old="""      if (const RejectReason why = atOpenOrderCap(agg->accountId) ? RejectReason::TooManyOpenOrders
+                                                                  : restOnBook(agg->side, rro);
+          why != RejectReason::None)
       {
         // Same rule as the submit path: a residual the book refused is a
         // reject when the triggered order printed nothing, and a cancel once
-        // it has, because a reject cannot follow its own executions.
-        if (out.filled.isZero())
+        // it has, because a reject cannot follow its own executions. Nor can
+        // it come before one a maker is still deciding on.
+        if (out.filled.isZero() && !hasHoldsFor(agg->id))
         {
           releaseReservation(agg->id);
           sink_(OrderRejected{agg->id, cfg_.id, why, agg->accountId, agg->clientOrderId});
@@ -401,19 +361,24 @@ MUTATIONS: list[Mutation] = [
         else
         {
           releaseReservationExceptHeld(agg->id);
+          lastLook_.endTaker(agg->id);
           sink_(OrderCanceled{agg->id, cfg_.id, CancelReason::BookRefused, agg->accountId,
                               agg->clientOrderId, out.leaves, out.filled});
         }
       }
       else
       {
-        trackResting(agg->id, agg->accountId, agg->stp);
-        sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price, out.leaves, true, Quantity{},
+        trackResting(agg->id, agg->accountId, agg->stp, agg->session);
+        releaseAboveRestingPrice(agg->id);
+        sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price,
+                            out.leaves + lastLook_.heldQtyFor(agg->id), true, rro.leaves,
                             agg->accountId, agg->clientOrderId, out.filled});
       }""",
         new="""      (void)restOnBook(agg->side, rro);
-      trackResting(agg->id, agg->accountId, agg->stp);
-      sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price, out.leaves, true, Quantity{},
+      trackResting(agg->id, agg->accountId, agg->stp, agg->session);
+      releaseAboveRestingPrice(agg->id);
+      sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price,
+                          out.leaves + lastLook_.heldQtyFor(agg->id), true, rro.leaves,
                           agg->accountId, agg->clientOrderId, out.filled});""",
     ),
     Mutation(
@@ -421,52 +386,31 @@ MUTATIONS: list[Mutation] = [
         why="an amend that the book will not take back sends OrderModified for an order that "
             "is on no book: the amend already lifted it off",
         file=ORDERS,
-        old="""    if (restOnBook(side, mro) != RejectReason::None)
+        old="""    if (restOnBook(re.side, ro) != RejectReason::None)
     {
       // The amend already lifted the order off the book, so there is no
       // original left to keep: the order is gone and its owner is told so,
       // rather than being sent an OrderModified about an order on no book.
-      releaseReservationExceptHeld(m.id);
-      forgetOrder(m.id);
-      sink_(OrderCanceled{m.id, m.symbol, CancelReason::BookRefused, acct, curClientOrderId,
-                          out.leaves, curCumQty + out.filled});
-      processTriggers();
+      releaseReservationExceptHeld(re.id);
+      forgetOrder(re.id);
+      lastLook_.endTaker(re.id);
+      sink_(OrderCanceled{re.id, re.symbol, CancelReason::BookRefused, re.accountId,
+                          re.clientOrderId, out.leaves, filled});
       return;
     }""",
-        new="    (void)restOnBook(side, mro);",
-    ),
-    Mutation(
-        name="peg-putback-ignores-the-refusal",
-        why="a peg whose price did not move is put back without checking, and is silently lost "
-            "if the book refuses",
-        file=PEGS,
-        old="""      if (restOnBook(ro->side, *ro) != RejectReason::None)
-      {
-        releaseReservation(id);
-        forgetOrder(id);
-        pegs_.erase(id);
-        sink_(OrderCanceled{id, cfg_.id, CancelReason::BookRefused, ro->accountId,
-                            ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
-      }
-      continue;""",
-        new="""      (void)restOnBook(ro->side, *ro);
-      continue;""",
+        new="    (void)restOnBook(re.side, ro);",
     ),
     Mutation(
         name="peg-reprice-ignores-the-refusal",
         why="a peg target computed from a touch that ran past the band is a price with no "
             "level; the reprice reports OrderModified for an order the book dropped",
         file=PEGS,
-        old="""    if (restOnBook(nr.side, nr) != RejectReason::None)
-    {
-      releaseReservation(id);
-      forgetOrder(id);
-      pegs_.erase(id);
-      sink_(OrderCanceled{id, cfg_.id, CancelReason::BookRefused, nr.accountId, nr.clientOrderId,
-                          nr.leaves + nr.hidden, nr.cumQty});
-      continue;
-    }""",
-        new="    (void)restOnBook(nr.side, nr);",
+        old="""  if (restOnBook(o.side, o) != RejectReason::None)
+  {
+    dropPeg(o, CancelReason::BookRefused);
+    return;
+  }""",
+        new="  (void)restOnBook(o.side, o);",
     ),
     Mutation(
         name="last-look-maker-restore-ignores-the-refusal",
@@ -475,12 +419,12 @@ MUTATIONS: list[Mutation] = [
         file=LASTLOOK,
         old="""      if (!host.reinsertTail(ro->side, *ro))
       {
-        host.releaseHeldLeg(h.maker, h.qty);
-        host.publish(OrderCanceled{h.maker, symbol, CancelReason::BookRefused, h.makerAccount,
-                                   ro->clientOrderId, ro->leaves, ro->cumQty});
+        cancelRefused(host, h.maker, symbol, h.makerAccount, ro->clientOrderId,
+                      ro->leaves + ro->hidden, h.makerCumQtyAtHold);
         return;
       }""",
         new="      (void)host.reinsertTail(ro->side, *ro);",
+        targets=[LAST_LOOK],
     ),
     Mutation(
         name="last-look-taker-restore-ignores-the-refusal",
@@ -492,9 +436,8 @@ MUTATIONS: list[Mutation] = [
           // Nothing of this taker rests, so there is no accept to send: it
           // ends the way its TIF would have ended it, with its held buying
           // power released.
-          host.releaseHeldLeg(h.taker, h.qty);
-          host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
-                                     h.takerClientOrderId, h.qty, rebuilt.cumQty});
+          cancelRefused(host, h.taker, symbol, h.takerAccount, h.takerClientOrderId, h.qty,
+                        h.takerCumQtyAtHold);
           return;
         }""",
         new="        (void)host.reinsertTail(h.takerSide, rebuilt);",
@@ -532,9 +475,8 @@ MUTATIONS: list[Mutation] = [
         // the book and its node with it: the pool can have filled up while the
         // hold was open. Nothing to modify, so the owner is told the order is
         // gone.
-        host.releaseHeldLeg(h.maker, h.qty);
-        host.publish(OrderCanceled{h.maker, symbol, CancelReason::BookRefused, h.makerAccount,
-                                   h.makerClientOrderId, h.qty, rebuilt.cumQty});
+        cancelRefused(host, h.maker, symbol, h.makerAccount, h.makerClientOrderId, h.qty,
+                      h.makerCumQtyAtHold);
         return;
       }""",
         new="      (void)host.reinsertTail(makerSide, rebuilt);",
@@ -546,12 +488,12 @@ MUTATIONS: list[Mutation] = [
         file=LASTLOOK,
         old="""        if (!host.reinsertTail(ro->side, *ro))
         {
-          host.releaseHeldLeg(h.taker, h.qty);
-          host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
-                                     ro->clientOrderId, ro->leaves, ro->cumQty});
+          cancelRefused(host, h.taker, symbol, h.takerAccount, ro->clientOrderId,
+                        ro->leaves + ro->hidden, h.takerCumQtyAtHold);
           return;
         }""",
         new="        (void)host.reinsertTail(ro->side, *ro);",
+        targets=[LAST_LOOK],
     ),
     Mutation(
         name="amend-asks-neither-gate",
@@ -560,32 +502,26 @@ MUTATIONS: list[Mutation] = [
         edits=[
             Edit(
                 file=ORDERS,
-                old="""  // The book's own band, for the same reason submit asks: an amend to a price
-  // the book has no level for would take the order off the book and then fail
-  // to put it back. Refused here, the original order is still resting.
-  if (!book_.canRest(newPrice))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidPrice, acct, true});
-    return;
-  }
-""",
-                new="",
+                old="""  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);
+      r != RejectReason::None)""",
+                new="""  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);
+      r != RejectReason::None && book_.canRest(newPrice))""",
             ),
             Edit(
                 file=ORDERS,
-                old="""    if (restOnBook(side, mro) != RejectReason::None)
+                old="""    if (restOnBook(re.side, ro) != RejectReason::None)
     {
       // The amend already lifted the order off the book, so there is no
       // original left to keep: the order is gone and its owner is told so,
       // rather than being sent an OrderModified about an order on no book.
-      releaseReservationExceptHeld(m.id);
-      forgetOrder(m.id);
-      sink_(OrderCanceled{m.id, m.symbol, CancelReason::BookRefused, acct, curClientOrderId,
-                          out.leaves, curCumQty + out.filled});
-      processTriggers();
+      releaseReservationExceptHeld(re.id);
+      forgetOrder(re.id);
+      lastLook_.endTaker(re.id);
+      sink_(OrderCanceled{re.id, re.symbol, CancelReason::BookRefused, re.accountId,
+                          re.clientOrderId, out.leaves, filled});
       return;
     }""",
-                new="    (void)restOnBook(side, mro);",
+                new="    (void)restOnBook(re.side, ro);",
             ),
         ],
     ),

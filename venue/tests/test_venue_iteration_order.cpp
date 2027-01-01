@@ -155,7 +155,7 @@ void test_engine_snapshot_open_orders_sorted()
 void test_collateral_assets_sorted()
 {
   std::printf("test_collateral_assets_sorted\n");
-  CollateralSchedule sched;
+  CollateralSchedule sched{SymbolScales{}};
   for (uint64_t a : kScattered)
   {
     sched.configure(static_cast<AssetId>(a), px(1.0).raw(), /*haircut*/ 0);
@@ -176,7 +176,7 @@ void test_collateral_conversion_picks_lowest_asset()
 {
   std::printf("test_collateral_conversion_picks_lowest_asset\n");
   const Amount kPerCoin = amountOf(Volume::fromDouble(10.0));  // 10 units of each coin
-  CollateralSchedule sched;
+  CollateralSchedule sched{SymbolScales{}};
   sched.configure(QUOTE, px(1.0).raw(), 0);
   std::vector<AssetId> coins;
   for (size_t i = 0; i < kScattered.size(); ++i)
@@ -323,7 +323,7 @@ void test_md_snapshot_body_sorted()
 void test_instrument_list_sorted()
 {
   std::printf("test_instrument_list_sorted\n");
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   std::vector<SymbolId> want;
   for (uint64_t s : kScattered)
   {

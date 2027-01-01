@@ -67,7 +67,7 @@ TEST(FixCodecContractTimeInForce, SessionBoundedValuesAreRefused)
   for (const char* v : {"0", "5", "8", "", " 3", "03", "3.0", "+3", "-3", "GTC"})
   {
     std::string reason;
-    const auto cmd = FixCodec::decode(newOrder({{59, v}}), &reason);
+    const auto cmd = FixCodec::decode(SymbolScales{}, newOrder({{59, v}}), &reason);
     EXPECT_FALSE(cmd.has_value()) << "59=" << v << " decoded";
     EXPECT_NE(reason.find("TimeInForce"), std::string::npos) << "59=" << v << ": " << reason;
     EXPECT_NE(reason.find("59"), std::string::npos) << "59=" << v << ": " << reason;
@@ -80,13 +80,13 @@ TEST(FixCodecContractTimeInForce, SessionBoundedValuesAreRefused)
 TEST(FixCodecContractTimeInForce, ExpireTimeWithoutGtdIsIgnored)
 {
   std::string reason;
-  const auto cmd = FixCodec::decode(newOrder({{59, "1"}, {126, "20260925-12:00:00.000"}}), &reason);
+  const auto cmd = FixCodec::decode(SymbolScales{}, newOrder({{59, "1"}, {126, "20260925-12:00:00.000"}}), &reason);
   const NewOrder* o = asNewOrder(cmd);
   ASSERT_NE(o, nullptr) << reason;
   EXPECT_EQ(o->tif, TimeInForce::GTC);
   EXPECT_EQ(o->expiryNs.raw(), 0);
 
-  const auto junk = FixCodec::decode(newOrder({{59, "3"}, {126, "not-a-time"}}), &reason);
+  const auto junk = FixCodec::decode(SymbolScales{}, newOrder({{59, "3"}, {126, "not-a-time"}}), &reason);
   const NewOrder* j = asNewOrder(junk);
   ASSERT_NE(j, nullptr) << reason;
   EXPECT_EQ(j->tif, TimeInForce::IOC);
@@ -97,11 +97,11 @@ TEST(FixCodecContractTimeInForce, ExpireTimeWithoutGtdIsIgnored)
 TEST(FixCodecContractTimeInForce, GtdExpiryIsOnlySetByGtd)
 {
   std::string reason;
-  const auto plain = FixCodec::decode(newOrder(), &reason);
+  const auto plain = FixCodec::decode(SymbolScales{}, newOrder(), &reason);
   ASSERT_NE(asNewOrder(plain), nullptr) << reason;
   EXPECT_EQ(asNewOrder(plain)->expiryNs.raw(), 0);
 
-  const auto gtd = FixCodec::decode(newOrder({{59, "6"}, {126, "20260925-12:00:00"}}), &reason);
+  const auto gtd = FixCodec::decode(SymbolScales{}, newOrder({{59, "6"}, {126, "20260925-12:00:00"}}), &reason);
   ASSERT_NE(asNewOrder(gtd), nullptr) << reason;
   EXPECT_EQ(asNewOrder(gtd)->tif, TimeInForce::GTD);
   EXPECT_EQ(asNewOrder(gtd)->expiryNs.raw(), 1790337600000000000LL)
@@ -132,11 +132,11 @@ TEST(FixCodecContractQuoteIdBlock, TheAccountRangeIsWhereTheDocumentationSaysItI
 
   std::string reason;
   const auto last =
-      FixCodec::decode(quoteCancel(std::to_string(FixCodec::kQuoteAccountLimit - 1), "1"), &reason);
+      FixCodec::decode(SymbolScales{}, quoteCancel(std::to_string(FixCodec::kQuoteAccountLimit - 1), "1"), &reason);
   ASSERT_NE(asLadder(last), nullptr) << reason;
 
   const auto over =
-      FixCodec::decode(quoteCancel(std::to_string(FixCodec::kQuoteAccountLimit), "1"), &reason);
+      FixCodec::decode(SymbolScales{}, quoteCancel(std::to_string(FixCodec::kQuoteAccountLimit), "1"), &reason);
   EXPECT_FALSE(over.has_value()) << "an account the fold cannot carry was accepted";
   EXPECT_NE(reason.find("Account"), std::string::npos) << reason;
   EXPECT_NE(reason.find("(1)"), std::string::npos) << reason;
@@ -158,7 +158,7 @@ TEST(FixCodecContractQuoteIdBlock, EveryPairAtTheEdgesOfBothFieldsGetsItsOwnBloc
     {
       std::string reason;
       const auto cmd =
-          FixCodec::decode(quoteCancel(std::to_string(account), std::to_string(symbol)), &reason);
+          FixCodec::decode(SymbolScales{}, quoteCancel(std::to_string(account), std::to_string(symbol)), &reason);
       const QuoteLadder* l = asLadder(cmd);
       ASSERT_NE(l, nullptr) << "account " << account << " symbol " << symbol << ": " << reason;
       EXPECT_EQ(l->bidIdBase, FixCodec::quoteLadderIdBase(account, symbol));

@@ -371,7 +371,7 @@ TEST(PositionCorrection, TheEventIsEncodedForJsonReaders)
   e.reason = AdjustReason::Migration;
   std::strncpy(e.note, "import", kAdjustNoteLen - 1);
 
-  const std::string json = RestJson::encode(OutboundEvent{e});
+  const std::string json = RestJson::encode(SymbolScales{}, OutboundEvent{e});
   EXPECT_NE(json.find("\"type\":\"positionAdjusted\""), std::string::npos) << json;
   EXPECT_NE(json.find("\"reason\":\"migration\""), std::string::npos) << json;
   EXPECT_NE(json.find("\"note\":\"import\""), std::string::npos) << json;

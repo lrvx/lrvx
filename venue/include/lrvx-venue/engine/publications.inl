@@ -98,28 +98,47 @@ void MatchingEngine<Book>::decrementForStp(OrderId id, Quantity by)
   {
     return;
   }
-  const uint64_t acct = r->accountId;
+  const RestingOrder before = *r;
   // Displayed peak plus hidden reserve: the auction decrement measures what
   // the order holds, exactly as the continuous one does.
-  const int64_t fromRaw = r->leaves.raw() + r->hidden.raw();
+  const int64_t fromRaw = before.leaves.raw() + before.hidden.raw();
   const int64_t toRaw = fromRaw - by.raw();
   if (toRaw <= 0)
   {
-    cancelForStp(id, acct);
+    cancelForStp(id, before.accountId);
     return;
   }
-  book_.reduceTotal(id, Quantity::fromRaw(toRaw));
+  const Quantity trimmedTo = Quantity::fromRaw(toRaw);
+  book_.reduceTotal(id, trimmedTo);
   releaseReservationPro(id, fromRaw, toRaw);
+  sink_(OrderModified{id, cfg_.id, before.price, trimmedTo, true, before.accountId,
+                      before.clientOrderId, before.cumQty,
+                      trimmedTo < before.leaves ? trimmedTo : before.leaves});
+}
+
+template <class Book>
+uint32_t MatchingEngine<Book>::sessionOf(OrderId id) const
+{
+  return sessions_.of(id);
+}
+
+template <class Book>
+bool MatchingEngine<Book>::hasSessionOrders() const noexcept
+{
+  return !sessions_.empty();
 }
 
 // Every path that puts an order on the book comes through here, and the STP
-// mode is a required argument on purpose: a new rest path cannot compile
-// without saying what self-trade prevention the order carries.
+// mode and the session are required arguments on purpose: a new rest path
+// cannot compile without saying what self-trade prevention the order carries
+// and which connection it goes with.
 template <class Book>
-void MatchingEngine<Book>::trackResting(OrderId id, uint64_t account, STPMode stp)
+void MatchingEngine<Book>::trackResting(OrderId id, uint64_t account, STPMode stp,
+                                        uint32_t session)
 {
   pub_.trackResting(id, account);
   stp_.track(id, stp);
+  sessions_.tie(id, session);
 }
 
 template <class Book>
@@ -127,14 +146,50 @@ void MatchingEngine<Book>::forgetOrder(OrderId id)
 {
   // The component drops the tracking and says whether the id was tracked at
   // all; the STP mode and the rest of the per-order state are the engine's.
-  if (!pub_.forget(id))
+  if (pub_.forget(id))
   {
-    return;
+    // An order can end while last look holds a part of it. An accept of that
+    // part is still a trade of the order and decides its OCO group, so
+    // cleanupOrderIfDone() drops the records with the last hold.
+    if (!hasHoldsFor(id))
+    {
+      dropRecords(id);
+    }
   }
+  else
+  {
+    // Not tracked, but a held part of the order can have kept its name and its
+    // session: from when it was tracked, or because it was held whole on entry.
+    forgetNameAndSession(id);
+  }
+}
+
+// While a part of the order is held its owner can still call that part off, by
+// the name the order goes by, and the end of its connection still has to.
+// cleanupOrderIfDone() comes back for both.
+template <class Book>
+void MatchingEngine<Book>::forgetNameAndSession(OrderId id)
+{
+  if ((names_.renamed(id) || sessions_.of(id) != 0) && !hasHoldsFor(id))
+  {
+    names_.forget(id);
+    sessions_.forget(id);
+  }
+}
+
+// What the engine keeps about an order outside the book and the index above.
+// An order id is free again once its order is gone, so a deadline, an OCO
+// membership or a name left behind would act on whatever order takes the id
+// next.
+template <class Book>
+void MatchingEngine<Book>::dropRecords(OrderId id)
+{
   expiry_.erase(id);
   oco_.unlink(id);
   pegs_.erase(id);
   stp_.forget(id);
+  auctionMarket_.erase(id);
+  forgetNameAndSession(id);
 }
 
 // Free the reservation covering the quantity an order just lost. Any path
@@ -168,6 +223,36 @@ void MatchingEngine<Book>::cancelAllForAccount(uint64_t account, CancelReason re
                            ro->cumQty);
     }
   }
+  // The stops go too. One left behind fires later and trades for an account
+  // that was told it has nothing working -- after a liquidation it opens a
+  // position again.
+  for (OrderId id : stops_.idsOf(account))
+  {
+    cancelPendingStop(id, reason);
+  }
+}
+
+// Take a conditional order out before it triggers, whatever the reason, and
+// tell its owner. False if no such order is waiting.
+//
+// A waiting stop holds no reservation and has filled nothing, so its whole
+// quantity is what the cancel leaves. The owner comes from the stop book: only
+// orders that rest are in the publications index.
+template <class Book>
+bool MatchingEngine<Book>::cancelPendingStop(OrderId id, CancelReason reason,
+                                             uint64_t requestClientOrderId)
+{
+  // Read before cancel() erases the entry.
+  const uint64_t acct = stops_.accountOf(id);
+  const uint64_t clOrd = stops_.clientOrderIdOf(id);
+  const Quantity qty = stops_.quantityOf(id);
+  if (!stops_.cancel(id))
+  {
+    return false;
+  }
+  dropRecords(id);
+  pub_.publishCanceled(id, reason, acct, clOrd, qty, Quantity{}, requestClientOrderId);
+  return true;
 }
 
 template <class Book>
@@ -177,7 +262,38 @@ void MatchingEngine<Book>::onMassCancel(const MassCancel& mc)
   {
     return;
   }
+  if (mc.session != 0)
+  {
+    cancelSession(mc.session);
+    return;
+  }
   cancelAllForAccount(mc.accountId);
+}
+
+// The venue calls this for a connection that is gone. Nobody is left to ask
+// again, so neither the state of the instrument nor what the accounts are
+// allowed to send is looked at.
+template <class Book>
+void MatchingEngine<Book>::cancelSession(uint32_t session)
+{
+  // The holds first, all of them, as cancelAllForAccount does: a refused hold
+  // puts back what the pass below has to cancel.
+  lastLook_.rejectForOrders(lastLookHost_, [&](OrderId id)
+                            { return sessions_.belongs(id, session); });
+  for (OrderId id : sessions_.ordersOf(session))
+  {
+    if (auto ro = book_.cancel(id))
+    {
+      releaseReservation(id);
+      forgetOrder(id);
+      pub_.publishCanceled(id, CancelReason::UserRequested, ro->accountId, ro->clientOrderId,
+                           ro->leaves + ro->hidden, ro->cumQty);
+    }
+    else
+    {
+      cancelPendingStop(id, CancelReason::UserRequested);
+    }
+  }
 }
 
 }  // namespace lrvx::venue

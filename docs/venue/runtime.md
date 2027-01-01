@@ -125,6 +125,13 @@ j.flush();
 for (const auto& [ts, cmd] : Journal::loadTimed(path)) engine.submit(cmd, ts);
 ```
 
+`append()`, `sync()` and `flush()` throw when the system refuses the write or
+the `fsync`. A record that could not be written whole is taken back out of the
+file, so the next one does not land behind a fragment nobody can read past.
+After a failed `fsync` the journal takes no more records: a second `fsync` can
+report success for data the system has already dropped. A shard whose journal
+throws stops applying (`failed()`), and restarting it is the way back.
+
 ### Durability
 
 | `Journal::Sync` | Barrier | Survives |
@@ -257,8 +264,13 @@ the byte offset of the first record that was not recovered. `Torn` means the
 last record's bytes are not all in the file -- the ordinary shape of a crash.
 `Corrupt` means whole bytes follow the record that failed, so the file was not
 cut short but rotted, and there is history behind the hole this build will not
-replay. `loadTimed` is `loadReported(path).records` and keeps throwing by name
-for a foreign version or an unknown tag.
+replay. Zeros up to the end of the file count as missing bytes, not as whole
+ones: after a power cut a file can have its new length and not yet its new
+data. A record that verifies and has a length its command cannot have is
+`Corrupt` wherever it is: nothing of it is missing. `loadTimed` returns the
+records alone. It throws by name for a foreign version or an unknown tag, as
+`loadReported` does, and for a file whose first record is damaged, where
+`loadReported` sets `firstRecordBad` instead.
 
 What that means per file:
 
@@ -267,17 +279,63 @@ What that means per file:
   history short by whatever that file held;
 - a snapshot in a foreign version is one more generation that does not
   validate: recovery logs the reason and falls back a generation, exactly as it
-  does for a torn one.
+  does for a torn one;
+- a torn record at the end of the newest segment is what a crash leaves.
+  `start()` replays everything ahead of it, cuts it off and says so in a WARN.
+  It has to go: a record appended behind it could never be read back;
+- damage anywhere else stops the shard from starting, with
+  `JournalDamageError`. That is a record that does not verify and has whole
+  bytes behind it, a segment cut short although a later one exists, or a
+  segment that is missing although its snapshot is there. The message names the
+  file, the record and the byte, and no file is changed. A snapshot on its own
+  is a state to start from: no other snapshot, no segment and nothing in the
+  pre-checkpoint journal. With `retainGenerations` at 1 it is not: a venue that
+  lost its only segment leaves the same files, so starting from a copy of a
+  snapshot takes `allowDamagedHistory(true)` there.
 
-To move a venue across a format version, drain it and take a snapshot with the
-build that wrote the journal, or replay the old files with that build. Bit 7 of
-the stamp is always set, which is what lets a file written before versioning
-existed be named as version 0 rather than misread.
+### Starting on a damaged journal
+
+The commands behind the damage have to be taken for acknowledged, so the first
+choice is to restore the damaged file from a copy. When there is none, going
+back to the state just before the damage is an operator's decision, made for
+one start:
+
+```cpp
+shard.allowDamagedHistory(true);  // before start()
+shard.start();
+```
+
+`start()` then replays the history up to the damage and continues from there.
+The damaged file is kept whole as `<file>.damaged`, and every later segment and
+snapshot is renamed the same way (`.damaged.1`, `.damaged.2` when the name is
+taken). None of the later segments is replayed: their commands were applied to
+a state that includes the lost ones. Each file set aside is named in a WARN.
+This does not open a journal in a foreign version, and it does not replace the
+journal from before the first checkpoint when no snapshot validates.
+
+`replayWindow()` and `venue_replay_window` refuse the same damage. A torn
+record at the end of the last segment is reported in `WindowResult::tornTail`.
+
+### Moving a venue to a build with another format version
+
+Nothing carries the state across: the new build reads neither the journal nor
+the snapshots of the old one. `start()` on them throws, names both versions and
+changes no file, so the old build still starts there.
+
+1. With the old build, let the venue run empty: cancel the open orders, settle
+   the held fills, close the positions. Note the balances and stop it.
+2. Start the new build on a new journal path. Set the instruments up and enter
+   the balances as `Deposit` commands.
+3. Keep the old files and the old build together. That build is what replays
+   them, for a dispute or an audit.
+
+Bit 7 of the stamp is always set, which is what lets a file written before
+versioning existed be named as version 0 rather than misread.
 
 A scale-checked build (`LRVX_SCALE_CHECKS`, the default without `NDEBUG`) is a
 different format under this rule, not a debugging variant of the same one. It
 widens `Decimal`, so `sizeof(Price)` goes 8 to 16 and every body holding a price
-or a quantity moves its fields. Those layouts carry version 18 and version 17
+or a quantity moves its fields. Those layouts carry version 26 and version 25
 respectively, so a journal from a debug venue is refused by name in a release
 one rather than read at the wrong offsets.
 
@@ -379,6 +437,62 @@ silently disabled checkpoint recovery altogether. A file written by a build
 without the field carries no rotation moment to restore, so it is refused
 rather than read as though every window had just been created.
 
+Versions 23 and 24 were the pair before a round of corrections to matching and
+reporting. A journal is a list of commands, and this build gives other fills
+and other reports for some of them, so an older file replayed here could end in
+balances and positions that differ from what its clients were told. It is
+refused instead.
+
+What trades differently:
+
+- An amend that reprices an order or adds to it is refused where a new order
+  would be: while the instrument is not trading, outside the price band, above a
+  size limit. It used to be accepted, and an amend during an auction could trade.
+- A waiting stop is canceled by a mass cancel, by market-maker protection and by
+  a liquidation, and is held to the size limits when it is entered.
+- A market order sent into an auction names no price. What the uncross leaves of
+  it is canceled.
+- An auction repeats until no prices cross.
+- A pro-rata level under a position limit fills to the end and cancels the makers
+  whose limit blocks them.
+- A fill-or-kill order that would meet one of its owner's own is refused. Before
+  an iceberg or under a position limit it trades exactly when it can fill whole.
+- A one-cancels-other group belongs to one account, and a price that runs through
+  two of its stops fires one.
+- A hold is refused while its aggressor is still matching, or after that
+  aggressor was canceled.
+- A pegged order keeps its place in the queue while its price stays the same,
+  waits for its open holds instead of refusing them, and moves after market-maker
+  protection has pulled its quotes.
+- The ladder book refuses a price between two of its levels.
+- A quote with a fault in one leg is refused whole, and the old one stays.
+- An order that a refused hold gives back is what it was sent as: last look,
+  post-only or an iceberg. So is a stop-limit or a take-profit-limit that fires
+  and rests.
+- A forced close with a quantity closes that much. It used to close the whole
+  position.
+- An instrument with its own `priceScale` or `qtyScale` trades the quantity that
+  was written. FIX, JSON and the control panel used to read every decimal at 1e8.
+  A lrvx FIX client of such an instrument needs its scales too, in
+  [`FixInitiatorConfig::scales`](fix-initiator.md#instruments-with-their-own-scale).
+- Collateral in a coin with its own `qtyScale` is worth what the coins are worth.
+  It was divided by 1e8 as well: at 1e4 a deposit counted 10,000 times less, at
+  1e10 a hundred times more.
+
+What is reported differently: an order trimmed by self-trade prevention, an
+amended order, and an order with open last-look holds.
+
+The records of this version carry more than those of the last one. Cancel and
+amend commands carry how the order is named (by its number or by the client's
+current name) and the name a replace brings; a checkpoint carries the current
+name of every renamed order. It also carries which resting orders are market
+orders waiting for the auction. For an order held out of the book whole, the
+hold record carries its deadline, its OCO group and whether the venue still
+tracks it. It also says how each order of the hold was sent: `makerPostOnly`,
+`takerLastLook`, `makerPeak` and `takerPeak`. `makerCumQtyAtHold` and
+`takerCumQtyAtHold` carry the total confirmed when the snapshot was written, not
+when the hold opened.
+
 Bumping the version is a deliberate edit, and the build stops you from
 forgetting it. The sizes of all 37 journaled command structs are folded into a
 compile-time fingerprint next to the version constant; adding a field to any of
@@ -416,10 +530,11 @@ A snapshot therefore carries two version numbers with different jobs. The
 stamp on every record says how to read the bytes, and a build reads one value
 of it. `SnapshotBegin.formatVersion` says what the records mean -- which
 records a snapshot of this generation is expected to contain -- and a mismatch
-there names both numbers and discards the generation. Contents version 3 is
-the current one: order and held-fill records carry the identifier the
-submitter gave the order, so an order restored from a snapshot still reports
-under the name its submitter chose.
+there names both numbers and discards the generation. Contents version 4 is
+the current one. Since version 3 order and held-fill records carry the
+identifier the submitter gave the order, so an order restored from a snapshot
+still reports under the name its submitter chose; version 4 added the two
+generations of the clientOrderId window.
 
 Snapshot contents, in canonical order (price levels best-first, FIFO within a
 level; everything else sorted by key -- the file is byte-for-byte
@@ -459,12 +574,14 @@ deterministic):
   version and uses the older records;
 - snapshot-only `Restore*` records: book orders (applied straight to the tail
   of their level, no matching pass -- a crossing restore marks the file
-  corrupt), pending stops with their current triggers, peg specs, open
-  last-look holds (both legs exactly as they were named: the hold record
-  carries the maker's and the taker's `clientOrderId` and the loader restores
-  them, so a hold that resolves after a restart reports under the names its
-  submitters chose -- and, since `stateHash` folds a non-zero one in, a loader
-  that dropped them would reject its own file), perp positions, MMP config,
+  corrupt), pending stops with their current triggers, open last-look holds
+  (both legs exactly as they were named: the hold record carries the maker's and
+  the taker's `clientOrderId` and the loader restores them, so a hold that
+  resolves after a restart reports under the names its submitters chose -- and,
+  since `stateHash` folds a non-zero one in, a loader that dropped them would
+  reject its own file; an order held whole has no order record, so its deadline
+  and OCO group are in the hold record), peg specs (after the holds, for the same
+  reason), perp positions, MMP config,
   MMP sliding-window fills
   (`RestoreMmpFills`, exact -- a maker one fill from its limit is still one
   fill from it after recovery), and the clientOrderId dedup sets in
@@ -495,7 +612,7 @@ step):
    the engine state (`cloneForSnapshot`: deep copy of every container, ledger
    by value) and rotate the journal onto `<base>.journal.<ts>` (fsync the
    directory). The pause is O(clone), not O(serialize+fsync); the
-   `onCheckpoint` hook (sidecars) also runs here, at the boundary. A
+   `onCheckpoint` hook also runs here, at the boundary. A
    `fork()`-based copy-on-write snapshot was rejected deliberately: the
    process is multi-threaded, and `fork()` clones only the calling thread
    while a malloc-arena lock held elsewhere deadlocks the child on its first
@@ -522,6 +639,13 @@ Recovery scans the directory: the newest snapshot that validates end-to-end
 corrupt file never pollutes the real one) plus every segment at or after it.
 An invalid snapshot falls back a generation with a WARN; with no valid
 snapshot at all, recovery replays the full retained history from scratch.
+All of those files are read and checked before the engine sees the first
+record, so a `start()` that throws has applied nothing and can be called again.
+
+A checkpoint that fails leaves the shard on the segment it was writing, or, once
+the journal has rotated, on the new segment with no snapshot of its own. Either
+way recovery replays from the generation before, and
+`checkpointPublishFailures()` counts it.
 
 Triggers: `SequencedShard::checkpointNow()` (surfaced as the control-plane
 `snapshotNow` verb -- deliberately NOT journaled, a snapshot must never be
@@ -774,8 +898,10 @@ Time enters through `IClock`, so the same code runs on simulated and real time:
 - **`ResendBuffer`** keeps per-session outbound events for gap-fill, and
   `GapDetector` tells a client when it missed a sequence.
 - **`snapshotAccount`** returns an account's open orders (with the true
-  remaining quantity, hidden reserve included: the owner sees its whole order,
-  unlike the public feed), pending stops, and position, so a reconnecting
-  client can reconcile in one shot.
-- **Cancel-on-disconnect** optionally pulls a session's resting orders when the
-  connection drops.
+  remaining quantity, hidden reserve and open last-look holds included: the
+  owner sees its whole order, unlike the public feed), pending stops, and
+  position, so a reconnecting client can reconcile in one shot. An order that
+  last look holds whole is listed too, on either side of the hold.
+- **Cancel-on-disconnect** optionally pulls a session's resting orders, stops
+  and quotes when the connection drops, and after a crash when the shard starts
+  again: [perimeter.md](perimeter.md#liveness-and-cancel-on-disconnect).
