@@ -143,6 +143,39 @@ money scale; any power of ten works. `venue::scalesValid` checks the pair. At
 the default scale every formula is bit-identical to the fixed-scale code it
 replaced, so determinism hashes and replays are unaffected.
 
+The text protocols carry decimals, and what a decimal means depends on the
+instrument. `SymbolScales` (`lrvx-venue/symbol_scales.h`) is the table that says
+so. Fill it from the same `SymbolConfig`s the engines are built from:
+
+```cpp
+SymbolScales scales;
+for (const SymbolConfig& c : instruments)
+{
+  scales.add(c);
+}
+
+FixSessionHost host{scales, fixCfg};
+InstrumentRegistry registry{scales};
+MdDistributionServer dist{scales, &counters};
+auto cmd = RestJson::decode(scales, body);
+```
+
+The table is the first argument of `FixCodec`, `FixSession`, `FixSessionHost`,
+`RestJson`, `FixMdEncoder`, `MdDistributionServer` and `InstrumentRegistry`, and
+none of them has a form without it. Where every instrument is at 1e8, pass
+`SymbolScales{}`. `add` throws `std::invalid_argument` for a scale that is not a
+power of ten and for two instruments that count one asset in different units. An
+instrument missing from the table is read at 1e8, so `listInstrument` of the
+registry throws `std::invalid_argument` for a `SymbolConfig` whose scales are not
+the ones in the table: an instrument with a scale of its own that was left out is
+found at startup and not by its first order.
+
+The metrics do not take the table. `Metrics::setSymbolScales` sets the scale of
+an instrument there, and without it the traded volume is counted at 1e8.
+
+The binary protocols (SBE order entry and market data) carry raws, so their
+client needs the scale of each instrument from the venue.
+
 ## Fees
 
 Fees flow through `lrvx::FeeSchedule` (maker rebate / taker fee, volume tiers),

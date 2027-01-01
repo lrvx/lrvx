@@ -169,7 +169,7 @@ SymbolConfig instrument()
 
 std::string instrumentReply()
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   reg.listInstrument(instrument());
   ControlApi api(reg);
   return api.handle(R"({"method":"get","symbol":1})");
@@ -257,7 +257,19 @@ TEST(VenueMoneyRendering, TheInstrumentPricesAreRenderedAtThePriceScale)
   fineTicks.priceScale = Price::Scale;  // 1e8
   fineTicks.qtyScale = 1000;            // a coarse lot, and not a price scale
 
-  InstrumentRegistry reg;
+  // And the other way round, so the assertion is about which scale is read
+  // and not about one of them happening to be the default: a symbol quoted in
+  // ten-thousandths answers with four decimals, whatever its lot scale is.
+  SymbolConfig coarseTicks;
+  coarseTicks.id = 2;
+  coarseTicks.baseAsset = 2;  // a coin of its own, counted in its own units
+  coarseTicks.priceScale = 10'000;
+  coarseTicks.qtyScale = Quantity::Scale;  // 1e8
+  coarseTicks.tickSize = Price::fromRaw(1);
+  coarseTicks.minPrice = Price::fromRaw(671'234'567LL);
+  coarseTicks.maxPrice = Price::fromRaw(890'000'009LL);
+
+  InstrumentRegistry reg{SymbolScales{}.add(fineTicks).add(coarseTicks)};
   reg.listInstrument(fineTicks);
   ControlApi api(reg);
   const std::string reply = api.handle(R"({"method":"get","symbol":1})");
@@ -265,17 +277,6 @@ TEST(VenueMoneyRendering, TheInstrumentPricesAreRenderedAtThePriceScale)
   EXPECT_EQ(jsonValue(reply, "tick"), "0.00000001") << reply;
   EXPECT_EQ(jsonValue(reply, "minPrice"), "67123.45678901") << reply;
   EXPECT_EQ(jsonValue(reply, "maxPrice"), "89000.00000009") << reply;
-
-  // And the other way round, so the assertion is about which scale is read
-  // and not about one of them happening to be the default: a symbol quoted in
-  // ten-thousandths answers with four decimals, whatever its lot scale is.
-  SymbolConfig coarseTicks;
-  coarseTicks.id = 2;
-  coarseTicks.priceScale = 10'000;
-  coarseTicks.qtyScale = Quantity::Scale;  // 1e8
-  coarseTicks.tickSize = Price::fromRaw(1);
-  coarseTicks.minPrice = Price::fromRaw(671'234'567LL);
-  coarseTicks.maxPrice = Price::fromRaw(890'000'009LL);
 
   reg.listInstrument(coarseTicks);
   const std::string coarse = api.handle(R"({"method":"get","symbol":2})");
@@ -305,7 +306,7 @@ TEST(VenueMoneyRendering, AZeroRawRendersUnsigned)
   unconstrained.minPrice = Price::fromRaw(0);
   unconstrained.maxPrice = Price::fromRaw(0);
 
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   reg.listInstrument(unconstrained);
   ControlApi api(reg);
   const std::string reply = api.handle(R"({"method":"get","symbol":1})");
@@ -327,7 +328,7 @@ TEST(VenueMoneyRendering, AZeroRawRendersUnsigned)
 // fraction answered bad_field and the band stayed as it was.
 TEST(VenueMoneyRendering, SetBandReadsFractionsInAnyLocale)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   SymbolConfig c;
   c.id = SYM;
   c.tickSize = Price::fromDouble(0.01);

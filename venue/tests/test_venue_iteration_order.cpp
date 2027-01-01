@@ -323,7 +323,7 @@ void test_md_snapshot_body_sorted()
 void test_instrument_list_sorted()
 {
   std::printf("test_instrument_list_sorted\n");
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   std::vector<SymbolId> want;
   for (uint64_t s : kScattered)
   {

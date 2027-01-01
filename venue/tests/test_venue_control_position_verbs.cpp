@@ -127,7 +127,7 @@ struct Desk
   std::string base;
   Ledger led;
   std::unique_ptr<SequencedShard<>> shard;
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   std::vector<InboundCommand> forwarded;
   std::unique_ptr<ControlApi> api;
 
@@ -305,7 +305,7 @@ TEST(VenueControlPositionVerbs, TheThreeVerbsAreListedAsBuiltins)
         << name << " is answered by nothing and reserved by nothing";
   }
 
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   ControlApi api(reg);
   for (const char* name : {"setAccountRiskLimits", "adjustPosition", "forceClosePosition"})
   {

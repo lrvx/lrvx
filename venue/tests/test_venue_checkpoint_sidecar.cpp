@@ -360,7 +360,7 @@ TEST(VenueCheckpoint, BalanceUpdateRecoverySuppressionAndSidecarHook)
   s1->subscribeOutbound(&sink1);
 
   // FIX session state as the gateway harness would hold it at runtime.
-  FixSessionHost host;
+  FixSessionHost host{SymbolScales{}};
   SessionRegistry registry;
   FixSessionSidecar sidecar(base, host, registry);
   {
@@ -399,7 +399,7 @@ TEST(VenueCheckpoint, BalanceUpdateRecoverySuppressionAndSidecarHook)
                                                clockOf(t2));
   s2->engine().setLedger(&led2, VENUE_ACCT);
   s2->subscribeOutbound(&sink2);
-  FixSessionHost host2;
+  FixSessionHost host2{SymbolScales{}};
   SessionRegistry registry2;
   FixSessionSidecar sidecar2(base, host2, registry2);
   sidecar2.follow(*s2);

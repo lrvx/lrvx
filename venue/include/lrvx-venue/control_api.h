@@ -9,7 +9,9 @@
 #pragma once
 
 #include "lrvx-venue/control_plane.h"
+#include "lrvx-venue/decimal_wire.h"
 #include "lrvx-venue/fixed_point_text.h"
+#include "lrvx-venue/symbol_scales.h"
 #include "lrvx/util/c_locale_number.h"
 
 #include <cctype>
@@ -103,30 +105,75 @@ class ControlRequest
     return true;
   }
 
-  template <class D>
-  bool decimalField(const char* k,
-                    D& out) const
+  // Digits with at most one point between them: what decwire reads. An exponent
+  // or a leading point is a number too, and goes the long way round.
+  static bool plainDecimal(std::string_view t)
   {
+    const auto digit = [](char c)
+    { return c >= '0' && c <= '9'; };
+    size_t points = 0;
+    for (const char c : t)
+    {
+      points += c == '.' ? 1 : 0;
+      if (c != '.' && !digit(c))
+      {
+        return false;
+      }
+    }
+    return !t.empty() && digit(t.front()) && digit(t.back()) && points <= 1;
+  }
+
+  // At `scale`, which for a price or a quantity is the one of its instrument. A
+  // plain decimal is read exactly, and one with more digits than the instrument
+  // carries fails: rounding it would set a limit nobody wrote.
+  template <class D>
+  bool decimalField(const char* k, D& out, int64_t scale) const
+  {
+    const auto it = fields_.find(k);
+    if (it == fields_.end())
+    {
+      return false;
+    }
+    const bool negative = it->second.starts_with('-');
+    const std::string_view digits = std::string_view(it->second).substr(negative ? 1 : 0);
+    if (plainDecimal(digits))
+    {
+      int64_t raw = 0;
+      if (!decwire::parse(digits, raw, scale))
+      {
+        return false;
+      }
+      out = D::fromRaw(negative ? -raw : raw);
+      return true;
+    }
     double v = 0.0;
     if (!doubleField(k, v))
     {
       return false;
     }
-    const double scaled = v * static_cast<double>(D::Scale);
+    const double scaled = v * static_cast<double>(scale);
     if (!(scaled > -9223372036854775808.0 && scaled < 9223372036854775808.0))
     {
       return false;
     }
-    out = D::fromDouble(v);
+    out = D::fromRaw(std::llround(scaled));
     return true;
   }
 
   // Present-and-valid, or absent. Only a present-but-unparseable value fails,
   // which keeps the documented "omitted means unset" fields working.
   template <class D>
-  bool optionalDecimalField(const char* k, D& out) const
+  bool optionalDecimalField(const char* k, D& out, int64_t scale) const
   {
-    return !present(k) || decimalField(k, out);
+    return !present(k) || decimalField(k, out, scale);
+  }
+
+  // The scales of a listed instrument; of one nobody listed, which the command
+  // is then refused for, the usual ones.
+  SymbolScale scaleOf(SymbolId symbol) const
+  {
+    const SymbolConfig* c = reg_.get(symbol);
+    return c == nullptr ? SymbolScale{} : SymbolScale{c->priceScale, c->qtyScale};
   }
 
   bool i64Field(const char* k,
@@ -296,9 +343,23 @@ class ControlApi
     if (method == "listInstrument")
     {
       SymbolConfig c;
-      if (!req.symbolField("symbol", c.id) || !req.optionalDecimalField("tick", c.tickSize) ||
-          !req.optionalDecimalField("minPrice", c.minPrice) ||
-          !req.optionalDecimalField("maxPrice", c.maxPrice))
+      if (!req.symbolField("symbol", c.id))
+      {
+        return err("bad_field");
+      }
+      // The engine of the instrument and every codec were started with its
+      // scales. A request cannot change them, and one that names them asks for
+      // something else than it would get.
+      if (req.present("priceScale") || req.present("qtyScale"))
+      {
+        return err("scale_is_startup_config");
+      }
+      const SymbolScale scale = reg_.scales().of(c.id);
+      c.priceScale = scale.price;
+      c.qtyScale = scale.qty;
+      if (!req.optionalDecimalField("tick", c.tickSize, scale.price) ||
+          !req.optionalDecimalField("minPrice", c.minPrice, scale.price) ||
+          !req.optionalDecimalField("maxPrice", c.maxPrice, scale.price))
       {
         return err("bad_field");
       }
@@ -373,8 +434,12 @@ class ControlApi
       SymbolId sym{};
       Price lo{};
       Price hi{};
-      if (!req.symbolField("symbol", sym) || !req.decimalField("minPrice", lo) ||
-          !req.decimalField("maxPrice", hi))
+      if (!req.symbolField("symbol", sym))
+      {
+        return err("bad_field");
+      }
+      const int64_t scale = req.scaleOf(sym).price;
+      if (!req.decimalField("minPrice", lo, scale) || !req.decimalField("maxPrice", hi, scale))
       {
         return err("bad_field");
       }
@@ -462,8 +527,8 @@ class ControlApi
       }
       if (req.present("maxOrderQty") || req.present("maxOrderNotional"))
       {
-        if (!req.decimalField("maxOrderQty", r.maxOrderQty) ||
-            !req.decimalField("maxOrderNotional", r.maxOrderNotional))
+        if (!req.decimalField("maxOrderQty", r.maxOrderQty, req.scaleOf(sym).qty) ||
+            !req.decimalField("maxOrderNotional", r.maxOrderNotional, kMoneyScale))
         {
           return err("bad_field");
         }
@@ -481,7 +546,7 @@ class ControlApi
       }
       if (req.present("maxPositionQty"))
       {
-        if (!req.decimalField("maxPositionQty", r.maxPositionQty))
+        if (!req.decimalField("maxPositionQty", r.maxPositionQty, req.scaleOf(sym).qty))
         {
           return err("bad_field");
         }
@@ -535,8 +600,8 @@ class ControlApi
       uint64_t maxOpenOrders = 0;
       if (req.present("maxOrderQty") || req.present("maxOrderNotional"))
       {
-        if (!req.decimalField("maxOrderQty", r.maxOrderQty) ||
-            !req.decimalField("maxOrderNotional", r.maxOrderNotional))
+        if (!req.decimalField("maxOrderQty", r.maxOrderQty, req.scaleOf(sym).qty) ||
+            !req.decimalField("maxOrderNotional", r.maxOrderNotional, kMoneyScale))
         {
           return err("bad_field");
         }
@@ -554,7 +619,7 @@ class ControlApi
       }
       if (req.present("maxPositionQty"))
       {
-        if (!req.decimalField("maxPositionQty", r.maxPositionQty))
+        if (!req.decimalField("maxPositionQty", r.maxPositionQty, req.scaleOf(sym).qty))
         {
           return err("bad_field");
         }
@@ -672,7 +737,7 @@ class ControlApi
       if (req.present("qtyDelta"))
       {
         Quantity delta{};
-        if (!req.decimalField("qtyDelta", delta))
+        if (!req.decimalField("qtyDelta", delta, req.scaleOf(sym).qty))
         {
           return err("bad_field");
         }
@@ -681,7 +746,7 @@ class ControlApi
       if (req.present("entry"))
       {
         Price entry{};
-        if (!req.decimalField("entry", entry) || entry.raw() < 0)
+        if (!req.decimalField("entry", entry, req.scaleOf(sym).price) || entry.raw() < 0)
         {
           return err("bad_field");
         }
@@ -734,7 +799,7 @@ class ControlApi
       if (req.present("qty"))
       {
         Quantity q{};
-        if (!req.decimalField("qty", q) || q.raw() < 0)
+        if (!req.decimalField("qty", q, req.scaleOf(sym).qty) || q.raw() < 0)
         {
           return err("bad_field");
         }

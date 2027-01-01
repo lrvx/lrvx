@@ -305,7 +305,7 @@ a second time. `FixSessionSidecar` therefore keeps them only across a clean
 stop:
 
 ```cpp
-FixSessionHost host;
+FixSessionHost host{scales};  // what a decimal means, see below
 SessionRegistry registry;
 FixSessionSidecar sidecar(journalPath, host, registry);  // outlives the shard
 
@@ -406,6 +406,14 @@ Round-trip tests pin every field, because a dropped field here changes
 behaviour: a `reduceOnly` flag lost on the wire turns a risk-reducing order
 into one that can open a position.
 
+`FixCodec` and `RestJson` carry decimals. Both take the venue's `SymbolScales`
+first and read and write every price and quantity at the scale of its instrument
+([Per-symbol scale](clearing.md#per-symbol-scale)). A value with more digits than
+the instrument carries is refused, never rounded; zeros past the last digit are
+fine. Once any instrument has a scale of its own, a FIX `D` or `G` without
+`Symbol` (55) is refused, since its numbers have no meaning. The SBE codecs carry
+raws at the scale of the instrument.
+
 ## Hostile input
 
 The perimeter is fuzzed, and the rules are explicit:
@@ -468,7 +476,12 @@ the equivalent command (`ListInstrument`, `SetBands`, `SetTriggerRef`,
 `AdminCmd` halt/resume)
 to its command sink, which the deployment wires into the journaled stream --
 on restart, `InstrumentRegistry::apply` replays those records, driven by
-`SequencedShard::setRegistry(&reg)` (set before `start()`). There is no
+`SequencedShard::setRegistry(&reg)` (set before `start()`). Prices and
+quantities in a command are decimals at the scale of the instrument, and one with
+more digits than it carries answers `bad_field`. The scale itself is startup
+configuration: the registry is built with the venue's `SymbolScales`, and a
+`listInstrument` that names `priceScale` or `qtyScale` answers
+`scale_is_startup_config`. There is no
 separate configuration store. The shard writes the registry on its consumer
 thread, so serve this api from that thread. See
 [Runtime and recovery](runtime.md).

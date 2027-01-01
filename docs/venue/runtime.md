@@ -471,6 +471,8 @@ What trades differently:
   and rests.
 - A forced close with a quantity closes that much. It used to close the whole
   position.
+- An instrument with its own `priceScale` or `qtyScale` trades the quantity that
+  was written. FIX, JSON and the control panel used to read every decimal at 1e8.
 
 What is reported differently: an order trimmed by self-trade prevention, an
 amended order, and an order with open last-look holds.

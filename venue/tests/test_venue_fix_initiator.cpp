@@ -113,13 +113,13 @@ struct Venue
   SessionRegistry registry;
   std::mutex m;
   MatchingEngine<MatchingBook> eng;
-  FixSessionHost fixHost;
+  FixSessionHost fixHost{SymbolScales{}};
 
   Venue()
       : registry(DeliveryConfig{}, &counters),
         eng(cfg(), [this](const OutboundEvent& e)
             { registry.route(e); }),
-        fixHost(fixCfg())
+        fixHost(SymbolScales{}, fixCfg())
   {
   }
 
@@ -135,7 +135,7 @@ struct Venue
   {
     return [fc](const OutboundEvent& e, uint64_t seq, int64_t tsNs, std::vector<uint8_t>& out)
     {
-      const std::string msg = FixCodec::encode(e, seq, fc.senderCompId, fc.targetCompId,
+      const std::string msg = FixCodec::encode(SymbolScales{}, e, seq, fc.senderCompId, fc.targetCompId,
                                                FixSession::sendingTime(tsNs));
       if (msg.empty())
       {
@@ -150,7 +150,7 @@ struct Venue
   {
     auto gw = std::make_unique<TcpGateway>(
         [](const uint8_t* p, size_t n)
-        { return FixCodec::decode(std::string(reinterpret_cast<const char*>(p), n)); },
+        { return FixCodec::decode(SymbolScales{}, std::string(reinterpret_cast<const char*>(p), n)); },
         account);
     gw->setDelivery(&registry, encoder(fixHost.config()));
     gw->setFixSession(&fixHost);
@@ -412,7 +412,7 @@ void test_outbound_round_trip_through_venue_decoder()
   CHECK(fields[111] == "2.5");
   CHECK(fields[49] == "CLIENT" && fields[56] == "VENUE" && fields.count(52) != 0);
 
-  auto in = FixCodec::decode(dMsg);
+  auto in = FixCodec::decode(SymbolScales{}, dMsg);
   CHECK(in.has_value());
   if (in)
   {
@@ -442,8 +442,8 @@ void test_outbound_round_trip_through_venue_decoder()
   stop.price = px(101.5);
   stop.quantity = qty(1);
   stop.triggerPrice = px(101);
-  auto stopIn = FixCodec::decode(
-      fix::ClientCodec::encodeSequenced(stop, 8, "CLIENT", "VENUE", fix::sendingTime(wallNs())));
+  auto stopIn = FixCodec::decode(SymbolScales{},
+                                 fix::ClientCodec::encodeSequenced(stop, 8, "CLIENT", "VENUE", fix::sendingTime(wallNs())));
   CHECK(stopIn.has_value());
   if (stopIn)
   {
@@ -458,8 +458,8 @@ void test_outbound_round_trip_through_venue_decoder()
   cxl.symbol = 3;
   cxl.side = Side::SELL;
   cxl.accountId = 9;
-  auto cin = FixCodec::decode(
-      fix::ClientCodec::encodeSequenced(cxl, 9, "CLIENT", "VENUE", fix::sendingTime(wallNs())));
+  auto cin = FixCodec::decode(SymbolScales{},
+                              fix::ClientCodec::encodeSequenced(cxl, 9, "CLIENT", "VENUE", fix::sendingTime(wallNs())));
   CHECK(cin.has_value());
   if (cin)
   {
@@ -481,8 +481,8 @@ void test_outbound_round_trip_through_venue_decoder()
   rep.price = px(99.75);
   rep.quantity = qty(4);
   rep.accountId = 9;
-  auto rin = FixCodec::decode(
-      fix::ClientCodec::encodeSequenced(rep, 10, "CLIENT", "VENUE", fix::sendingTime(wallNs())));
+  auto rin = FixCodec::decode(SymbolScales{},
+                              fix::ClientCodec::encodeSequenced(rep, 10, "CLIENT", "VENUE", fix::sendingTime(wallNs())));
   CHECK(rin.has_value());
   if (rin)
   {
@@ -518,7 +518,7 @@ void test_inbound_round_trip_from_venue_encoder()
   acc.price = px(100.25);
   acc.leavesQty = qty(3);
   auto r1 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{acc}, 4, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{acc}, 4, "VENUE", "CLIENT", now52));
   CHECK(r1.has_value());
   if (r1)
   {
@@ -545,7 +545,7 @@ void test_inbound_round_trip_from_venue_encoder()
   ex.leavesQty = qty(1.5);
   ex.complete = false;
   auto r2 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{ex}, 5, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{ex}, 5, "VENUE", "CLIENT", now52));
   CHECK(r2.has_value());
   if (r2)
   {
@@ -564,7 +564,7 @@ void test_inbound_round_trip_from_venue_encoder()
   OrderCanceled can;
   can.id = 5;
   auto r3 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{can}, 6, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{can}, 6, "VENUE", "CLIENT", now52));
   CHECK(r3.has_value());
   if (r3)
   {
@@ -577,7 +577,7 @@ void test_inbound_round_trip_from_venue_encoder()
   mod.price = px(99.5);
   mod.leavesQty = qty(2);
   auto r4 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{mod}, 7, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{mod}, 7, "VENUE", "CLIENT", now52));
   CHECK(r4.has_value());
   if (r4)
   {
@@ -591,7 +591,7 @@ void test_inbound_round_trip_from_venue_encoder()
   rej.id = 5;
   rej.reason = RejectReason::UnknownOrder;
   auto r5 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{rej}, 8, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{rej}, 8, "VENUE", "CLIENT", now52));
   CHECK(r5.has_value());
   if (r5)
   {
@@ -607,7 +607,7 @@ void test_inbound_round_trip_from_venue_encoder()
   cr.reason = RejectReason::UnknownOrder;
   cr.wasReplace = true;
   auto r6 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{cr}, 9, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{cr}, 9, "VENUE", "CLIENT", now52));
   CHECK(r6.has_value());
   if (r6)
   {
@@ -635,7 +635,7 @@ void test_inbound_round_trip_from_venue_encoder()
   fh.qty = qty(2);
   fh.price = px(100.25);
   auto r7 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{fh}, 10, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{fh}, 10, "VENUE", "CLIENT", now52));
   CHECK(r7.has_value());
   if (r7)
   {
@@ -660,7 +660,7 @@ void test_inbound_round_trip_from_venue_encoder()
   fr.qty = qty(2);
   fr.price = px(100.25);
   auto r8 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{fr}, 11, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{fr}, 11, "VENUE", "CLIENT", now52));
   CHECK(r8.has_value());
   if (r8)
   {
@@ -1195,7 +1195,7 @@ std::vector<uint64_t> reported(const Client& c, fix::ExecType type)
 // An order of another account, straight into the engine.
 void submitAs(Venue& v, uint64_t account, const fix::NewOrderRequest& o)
 {
-  auto cmd = FixCodec::decode(fix::ClientCodec::encode(o));
+  auto cmd = FixCodec::decode(SymbolScales{}, fix::ClientCodec::encode(o));
   ASSERT_TRUE(cmd.has_value());
   auto* n = std::get_if<NewOrder>(&*cmd);
   ASSERT_NE(n, nullptr);
