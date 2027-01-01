@@ -40,7 +40,7 @@ echo "=== C++ tests ==="
 echo "=== Python type stubs ==="
 "$PY" scripts/gen_pyi_stubs.py --check
 
-# Run the Python suite exactly the way CI does. This script used not to run
+# Run the same Python suite as CI, in one process. This script used not to run
 # it, which is how a test that spawns a subprocess with a *relative*
 # PYTHONPATH passed locally (lrvx was pip-installed at an absolute path) and
 # failed in CI. PYTHONPATH="$BUILD_DIR/python" reproduces the CI environment.
