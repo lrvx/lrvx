@@ -163,6 +163,106 @@ def test_tape_from_evm_logs():
     assert rows[-1]["reserve0"] == c.reserves[0].wei
 
 
+def _rows(tape):
+    bt = tape.replay()
+    return bt if isinstance(bt, list) else bt.to_dict("records")
+
+
+def _v2_log(in0, in1, out0, out1, **fields):
+    return {"blockNumber": "0x10", "data": "0x" + "".join(map(_word, (in0, in1, out0, out1))),
+            **fields}
+
+
+# Two swaps of the mainnet pool 0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640, USDC/WETH 0.05%:
+# the sqrt price and the liquidity before the swap, its log, and the sqrt price after it.
+V3_SWAPS = [
+    # USDC in, 0xd0f648cb90177e06a71c2aa0b7269a6cbce96d06c1dd5fc84fcd60253453849c
+    (0x6127d921deead23d3520c94df533, 0x148bf2d11d41ddb0,
+     {"blockNumber": "0x1984b52", "removed": False, "data": "0x"
+      "000000000000000000000000000000000000000000000000000000000aaf2960"
+      "fffffffffffffffffffffffffffffffffffffffffffffffffe763ff5beac5045"
+      "0000000000000000000000000000000000006127c5f7f71c6f3e5e3580bb6da6"
+      "000000000000000000000000000000000000000000000000148bf2d11d41ddb0"
+      "00000000000000000000000000000000000000000000000000000000000316c7"},
+     0x6127c5f7f71c6f3e5e3580bb6da6),
+    # WETH in, 0x5f11fb8fb9600954991fcb144427ad366dc53263b4701d466aa0e1c6ff43bfa5
+    (0x61303a070ab21119d96ffda8011d, 0x148bfa7a60ad6c24,
+     {"blockNumber": "0x198497a", "removed": False, "data": "0x"
+      "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffbe61c19"
+      "000000000000000000000000000000000000000000000000009765051c77515f"
+      "00000000000000000000000000000000000061304164612cc587a789b4096623"
+      "000000000000000000000000000000000000000000000000148bfa7a60ad6c24"
+      "00000000000000000000000000000000000000000000000000000000000316ce"},
+     0x61304164612cc587a789b4096623),
+]
+
+
+def test_tape_from_evm_logs_of_a_v3_pool():
+    for before, liquidity, log, after in V3_SWAPS:
+        asked = []
+
+        def rpc(method, params):
+            if method == "eth_call":
+                return "0x" + _word(before if params[0]["data"] == "0x3850c7bd" else liquidity)
+            asked.append(params[0])
+            return [log]
+
+        pool = dex.from_evm_pool("0xpool", USDC, WETH, rpc, kind="v3", fee="0.05%")
+        rows = _rows(dex.tape_from_evm_logs(pool, rpc, from_block=1, to_block=2))
+        # The v3 Swap event, asked from the address that the pool was read from.
+        assert asked[0]["address"] == "0xpool"
+        assert asked[0]["topics"] == [
+            "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67"]
+        # The replayed price is the one that the chain had after the swap.
+        chain = dex.UniswapV3(USDC, WETH, after, liquidity, fee="0.05%")
+        assert [row["price"] for row in rows] == [float(chain.spot_price)]
+        assert rows[0]["price"] != float(pool.spot_price)
+        assert rows[0]["ts"] == int(log["blockNumber"], 16)
+
+
+def test_from_evm_pool_keeps_the_address():
+    rpc = _fake_rpc({("eth_call", "0x0902f1ac"): "0x" + _word(10**21) + _word(2 * 10**12) + _word(0),
+                     "eth_getLogs": [_v2_log(10**18, 0, 0, 1990 * 10**6)]})
+    pool = dex.from_evm_pool("0xpool", WETH, USDC, rpc, kind="v2")
+    assert pool.address == pool.clone().address == "0xpool"
+    assert len(_rows(dex.tape_from_evm_logs(pool.clone(), rpc, 1, 2))) == 1
+    by_hand = dex.UniswapV2(WETH, USDC, reserves=("1000 WETH", "2_000_000 USDC"))
+    assert by_hand.address is None
+
+
+def test_from_evm_logs_skips_a_log_of_a_block_that_was_rolled_back():
+    pool = dex.UniswapV2(WETH, USDC, reserves=("1000 WETH", "2_000_000 USDC"))
+    logs = [_v2_log(10**18, 0, 0, 1990 * 10**6, removed=True),
+            _v2_log(2 * 10**18, 0, 0, 3980 * 10**6, removed=False)]
+    expected = pool.clone()
+    expected.swap("2 WETH")
+    rows = _rows(dex.Tape.from_evm_logs(pool, logs))
+    assert [int(r["reserve0"]) for r in rows] == [expected.reserves[0].wei]
+
+
+def test_from_evm_logs_takes_the_input_less_what_was_returned():
+    pool = dex.UniswapV2(WETH, USDC, reserves=("1000 WETH", "2_000_000 USDC"))
+    for log, amount in ((_v2_log(10**12, 10_000 * 10**6, 4 * 10**18, 0), "10000 USDC"),
+                        (_v2_log(5 * 10**18, 7, 10**18, 7900 * 10**6), "4 WETH")):
+        expected = pool.clone()
+        expected.swap(amount)
+        rows = _rows(dex.Tape.from_evm_logs(pool, [log]))
+        assert [(int(r["reserve0"]), int(r["reserve1"])) for r in rows] == [
+            tuple(r.wei for r in expected.reserves)]
+
+
+def test_evm_logs_need_a_pool_that_logs_swaps():
+    ray = dex.RaydiumCp(WETH, USDC, reserves=("1000 WETH", "2_000_000 USDC"))
+    for call in (lambda: dex.Tape.from_evm_logs(ray, []),
+                 lambda: dex.tape_from_evm_logs(ray, lambda method, params: [], 1, 2, "0xpool")):
+        try:
+            call()
+        except ValueError as e:
+            assert "RaydiumCp" in str(e)
+        else:
+            raise AssertionError("a RaydiumCp pool was accepted")
+
+
 def test_tape_from_solana_vault_deltas():
     WSOL = dex.Token("WSOL", 9)
     pool = dex.RaydiumCp(WSOL, USDC, reserves=("13831.187668587 WSOL",
@@ -239,6 +339,11 @@ if __name__ == "__main__":
                test_arb_profit_is_the_maximum,
                test_from_evm_pool_v2_and_v3,
                test_tape_from_evm_logs,
+               test_tape_from_evm_logs_of_a_v3_pool,
+               test_from_evm_pool_keeps_the_address,
+               test_from_evm_logs_skips_a_log_of_a_block_that_was_rolled_back,
+               test_from_evm_logs_takes_the_input_less_what_was_returned,
+               test_evm_logs_need_a_pool_that_logs_swaps,
                test_tape_from_solana_vault_deltas,
                test_tape_from_solana_takes_signatures_from_new_to_old):
         fn()
