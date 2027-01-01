@@ -1994,10 +1994,13 @@ std::optional<BacktestRunner::Sink> BacktestRunner::nextSink(SymbolId symbol, Pr
     const Quantity quantity = Quantity::fromRaw(sim().tradableAtOnceRaw(order));
     const bool buys = order.side == Side::BUY;
     const int64_t heldRaw = buys ? -pos.quantity.raw() : pos.quantity.raw();
+    _live->requireFillFits(
+        pos, {.side = order.side, .price = order.price, .quantity = quantity, .isMaker = true});
     if (heldRaw > 0)
     {
-      _planned._equity += BacktestResult::closedPnl(
-          pos, Quantity::fromRaw(std::min(heldRaw, quantity.raw())), order.price);
+      _planned._equity += pos.average.close(Quantity::fromRaw(heldRaw),
+                                            Quantity::fromRaw(std::min(heldRaw, quantity.raw())),
+                                            order.price, /*isLong=*/!buys);
     }
     _planned._equity = _planned._equity -
                        _live->feeOf(order.price, quantity, /*isMaker=*/true, _clock.nowNs());

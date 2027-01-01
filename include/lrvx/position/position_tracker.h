@@ -14,6 +14,7 @@
 #include "lrvx/strategy/symbol_state_map.h"
 #include "lrvx/util/base/scale_check.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <deque>
 #include <mutex>
@@ -139,14 +140,49 @@ inline Volume closeFromLot(const Lot& lot, int64_t& rest, Quantity qty, Price pr
   const Quantity held =
       Quantity::fromRaw(lot.quantity.raw() < 0 ? -lot.quantity.raw() : lot.quantity.raw());
   AverageCost average{lot.price, rest};
-  const Volume pnl = average.pnl(held, qty, price, wasLong);
-  average.reduce(held, qty);
+  const Volume pnl = average.close(held, qty, price, wasLong);
   rest = average.rest;
   return pnl;
 }
 
 inline Price averageOf(const std::deque<Lot>& lots)
 {
+  // One lot is the whole position with CostBasisMethod::AVERAGE: its price is
+  // the average.
+  if (lots.size() == 1)
+  {
+    return lots.front().quantity.raw() != 0 ? lots.front().price : Price{};
+  }
+  if (lots.empty())
+  {
+    return Price{};
+  }
+  // Counted from the first price the products are small, and 64 bits hold their
+  // sum. Unsigned numbers wrap, so the sum is right whenever the estimate of its
+  // size is below 2^62. A difference of two prices taken as doubles is off by at
+  // most 1024, which the estimate adds.
+  const int64_t base = lots.front().price.raw();
+  uint64_t products = 0;
+  uint64_t weight = 0;
+  double size = 0;
+  for (const auto& lot : lots)
+  {
+    const int64_t q = lot.quantity.raw() < 0 ? -lot.quantity.raw() : lot.quantity.raw();
+    const int64_t p = lot.price.raw();
+    products += static_cast<uint64_t>(q) * (static_cast<uint64_t>(p) - static_cast<uint64_t>(base));
+    weight += static_cast<uint64_t>(q);
+    size += static_cast<double>(q) *
+            (1024.0 + std::abs(static_cast<double>(p) - static_cast<double>(base)));
+  }
+  constexpr double kFits = 4611686018427387904.0;  // 2^62
+  if (weight != 0 && size < kFits)
+  {
+    const int64_t sum = static_cast<int64_t>(products);
+    const int64_t total = static_cast<int64_t>(weight);
+    const int64_t step = sum / total - (sum % total < 0 ? 1 : 0);
+    return Price::fromRaw(base + step);
+  }
+
   WeightedPriceSum sum;
   for (const auto& lot : lots)
   {

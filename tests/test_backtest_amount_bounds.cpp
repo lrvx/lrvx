@@ -10,6 +10,8 @@
 #include "lrvx/backtest/backtest_result.h"
 #include "lrvx/backtest/grid_search.h"
 
+#include "support/cost_model.h"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -1666,6 +1668,419 @@ TEST(BacktestAmountBounds, AGridSearchHandsTheErrorOver)
     }
   }
 }
+
+// The text after the name is the same for all of them.
+TEST(BacktestAmountBounds, TheErrorSaysWhatToDo)
+{
+  for (const Case& c : cases())
+  {
+    SCOPED_TRACE(c.name);
+    Books books(c.config(c.past));
+    const std::string text = overflowOf(
+        [&]
+        {
+          c.steps(books, c.past);
+          books.result.computeStats();
+        });
+    const std::string before = "error: backtest: ";
+    const std::string after =
+        " does not fit: the largest number is 92233720368. Count money or quantity in a larger "
+        "unit, such as thousands";
+    ASSERT_GT(text.size(), before.size() + after.size());
+    EXPECT_EQ(text.substr(0, before.size()), before);
+    EXPECT_EQ(text.substr(text.size() - after.size()), after);
+  }
+}
+
+// What a closed trade adds to, up to the last unit and one unit past it.
+TEST(BacktestAmountBounds, TheLastUnitOfATrade)
+{
+  for (const int sign : {1, -1})
+  {
+    SCOPED_TRACE(sign);
+    Books total(fixedFee(0.0));
+    total.tradeUnits(sign * (kLastUnit - 5));
+    total.tradeUnits(sign * 5);
+    EXPECT_EQ(total.result.computeStats().totalPnl, sign * 92'233'720'368.0);
+    expectNamed(overflowOf([&]
+                           { total.tradeUnits(sign); }),
+                {"backtest: the total pnl does not fit"});
+  }
+
+  Books fallen(fixedFee(1.0));
+  fallen.funding(-50 * BN);
+  fallen.tradeUnits(50 * 1'000'000'000LL * Volume::Scale - kLastUnit);
+  EXPECT_EQ(fallen.result.computeStats().maxDrawdown, 92'233'720'368.0);
+  expectNamed(overflowOf([&]
+                         { fallen.tradeUnits(-1); }),
+              {"backtest: the drawdown does not fit"});
+}
+
+// The exact checks begin at 2^60 units of a total. The numbers are brought back
+// to a few units at the end, where a double shows each of them.
+TEST(BacktestAmountBounds, TotalsAroundTheExactChecks)
+{
+  constexpr int64_t bound = int64_t{1} << 60;
+  const std::vector<std::vector<int64_t>> runs = {
+      {bound - 1, 1, 1, -bound + 2},
+      {bound, -1, -bound + 4},
+      {bound + 1, bound - 1, -bound - 1, -bound + 4},
+      {bound - 1, bound - 1, bound - 1, bound - 1, -4 * bound + 7},
+      {3, -bound, bound - 1, 1},
+  };
+  for (const auto& run : runs)
+  {
+    for (const int sign : {1, -1})
+    {
+      SCOPED_TRACE(std::to_string(sign) + " x " + std::to_string(run.front()) + ", " +
+                   std::to_string(run.size()) + " trades");
+      Books b(fixedFee(0.0));
+      int64_t equity = 0;
+      int64_t peak = 0;
+      int64_t drawdown = 0;
+      for (const int64_t pnl : run)
+      {
+        b.tradeUnits(sign * pnl);
+        ASSERT_EQ(b.result.trades().back().pnl.raw(), sign * pnl);
+        equity += sign * pnl;
+        peak = std::max(peak, equity);
+        drawdown = std::max(drawdown, peak - equity);
+        EXPECT_EQ(b.result.equityCurve().back().equity, Volume::fromRaw(equity).toDouble());
+      }
+      ASSERT_LT(std::abs(equity), 10);
+      const BacktestStats stats = b.result.computeStats();
+      EXPECT_EQ(stats.totalPnl, Volume::fromRaw(equity).toDouble());
+      EXPECT_EQ(stats.finalCapital, Volume::fromRaw(equity).toDouble());
+      EXPECT_EQ(stats.maxDrawdown, Volume::fromRaw(drawdown).toDouble());
+    }
+  }
+}
+
+// 2^60 units are 11529215046.07.
+TEST(BacktestAmountBounds, FeesAroundTheExactChecks)
+{
+  for (const double fee : {11'529'215'046.0, 11'529'215'047.0, -11'529'215'046.0, -11'529'215'047.0})
+  {
+    SCOPED_TRACE(fee);
+    const int64_t units = static_cast<int64_t>(fee) * Volume::Scale;
+    Books b(fixedFee(0.0, fee));
+    for (int trip = 1; trip <= 2; ++trip)
+    {
+      b.buy(1.0, 1.0);
+      b.sell(1.0, 1.0);
+      EXPECT_EQ(b.result.trades().back().fee.raw(), 2 * units);
+      EXPECT_EQ(b.result.equityCurve().back().equity, -2.0 * trip * fee);
+    }
+    // Brings back the four fees paid and the two of its own, and seven units.
+    b.tradeUnits(6 * units + 7);
+    EXPECT_EQ(b.result.equityCurve().back().equity, 7e-8);
+    const BacktestStats stats = b.result.computeStats();
+    EXPECT_EQ(stats.totalFees, 6.0 * fee);
+    EXPECT_EQ(stats.maxDrawdown, 4.0 * std::abs(fee));
+  }
+}
+
+namespace
+{
+struct FlipFees
+{
+  int64_t closed;
+  int64_t opened;
+};
+
+// The fee of a fill that closes `held` and opens the rest of its size: what the
+// closed trade pays for it, and what the next one does.
+FlipFees flipFees(Side side, int64_t fee, int64_t held, int64_t size)
+{
+  const Side back = side == Side::BUY ? Side::SELL : Side::BUY;
+  const Price one = Price::fromDouble(1.0);
+  Books b(fixedFee(0.0, static_cast<double>(fee) / static_cast<double>(Volume::Scale)));
+  b.record(side, Quantity::fromRaw(held), one);
+  b.record(back, Quantity::fromRaw(size), one);
+  b.record(side, Quantity::fromRaw(size - held), one);
+  return {b.result.trades().at(0).fee.raw() - fee, b.result.trades().at(1).fee.raw() - fee};
+}
+}  // namespace
+
+// The closed part pays for its quantity, rounded toward zero, the opened one the
+// rest.
+TEST(BacktestAmountBounds, AFlipSharesItsFeeByQuantity)
+{
+  std::mt19937_64 rng(5);
+  int even = 0;
+  for (int round = 0; round < 10'000; ++round)
+  {
+    const int bits = 2 + static_cast<int>(rng() % 28);
+    const int64_t size = 2 + static_cast<int64_t>(rng() >> (64 - bits));
+    const int64_t held = 1 + static_cast<int64_t>(rng() % static_cast<uint64_t>(size - 1));
+    const int64_t fee = static_cast<int64_t>(rng() >> 34) - (int64_t{1} << 29);
+    SCOPED_TRACE("fee " + std::to_string(fee) + ", " + std::to_string(held) + " of " +
+                 std::to_string(size));
+    const FlipFees got = flipFees(round % 2 == 0 ? Side::BUY : Side::SELL, fee, held, size);
+    ASSERT_EQ(got.closed, fee * held / size);
+    ASSERT_EQ(got.opened, fee - fee * held / size);
+    even += fee * held % size == 0 ? 1 : 0;
+  }
+  EXPECT_GT(even, 100);
+}
+
+TEST(BacktestAmountBounds, TheTwoPartsOfAFlipPayItsWholeFee)
+{
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    for (const int64_t fee : {9, -9, 10, -10, 11, -11})
+    {
+      const FlipFees got = flipFees(side, fee, 1, 3);
+      EXPECT_EQ(got.closed + got.opened, fee)
+          << got.closed << " and " << got.opened << (side == Side::BUY ? ", a long" : ", a short");
+    }
+  }
+}
+
+// A fill of 3e10 is taken without the exact checks, one of 3.2e10 is not.
+TEST(BacktestAmountBounds, TheRateOfAFillOnBothSidesOfTheExactChecks)
+{
+  constexpr double bps = 1e4 * kRate;
+  BacktestConfig sides = rateFee(0.0, 5 * kRate);
+  sides.makerFeeRate = -kRate;
+  sides.takerFeeRate = 3 * kRate;
+  const std::vector<FeeTier> tiers = {{0.0, 2 * bps, 4 * bps}, {1e10, -2 * bps, bps}};
+  struct Rate
+  {
+    const char* name;
+    BacktestConfig config;
+    std::vector<FeeTier> tiers;
+    // In units of kRate: of the first fill and of the second.
+    std::pair<double, double> maker;
+    std::pair<double, double> taker;
+  };
+  const Rate rates[] = {
+      {"flat", rateFee(0.0, 5 * kRate), {}, {5, 5}, {5, 5}},
+      {"a rate for each side", sides, {}, {-1, -1}, {3, 3}},
+      {"one side has its own", sideRate(true, 0.0, 5 * kRate), {}, {0, 0}, {5, 5}},
+      {"a ladder", rateFee(0.0, 0.0), tiers, {2, -2}, {4, 1}},
+      {"a ladder before the rates", sides, tiers, {2, -2}, {4, 1}},
+  };
+  for (const Rate& rate : rates)
+  {
+    for (const bool maker : {true, false})
+    {
+      for (const double quantity : {30.0, 32.0})
+      {
+        for (const Side side : {Side::BUY, Side::SELL})
+        {
+          SCOPED_TRACE(std::string(rate.name) + (maker ? ", a maker, " : ", a taker, ") +
+                       std::to_string(quantity) + (side == Side::BUY ? ", a long" : ", a short"));
+          Books b(rate.config);
+          b.result.setFeeSchedule(ladder(rate.tiers));
+          const double unit = quantity * BN * kRate;
+          const auto& [first, second] = maker ? rate.maker : rate.taker;
+          b.fill(side, quantity, BN, BTC, maker);
+          EXPECT_EQ(b.result.computeStats().totalFees, first * unit);
+          b.fill(side == Side::BUY ? Side::SELL : Side::BUY, quantity, BN, BTC, maker);
+          EXPECT_EQ(b.result.computeStats().totalFees, (first + second) * unit);
+          EXPECT_EQ(b.result.trades().at(0).fee.toDouble(), (first + second) * unit);
+        }
+      }
+    }
+  }
+}
+
+#if LRVX_HAS_NATIVE_INT128
+
+// === Fills around the sizes where the exact checks begin ===
+
+namespace
+{
+using test_cost::Wide;
+
+// The books of one symbol with a fixed fee, next to the same in 128 bits.
+struct ExactBooks
+{
+  Books books;
+  int64_t fee;
+  test_cost::PositionCost position;
+  Wide entryFees{0};
+  Wide pnl{0};
+  Wide fees{0};
+  Wide equity{0};
+  Wide peak{0};
+  Wide drawdown{0};
+  size_t trades{0};
+
+  explicit ExactBooks(int64_t feeUnits)
+      : books(fixedFee(0.0, static_cast<double>(feeUnits) / static_cast<double>(Volume::Scale))),
+        fee(feeUnits)
+  {
+  }
+
+  static double money(Wide raw) { return Volume::fromRaw(static_cast<int64_t>(raw)).toDouble(); }
+
+  void fill(Side side, int64_t price, int64_t quantity)
+  {
+    SCOPED_TRACE("fill " + std::to_string(books.now + 1) + (side == Side::BUY ? ", buy " : ", sell ") +
+                 std::to_string(quantity) + " at " + std::to_string(price) + ", held " +
+                 std::to_string(position.position()));
+    const int64_t held = position.lot.held;
+    const int64_t entry = position.average();
+    const bool closes = held != 0 && position.isLong != (side == Side::BUY);
+    const int64_t won = position.fill(side, price, quantity);
+    ASSERT_EQ(overflowOf([&]
+                         { books.record(side, Quantity::fromRaw(quantity), Price::fromRaw(price)); }),
+              "");
+    fees += fee;
+    if (!closes)
+    {
+      entryFees += fee;
+    }
+    else
+    {
+      const int64_t closed = std::min(held, quantity);
+      const Wide entryShare = entryFees * closed / held;
+      const Wide exitShare = static_cast<Wide>(fee) * closed / quantity;
+      const Wide paid = entryShare + exitShare;
+      entryFees += fee - exitShare - entryShare;
+      pnl += won;
+      equity += won - paid;
+      peak = std::max(peak, equity);
+      drawdown = std::max(drawdown, peak - equity);
+      ++trades;
+
+      ASSERT_EQ(books.result.trades().size(), trades);
+      const TradeRecord& trade = books.result.trades().back();
+      ASSERT_EQ(trade.pnl.raw(), won);
+      ASSERT_EQ(trade.fee.raw(), static_cast<int64_t>(paid));
+      ASSERT_EQ(trade.quantity.raw(), closed);
+      ASSERT_EQ(trade.entryPrice.raw(), entry);
+      ASSERT_EQ(trade.exitPrice.raw(), price);
+      ASSERT_EQ(books.result.equityCurve().back().equity, money(equity));
+    }
+    ASSERT_EQ(books.result.trades().size(), trades);
+
+    // At its own average a position is worth what it cost.
+    books.result.markPrice(BTC, Price::fromRaw(position.average()));
+    const auto open = books.result.openPositions();
+    ASSERT_EQ(open.size(), position.lot.held == 0 ? 0u : 1u);
+    if (!open.empty())
+    {
+      ASSERT_EQ(open[0].side, position.isLong ? Side::BUY : Side::SELL);
+      ASSERT_EQ(open[0].quantity.raw(), position.lot.held);
+      ASSERT_EQ(open[0].entryPrice.raw(), position.average());
+    }
+  }
+
+  void expectTotals()
+  {
+    const BacktestStats stats = books.result.computeStats();
+    EXPECT_EQ(stats.totalPnl, money(pnl));
+    EXPECT_EQ(stats.totalFees, money(fees));
+    EXPECT_EQ(stats.maxDrawdown, money(drawdown));
+  }
+};
+
+struct Edge
+{
+  const char* name;
+  int64_t price;
+  int64_t quantity;
+  int64_t away;  // how far a later price is from the first, at most
+};
+
+constexpr Edge kEdges[] = {
+    {"a price of 2^61", int64_t{1} << 61, 1'234'567, int64_t{1} << 61},
+    {"a size of 2^61", 1'000, int64_t{1} << 61, 7},
+    {"a value of 2^88, both alike", int64_t{1} << 44, int64_t{1} << 44, int64_t{1} << 30},
+    {"a value of 2^88, a large price", int64_t{1} << 60, int64_t{1} << 28, int64_t{1} << 40},
+    {"a value of 2^88, a large size", int64_t{1} << 28, int64_t{1} << 60, 1'000},
+};
+}  // namespace
+
+TEST(BacktestAmountBounds, AFillAroundTheExactChecksIsExact)
+{
+  for (const Edge& edge : kEdges)
+  {
+    for (const int64_t dPrice : {-1, 0, 1})
+    {
+      for (const int64_t dSize : {-1, 0, 1})
+      {
+        for (const int sign : {1, -1})
+        {
+          for (const Side side : {Side::BUY, Side::SELL})
+          {
+            SCOPED_TRACE(std::string(edge.name) + ", price " + std::to_string(dPrice) + ", size " +
+                         std::to_string(dSize) + (sign > 0 ? "" : ", below zero") +
+                         (side == Side::BUY ? ", a long" : ", a short"));
+            const Side back = side == Side::BUY ? Side::SELL : Side::BUY;
+            const int64_t price = sign * (edge.price + dPrice);
+            const int64_t size = edge.quantity + dSize;
+            ExactBooks b(1'000'003);
+            b.fill(side, price, size);
+            b.fill(side, price + 1, size);
+            b.fill(back, price + 3, size / 2 + 1);
+            b.fill(back, price - 2, b.position.lot.held + size);
+            b.fill(side, price - edge.away / 2, size / 3);
+            b.fill(side, price, b.position.lot.held);
+            b.expectTotals();
+            ASSERT_FALSE(HasFailure());
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(BacktestAmountBounds, RandomFillsAroundTheExactChecksAreExact)
+{
+  constexpr Wide most = 9'000'000'000'000'000'000;
+  for (const Edge& edge : kEdges)
+  {
+    int exact = 0;
+    int ordinary = 0;
+    for (uint64_t seed = 1; seed <= 100; ++seed)
+    {
+      SCOPED_TRACE(std::string(edge.name) + ", seed " + std::to_string(seed));
+      std::mt19937_64 rng(seed);
+      const auto around = [&rng](int64_t middle, int64_t away)
+      {
+        const int64_t step = test_cost::someUpTo(rng, away) - 1;
+        return rng() % 2 == 0 ? middle + step : middle - step;
+      };
+      const int64_t sign = rng() % 2 == 0 ? 1 : -1;
+      ExactBooks b(around(0, 1'000'000'000));
+      for (int step = 0; step < 30; ++step)
+      {
+        const int64_t held = b.position.lot.held;
+        const int64_t price = sign * around(edge.price, edge.away);
+        int64_t quantity = around(edge.quantity, edge.quantity / 4);
+        Side side = rng() % 2 == 0 ? Side::BUY : Side::SELL;
+        const Wide value = (static_cast<Wide>(std::abs(b.position.average())) * held +
+                            static_cast<Wide>(std::abs(price)) * quantity) /
+                           Volume::Scale;
+        if (static_cast<Wide>(held) + quantity > most || value > most)
+        {
+          side = b.position.isLong ? Side::SELL : Side::BUY;
+        }
+        if (held != 0 && b.position.isLong != (side == Side::BUY))
+        {
+          const uint64_t what = rng() % 4;
+          quantity = what == 0 ? held : what == 1 ? test_cost::someUpTo(rng, held)
+                                                  : quantity;
+        }
+        const double product = std::abs(static_cast<double>(price)) * static_cast<double>(quantity);
+        (std::abs(price) >= int64_t{1} << 61 || quantity >= int64_t{1} << 61 || product >= 0x1p88
+             ? exact
+             : ordinary) += 1;
+        b.fill(side, price, quantity);
+        ASSERT_FALSE(HasFailure());
+      }
+      b.expectTotals();
+    }
+    EXPECT_GT(exact, 300) << edge.name;
+    EXPECT_GT(ordinary, 300) << edge.name;
+  }
+}
+
+#endif  // LRVX_HAS_NATIVE_INT128
 
 // === Random books against a model in double ===
 

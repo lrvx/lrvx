@@ -445,8 +445,7 @@ class PositionGroupTracker
   static int64_t takePnl(IndividualPosition& pos, Quantity qty, Price exitPrice)
   {
     detail::AverageCost entry = entryOf(pos);
-    const Volume pnl = entry.pnl(pos.quantity, qty, exitPrice, pos.side != Side::SELL);
-    entry.reduce(pos.quantity, qty);
+    const Volume pnl = entry.close(pos.quantity, qty, exitPrice, pos.side != Side::SELL);
     pos.entryRest = entry.rest;
     // A double holds 53 bits of it, so it is asked only when it is needed.
     return pos.contractMultiplier == 1.0

@@ -11,6 +11,7 @@
 
 #include "lrvx/common.h"
 #include "lrvx/util/base/scale_check.h"
+#include "lrvx/util/performance/force_inline.h"
 
 #include <cstdint>
 
@@ -70,27 +71,43 @@ struct AverageCost
   // `closed` leaves with its share of the rest, the price stays.
   void reduce(Quantity held, Quantity closed) noexcept { rest = restAfter(held, closed); }
 
-  // What closing that much at `exit` brings. To be asked before reduce().
+  // What closing that much at `exit` would bring.
   Volume pnl(Quantity held, Quantity closed, Price exit, bool isLong) const noexcept
+  {
+    return AverageCost{*this}.close(held, closed, exit, isLong);
+  }
+
+  // The same, and `closed` leaves as it does in reduce().
+  Volume close(Quantity held, Quantity closed, Price exit, bool isLong) noexcept
   {
     const int64_t diff = checkedSubI64(exit.raw(), price.raw());
     int64_t won = mulDivI64(diff, closed.raw(), Volume::Scale);
     if (rest != 0)
     {
-      const int64_t left = checkedSubI64(remainderOf(diff, closed.raw(), won, Volume::Scale),
-                                         rest - restAfter(held, closed));
-      won = checkedAddI64(won, left / Volume::Scale);
-      // Rounded toward zero, as the product of a price and a quantity is.
-      const int64_t tail = left % Volume::Scale;
-      won -= (won > 0 && tail < 0) ? 1 : 0;
+      won = closeRest(held, closed, diff, won);
     }
     return Volume::fromRaw(isLong ? won : -won);
   }
 
  private:
+  LRVX_NO_INLINE int64_t closeRest(Quantity held, Quantity closed, int64_t diff,
+                                   int64_t won) noexcept
+  {
+    const int64_t stays = restAfter(held, closed);
+    const int64_t left = checkedSubI64(remainderOf(diff, closed.raw(), won, Volume::Scale),
+                                       rest - stays);
+    rest = stays;
+    won = checkedAddI64(won, left / Volume::Scale);
+    // Rounded toward zero, as the product of a price and a quantity is.
+    const int64_t tail = left % Volume::Scale;
+    return won - ((won > 0 && tail < 0) ? 1 : 0);
+  }
+
   int64_t restAfter(Quantity held, Quantity closed) const noexcept
   {
-    return rest == 0 ? 0 : mulDivI64(rest, held.raw() - closed.raw(), held.raw());
+    return rest == 0 || closed == held
+               ? 0
+               : mulDivI64(rest, held.raw() - closed.raw(), held.raw());
   }
 
   // a * b - quotient * divisor. The products are exact modulo 2^64, and the

@@ -764,15 +764,24 @@ class Strategy : public IStrategy
       slot.entryRest = 0;
       return;
     }
-    const Quantity before = Quantity::fromRaw(prev > 0 ? prev : -prev);
-    const Quantity after = Quantity::fromRaw(now > 0 ? now : -now);
+    resizeEntry(c, slot.entryRest, Quantity::fromRaw(prev > 0 ? prev : -prev),
+                Quantity::fromRaw(now > 0 ? now : -now), snap, fillPrice);
+  }
+
+  // The part of followEntry() for a position that grew or shrank. Apart from
+  // it, so that a bar or a trade that leaves the position alone does not pay
+  // for it.
+  LRVX_NO_INLINE static void resizeEntry(SymbolContext& c, int64_t& rest, Quantity before,
+                                         Quantity after, const PositionSnapshot& snap,
+                                         const Price* fillPrice) noexcept
+  {
     if (!c.entryPrice || (after > before && !fillPrice))
     {
       c.entryPrice = snap.avgEntryPrice;
-      slot.entryRest = 0;
+      rest = 0;
       return;
     }
-    detail::AverageCost entry{*c.entryPrice, slot.entryRest};
+    detail::AverageCost entry{*c.entryPrice, rest};
     if (after > before)
     {
       entry.add(before, after - before, *fillPrice);
@@ -782,7 +791,7 @@ class Strategy : public IStrategy
     {
       entry.reduce(before, before - after);
     }
-    slot.entryRest = entry.rest;
+    rest = entry.rest;
   }
 
   // Caller holds the symbol lock and has refreshed the position for a bar.

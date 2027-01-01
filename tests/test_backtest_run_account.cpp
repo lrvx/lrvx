@@ -3753,6 +3753,30 @@ TEST(BacktestRunAccount, ALimitOrderOnTheWayMovesTheLiquidationPrice)
   EXPECT_EQ(missed.legs(), "A 3@48666.666667");
 }
 
+// The fills of the way are planned before the price moves, so the order at 48000
+// does not trade either.
+TEST(BacktestRunAccount, ALimitOrderOnTheWayThatDoesNotFitStopsTheRun)
+{
+  for (const bool isLong : {true, false})
+  {
+    SCOPED_TRACE(isLong ? "a buy adds to a long" : "a buy turns a short");
+    Rig rig;
+    const auto run = [&]
+    {
+      onOneBar(
+          rig, [&](Bot& b)
+          {
+            isLong ? b.buy(1) : b.sell(1);
+            b.limitBuy(48000, 0.5);
+            b.limitBuy(46000, 2'100'000);  // a value of 9.66e10
+          },
+          {50000, 50000, 45000, 48000});
+    };
+    EXPECT_TRUE(refuses<std::overflow_error>(run, "backtest: the value of a fill does not fit"));
+    EXPECT_EQ(rig.fills, (Trail{isLong ? "2: 1 buy 1@50000" : "2: 1 sell 1@50000"}));
+  }
+}
+
 TEST(BacktestRunAccount, LimitOrdersBehindTheLiquidationPriceAreCanceled)
 {
   // The first one moves the liquidation price to 45577.62. For 2 it is behind

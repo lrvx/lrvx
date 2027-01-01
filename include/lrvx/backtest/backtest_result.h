@@ -187,21 +187,31 @@ class BacktestResult
   // What closing `qty` of the position at `exitPrice` brings.
   static Volume closedPnl(const Position& pos, Quantity qty, Price exitPrice);
 
+  // The exact checks of what recordFill() and recordTrade() multiply and add.
+  // Both ask for them only when the numbers are large enough to matter.
+  void requireFillFits(const Position& pos, const Fill& fill) const;
+  void requireTradeFits(Volume pnl, Volume entryFee, Volume exitFee) const;
+
   // Keeps the books of a run on a venue account in this object, and copies the
   // position and the balance to the account after every fill.
   friend class BacktestRunner;
   Volume balance() const;
 
+  // Of a fill that fits, and after AverageCost::close() for the part it closes.
   static void updatePosition(Position& pos, Side side, Quantity qty, Price price,
                              UnixNanos timestampNs);
   void recordTrade(SymbolId symbol, Side side, Price entryPrice, Price exitPrice,
                    Quantity quantity, UnixNanos entryTimeNs, UnixNanos exitTimeNs,
-                   Volume pnl, Volume fee);
+                   Volume pnl, Volume entryFee, Volume exitFee);
   // Not const: with a fee ladder attached this advances the replay's own
   // 30-day window, so the next fill resolves against the tier this one
   // helped reach.
   Volume computeFee(Price price, Quantity qty, bool isMaker, UnixNanos tsNs);
-  // The fee at the present tier, without counting the fill towards the next.
+  bool hasFeeLadder() const;
+  // The share of its value that a fill pays when there is no ladder.
+  double flatFeeRate(bool isMaker) const;
+  // The fee of a fill that fits at the present tier, without counting the fill
+  // towards the next.
   Volume feeOf(Price price, Quantity qty, bool isMaker, UnixNanos tsNs);
 
   // Ratios are computed from per-period returns derived from the equity curve.

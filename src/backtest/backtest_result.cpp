@@ -83,16 +83,27 @@ void requireFits(int64_t raw, const char* what)
   }
 }
 
+// No smaller than either number without its sign, to one raw unit, and below
+// twice the larger one. It tells an ordinary fill from one that needs the exact
+// checks: they cost more than the arithmetic they guard.
+uint64_t magnitudeOf(int64_t a, int64_t b = 0)
+{
+  return static_cast<uint64_t>((a ^ (a >> 63)) | (b ^ (b >> 63)));
+}
+
 // Of two raw numbers that fit. Their sum is below 2^64, so a sum of the other
 // sign is one that wrapped.
 int64_t addRaw(int64_t a, int64_t b, const char* what)
 {
   const int64_t sum = static_cast<int64_t>(static_cast<uint64_t>(a) + static_cast<uint64_t>(b));
-  if (((a ^ sum) & (b ^ sum)) < 0)
+  if ((magnitudeOf(a, b) >> 61) != 0) [[unlikely]]
   {
-    doesNotFit(what);
+    if (((a ^ sum) & (b ^ sum)) < 0)
+    {
+      doesNotFit(what);
+    }
+    requireFits(sum, what);
   }
-  requireFits(sum, what);
   return sum;
 }
 
@@ -180,14 +191,21 @@ BacktestResult::BacktestResult(const BacktestConfig& config, size_t expectedFill
 
 void BacktestResult::recordFill(const Fill& fill)
 {
-  requireFits(fill.price.raw(), "the price of a fill");
-  requireFits(fill.quantity.raw(), "the size of a fill");
+  Position& pos = getPosition(fill.symbol);
+  // With both prices and both sizes below 2^61 and their product below 2^88,
+  // no sum, difference or product of them leaves the range.
+  const uint64_t prices = magnitudeOf(fill.price.raw(), pos.average.price.raw());
+  const uint64_t sizes = magnitudeOf(fill.quantity.raw(), pos.quantity.raw());
+  if (((prices | sizes) >> 61) != 0 ||
+      static_cast<double>(prices) * static_cast<double>(sizes) >= 0x1p88) [[unlikely]]
+  {
+    requireFillFits(pos, fill);
+  }
   _fills.push_back(fill);
 
   const Volume fee = computeFee(fill.price, fill.quantity, fill.isMaker, fill.timestampNs);
   _totalFees = plus(_totalFees, fee, "the total of the fees");
 
-  Position& pos = getPosition(fill.symbol);
   pos.lastFillPrice = fill.price;
 
   // Pro-rate this fill's fee between a close portion and a new-open portion
@@ -202,9 +220,9 @@ void BacktestResult::recordFill(const Fill& fill)
   // stayed correct, so no summary line showed the split.
   auto feeFractionRaw = [&](const Quantity& part) -> int64_t
   {
-    if (fill.quantity.raw() == 0)
+    if (part == fill.quantity)
     {
-      return 0;
+      return part.isZero() ? 0 : fee.raw();
     }
     return mulDivI64(fee.raw(), part.raw(), fill.quantity.raw());
   };
@@ -215,22 +233,23 @@ void BacktestResult::recordFill(const Fill& fill)
     {
       const Quantity closeQty =
           Quantity::fromRaw(std::min(-pos.quantity.raw(), fill.quantity.raw()));
-      const Volume pnl = closedPnl(pos, closeQty, fill.price);
+      const Volume pnl = pos.average.close(Quantity::fromRaw(-pos.quantity.raw()), closeQty,
+                                           fill.price, /*isLong=*/false);
       const int64_t entryFeePortionRaw =
-          (pos.quantity.raw() != 0)
-              ? mulDivI64(pos.entryFeeAcc.raw(), closeQty.raw(), -pos.quantity.raw())
-              : 0;
-      const Volume tradeFee = plus(Volume::fromRaw(entryFeePortionRaw),
-                                   Volume::fromRaw(feeFractionRaw(closeQty)), "the fee of a trade");
+          closeQty.raw() == -pos.quantity.raw()
+              ? pos.entryFeeAcc.raw()
+              : mulDivI64(pos.entryFeeAcc.raw(), closeQty.raw(), -pos.quantity.raw());
+      const int64_t exitFeeRaw = feeFractionRaw(closeQty);
       recordTrade(fill.symbol, Side::SELL, pos.average.price, fill.price, closeQty,
-                  pos.entryTimeNs, fill.timestampNs, pnl, tradeFee);
+                  pos.entryTimeNs, fill.timestampNs, pnl, Volume::fromRaw(entryFeePortionRaw),
+                  Volume::fromRaw(exitFeeRaw));
       pos.entryFeeAcc = Volume::fromRaw(pos.entryFeeAcc.raw() - entryFeePortionRaw);
       const Quantity openQty =
           Quantity::fromRaw(fill.quantity.raw() - closeQty.raw());
       if (openQty.raw() > 0)
       {
-        pos.entryFeeAcc =
-            Volume::fromRaw(pos.entryFeeAcc.raw() + feeFractionRaw(openQty));
+        // What the closed part left of the fee, so the two pay all of it.
+        pos.entryFeeAcc = Volume::fromRaw(pos.entryFeeAcc.raw() + fee.raw() - exitFeeRaw);
       }
     }
     else
@@ -245,22 +264,23 @@ void BacktestResult::recordFill(const Fill& fill)
     {
       const Quantity closeQty =
           Quantity::fromRaw(std::min(pos.quantity.raw(), fill.quantity.raw()));
-      const Volume pnl = closedPnl(pos, closeQty, fill.price);
+      const Volume pnl = pos.average.close(Quantity::fromRaw(pos.quantity.raw()), closeQty,
+                                           fill.price, /*isLong=*/true);
       const int64_t entryFeePortionRaw =
-          (pos.quantity.raw() != 0)
-              ? mulDivI64(pos.entryFeeAcc.raw(), closeQty.raw(), pos.quantity.raw())
-              : 0;
-      const Volume tradeFee = plus(Volume::fromRaw(entryFeePortionRaw),
-                                   Volume::fromRaw(feeFractionRaw(closeQty)), "the fee of a trade");
+          closeQty.raw() == pos.quantity.raw()
+              ? pos.entryFeeAcc.raw()
+              : mulDivI64(pos.entryFeeAcc.raw(), closeQty.raw(), pos.quantity.raw());
+      const int64_t exitFeeRaw = feeFractionRaw(closeQty);
       recordTrade(fill.symbol, Side::BUY, pos.average.price, fill.price, closeQty,
-                  pos.entryTimeNs, fill.timestampNs, pnl, tradeFee);
+                  pos.entryTimeNs, fill.timestampNs, pnl, Volume::fromRaw(entryFeePortionRaw),
+                  Volume::fromRaw(exitFeeRaw));
       pos.entryFeeAcc = Volume::fromRaw(pos.entryFeeAcc.raw() - entryFeePortionRaw);
       const Quantity openQty =
           Quantity::fromRaw(fill.quantity.raw() - closeQty.raw());
       if (openQty.raw() > 0)
       {
-        pos.entryFeeAcc =
-            Volume::fromRaw(pos.entryFeeAcc.raw() + feeFractionRaw(openQty));
+        // What the closed part left of the fee, so the two pay all of it.
+        pos.entryFeeAcc = Volume::fromRaw(pos.entryFeeAcc.raw() + fee.raw() - exitFeeRaw);
       }
     }
     else
@@ -553,6 +573,33 @@ BacktestResult::Position& BacktestResult::getPosition(SymbolId symbol)
   return _positionsOverflow.back().second;
 }
 
+void BacktestResult::requireFillFits(const Position& pos, const Fill& fill) const
+{
+  requireFits(fill.price.raw(), "the price of a fill");
+  requireFits(fill.quantity.raw(), "the size of a fill");
+  // The value of a fill that only closes, and pays no share of it, may be past
+  // the range while its PnL is not.
+  if (_config.usePercentageFee && (hasFeeLadder() || flatFeeRate(fill.isMaker) != 0.0))
+  {
+    requireProductFits(product(fill.price, fill.quantity), kFillValue);
+  }
+
+  const int64_t before = pos.quantity.raw();
+  const Quantity held = Quantity::fromRaw(before < 0 ? -before : before);
+  if (!held.isZero() && (before > 0) != (fill.side == Side::BUY))
+  {
+    closedPnl(pos, std::min(held, fill.quantity), fill.price);
+    return;
+  }
+  plus(times(pos.average.price, held, kPositionValue),
+       times(fill.price, fill.quantity, kPositionValue), kPositionValue);
+  plus(held, fill.quantity, kPositionSize);
+  if (!held.isZero())
+  {
+    addRaw(fill.price.raw(), -pos.average.price.raw(), kPriceMove);
+  }
+}
+
 Volume BacktestResult::closedPnl(const Position& pos, Quantity qty, Price exitPrice)
 {
   // Of a price below zero and one above it, both of which fit.
@@ -571,24 +618,13 @@ void BacktestResult::updatePosition(Position& pos, Side side, Quantity qty, Pric
   const Quantity held = Quantity::fromRaw(before < 0 ? -before : before);
   if (held.isZero() || (before > 0) == buys)
   {
-    plus(times(pos.average.price, held, kPositionValue), times(price, qty, kPositionValue),
-         kPositionValue);
-    plus(held, qty, kPositionSize);
-    if (!held.isZero())
-    {
-      addRaw(price.raw(), -pos.average.price.raw(), kPriceMove);
-    }
     pos.average.add(held, qty, price);
     if (held.isZero())
     {
       pos.entryTimeNs = timestampNs;
     }
   }
-  else if (qty < held)
-  {
-    pos.average.reduce(held, qty);
-  }
-  else
+  else if (qty >= held)
   {
     // Closed in full. What the fill has left opens the other side.
     pos.average = {.price = price};
@@ -597,10 +633,28 @@ void BacktestResult::updatePosition(Position& pos, Side side, Quantity qty, Pric
   pos.quantity = Quantity::fromRaw(before + (buys ? qty.raw() : -qty.raw()));
 }
 
+void BacktestResult::requireTradeFits(Volume pnl, Volume entryFee, Volume exitFee) const
+{
+  const Volume fee = plus(entryFee, exitFee, "the fee of a trade");
+  plus(_totalPnl, pnl, "the total PnL");
+  const Volume equity = Sum{}.add(_currentEquity).add(pnl).subtract(fee).total("the equity");
+  minus(std::max(_peakEquity, equity), equity, "the drawdown");
+}
+
 void BacktestResult::recordTrade(SymbolId symbol, Side side, Price entryPrice, Price exitPrice,
                                  Quantity quantity, UnixNanos entryTimeNs, UnixNanos exitTimeNs,
-                                 Volume pnl, Volume fee)
+                                 Volume pnl, Volume entryFee, Volume exitFee)
 {
+  // Below 2^60 each, and no sum here is made of more than five of them.
+  const uint64_t amounts = magnitudeOf(pnl.raw(), _totalPnl.raw()) |
+                           magnitudeOf(entryFee.raw(), exitFee.raw()) |
+                           magnitudeOf(_currentEquity.raw(), _peakEquity.raw());
+  if ((amounts >> 60) != 0) [[unlikely]]
+  {
+    requireTradeFits(pnl, entryFee, exitFee);
+  }
+  const Volume fee = Volume::fromRaw(entryFee.raw() + exitFee.raw());
+
   TradeRecord trade;
   trade.symbol = symbol;
   trade.side = side;
@@ -613,15 +667,18 @@ void BacktestResult::recordTrade(SymbolId symbol, Side side, Price entryPrice, P
   trade.fee = fee;
   _trades.push_back(trade);
 
-  _totalPnl = plus(_totalPnl, pnl, "the total PnL");
-  _currentEquity = Sum{}.add(_currentEquity).add(pnl).subtract(fee).total("the equity");
+  _totalPnl = Volume::fromRaw(_totalPnl.raw() + pnl.raw());
+  // On the way the sum may pass the range and come back.
+  _currentEquity = Volume::fromRaw(static_cast<int64_t>(static_cast<uint64_t>(_currentEquity.raw()) +
+                                                        static_cast<uint64_t>(pnl.raw()) -
+                                                        static_cast<uint64_t>(fee.raw())));
 
   if (_currentEquity.raw() > _peakEquity.raw())
   {
     _peakEquity = _currentEquity;
   }
 
-  const Volume drawdown = minus(_peakEquity, _currentEquity, "the drawdown");
+  const Volume drawdown = Volume::fromRaw(_peakEquity.raw() - _currentEquity.raw());
   if (drawdown > _maxDrawdown)
   {
     _maxDrawdown = drawdown;
@@ -654,9 +711,22 @@ void BacktestResult::setFeeSchedule(const FeeSchedule& schedule)
   _fees->clearAccountBinding();
 }
 
+bool BacktestResult::hasFeeLadder() const
+{
+  return _config.usePercentageFee && _fees.has_value() && _fees->tierCount() > 0;
+}
+
+double BacktestResult::flatFeeRate(bool isMaker) const
+{
+  // An untouched config leaves both sides empty and keeps charging feeRate,
+  // so results do not move. A rate that is set is used as given, sign and
+  // all: a negative one is a rebate the venue pays.
+  return (isMaker ? _config.makerFeeRate : _config.takerFeeRate).value_or(_config.feeRate);
+}
+
 Volume BacktestResult::computeFee(Price price, Quantity qty, bool isMaker, UnixNanos tsNs)
 {
-  const bool ladder = _config.usePercentageFee && _fees.has_value() && _fees->tierCount() > 0;
+  const bool ladder = hasFeeLadder();
   if (ladder && !_feeBaseApplied)
   {
     // First fill of the replay: now there is a timestamp to stamp the
@@ -671,7 +741,7 @@ Volume BacktestResult::computeFee(Price price, Quantity qty, bool isMaker, UnixN
   const Volume fee = feeOf(price, qty, isMaker, tsNs);
   if (ladder)
   {
-    _fees->recordFill(tsNs.raw(), times(price, qty, kFillValue).toDouble());
+    _fees->recordFill(tsNs.raw(), (price * qty).toDouble());
   }
   return fee;
 }
@@ -683,25 +753,18 @@ Volume BacktestResult::feeOf(Price price, Quantity qty, bool isMaker, UnixNanos 
     return toAmount(_config.fixedFeePerTrade, kFee);
   }
 
-  if (_fees.has_value() && _fees->tierCount() > 0)
+  if (hasFeeLadder())
   {
-    const double notional = times(price, qty, kFillValue).toDouble();
+    const double notional = (price * qty).toDouble();
     return toAmount(_fees->feeFor(tsNs.raw(), notional, isMaker), kFee);
   }
 
-  const std::optional<double>& sideRate =
-      isMaker ? _config.makerFeeRate : _config.takerFeeRate;
-  // An untouched config leaves both sides empty and keeps charging feeRate,
-  // so results do not move. A rate that is set is used as given, sign and
-  // all: a negative one is a rebate the venue pays.
-  const double rate = sideRate.value_or(_config.feeRate);
+  const double rate = flatFeeRate(isMaker);
   if (rate == 0.0)
   {
-    // The value of a fill that only closes may be past the range while its PnL
-    // is not.
     return Volume{};
   }
-  const double fee = times(price, qty, kFillValue).toDouble() * rate;
+  const double fee = (price * qty).toDouble() * rate;
   requireFits(fee, kFee);
   return Volume::fromRaw(static_cast<int64_t>(fee * static_cast<double>(Volume::Scale)));
 }
