@@ -168,6 +168,25 @@ of extending credit against it. During liquidation the venue buys the
 non-quote collateral and the insurance fund only covers the remainder; every
 conversion is balanced per asset.
 
+```cpp
+CollateralSchedule collateral{scales};            // the venue's SymbolScales
+collateral.configure(USD, Price::fromDouble(1).raw(), /*haircutBps*/ 0);
+collateral.configure(BTC, Price::fromDouble(60000).raw(), /*haircutBps*/ 2000);
+cm.setCollateralSchedule(&collateral);
+```
+
+The schedule takes the venue's [`SymbolScales`](clearing.md#per-symbol-scale),
+because the ledger counts a coin in the quantity units of the instrument that
+trades it. Two instruments cannot give one coin two scales, the table refuses
+the second. A coin that no spot instrument trades, a perpetual's base included,
+is counted at 1e8, and its deposits have to be made in those units. The price in
+`configure` and `setPrice` is the price of one whole coin at 1e8, so convert the
+mark of an instrument that has its own `priceScale`.
+
+A conversion sells whole raw units and rounds them up. The account is paid the
+haircut value of what was sold, so the part of the last unit above the deficit
+comes back to it in quote.
+
 The haircut applies to a positive balance only. A wallet can go negative --
 funding alone drives one there -- and that balance is a debt. Discounting a
 debt writes the liability down: a coin owed under a 20% haircut would count as

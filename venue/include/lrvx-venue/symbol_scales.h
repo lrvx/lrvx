@@ -32,9 +32,10 @@ struct SymbolScale
 // What a decimal means for each instrument. The engine counts in raws at
 // SymbolConfig::priceScale and qtyScale and the text protocols carry decimals,
 // so everything that turns one into the other takes this table: the FIX and
-// JSON codecs, FIX market data, the control panel. None of them has a form
-// without it. A venue that set a scale on an instrument and forgot it here
-// would sell 10'000 coins for every one that was ordered.
+// JSON codecs, FIX market data, the control panel. So does the collateral
+// schedule, which puts a price on a balance. None of them has a form without
+// it. A venue that set a scale on an instrument and forgot it here would sell
+// 10'000 coins for every one that was ordered.
 //
 //   SymbolScales scales;
 //   for (const SymbolConfig& c : instruments) { scales.add(c); }

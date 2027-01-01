@@ -161,8 +161,9 @@ auto cmd = RestJson::decode(scales, body);
 ```
 
 The table is the first argument of `FixCodec`, `FixSession`, `FixSessionHost`,
-`RestJson`, `FixMdEncoder`, `MdDistributionServer` and `InstrumentRegistry`, and
-none of them has a form without it. Where every instrument is at 1e8, pass
+`RestJson`, `FixMdEncoder`, `MdDistributionServer`, `InstrumentRegistry` and
+[`CollateralSchedule`](risk.md#multi-asset-collateral), and none of them has a
+form without it. Where every instrument is at 1e8, pass
 `SymbolScales{}`. `add` throws `std::invalid_argument` for a scale that is not a
 power of ten and for two instruments that count one asset in different units. An
 instrument missing from the table is read at 1e8, so `listInstrument` of the
