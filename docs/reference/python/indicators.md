@@ -443,6 +443,7 @@ for v in stream:
 | `Aroon` | `lrvx.Aroon(period)` | HighLowInput |
 | `Donchian` | `lrvx.Donchian(period)` | HighLowInput |
 | `ParkinsonVol` | `lrvx.ParkinsonVol(period)` | HighLowInput |
+| `Ichimoku` | `lrvx.Ichimoku(tenkan_period, kijun_period, senkou_b_period)` | HighLowInput |
 | `RogersSatchellVol` | `lrvx.RogersSatchellVol(period)` | OhlcInput |
 | `Correlation` | `lrvx.Correlation(period)` | PairInput |
 | `MACD` | `lrvx.MACD(fast, slow, signal)` | MultiOutput |

@@ -32,6 +32,7 @@
 #include "lrvx/indicator/highest.h"
 #include "lrvx/indicator/hma.h"
 #include "lrvx/indicator/hurst.h"
+#include "lrvx/indicator/ichimoku.h"
 #include "lrvx/indicator/kama.h"
 #include "lrvx/indicator/keltner.h"
 #include "lrvx/indicator/kurtosis.h"
@@ -704,6 +705,38 @@ inline void bindIndicators(py::module_& m)
       py::arg("high"), py::arg("low"), py::arg("period"));
 
   m.def(
+      "ichimoku",
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low,
+         size_t tenkan_period, size_t kijun_period, size_t senkou_b_period)
+      {
+        size_t n = high.request().shape[0];
+        checkSameSize(n, low.request().shape[0], "arrays must have same size");
+        auto* h = high.data();
+        auto* l = low.data();
+        lrvx::indicator::IchimokuResult result;
+        {
+          py::gil_scoped_release r;
+          result = checkedIndicator<lrvx::indicator::Ichimoku>(
+                       "ichimoku", tenkan_period, kijun_period, senkou_b_period)
+                       .compute(std::span<const double>(h, n), std::span<const double>(l, n));
+        }
+        py::array_t<double> tenkan(n), kijun(n), span_a(n), span_b(n);
+        fillArray(tenkan.mutable_data(), result.tenkan.data(), n);
+        fillArray(kijun.mutable_data(), result.kijun.data(), n);
+        fillArray(span_a.mutable_data(), result.spanA.data(), n);
+        fillArray(span_b.mutable_data(), result.spanB.data(), n);
+        py::dict d;
+        d["tenkan"] = tenkan;
+        d["kijun"] = kijun;
+        d["span_a"] = span_a;
+        d["span_b"] = span_b;
+        return d;
+      },
+      py::arg("high"), py::arg("low"),
+      py::arg("tenkan_period") = 9, py::arg("kijun_period") = 26,
+      py::arg("senkou_b_period") = 52);
+
+  m.def(
       "donchian",
       [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, size_t period) -> py::dict
       {
@@ -1181,6 +1214,49 @@ inline void bindIndicators(py::module_& m)
                              { return optFloat(self.oscillatorValue()); })
       .def_property_readonly("ready", &lrvx::indicator::Aroon::ready)
       .def_property_readonly("count", &lrvx::indicator::Aroon::count);
+
+  py::class_<lrvx::indicator::Ichimoku>(m, "Ichimoku")
+      .def(checkedInit<lrvx::indicator::Ichimoku, size_t, size_t, size_t>("ichimoku"),
+           py::arg("tenkan_period") = 9, py::arg("kijun_period") = 26,
+           py::arg("senkou_b_period") = 52)
+      .def("compute", [](const lrvx::indicator::Ichimoku& self, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low)
+           {
+             size_t n = high.request().shape[0];
+             checkSameSize(n, low.request().shape[0], "ichimoku size");
+             lrvx::indicator::IchimokuResult r;
+             {
+               py::gil_scoped_release release;
+               r = self.compute(std::span<const double>(high.data(), n),
+                                std::span<const double>(low.data(), n));
+             }
+             py::dict d;
+             py::array_t<double> tenkan(n), kijun(n), span_a(n), span_b(n);
+             fillArray(tenkan.mutable_data(), r.tenkan.data(), n);
+             fillArray(kijun.mutable_data(), r.kijun.data(), n);
+             fillArray(span_a.mutable_data(), r.spanA.data(), n);
+             fillArray(span_b.mutable_data(), r.spanB.data(), n);
+             d["tenkan"] = tenkan;
+             d["kijun"] = kijun;
+             d["span_a"] = span_a;
+             d["span_b"] = span_b;
+             return d; }, py::arg("high"), py::arg("low"))
+      .def("update", [](lrvx::indicator::Ichimoku& self, double high, double low) -> std::optional<double>
+           {
+             self.update(high, low);
+             return optFloat(self.value()); }, py::arg("high"), py::arg("low"))
+      .def("reset", &lrvx::indicator::Ichimoku::reset)
+      .def_property_readonly("value", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.value()); })
+      .def_property_readonly("tenkan", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.tenkanValue()); })
+      .def_property_readonly("kijun", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.kijunValue()); })
+      .def_property_readonly("span_a", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.spanAValue()); })
+      .def_property_readonly("span_b", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.spanBValue()); })
+      .def_property_readonly("ready", &lrvx::indicator::Ichimoku::ready)
+      .def_property_readonly("count", &lrvx::indicator::Ichimoku::count);
 
   py::class_<lrvx::indicator::Donchian>(m, "Donchian")
       .def(checkedInit<lrvx::indicator::Donchian, size_t>("donchian"), py::arg("period") = 20)

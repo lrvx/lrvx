@@ -97,6 +97,7 @@ add_lrvx_test(test_exits)
 add_lrvx_test(test_exits_percent_time)
 add_lrvx_test(test_history_cross)
 add_lrvx_test(test_highest_lowest)
+add_lrvx_test(test_ichimoku)
 add_lrvx_test(test_venue_behavior)
 add_lrvx_test(test_engine_smoke)
 add_lrvx_test(test_engine_timebase)
@@ -430,6 +431,7 @@ foreach(name IN ITEMS
     test_event_bus_park
     test_event_bus_wake_set
     test_highest_lowest
+    test_ichimoku
     test_indicator_streaming_cost
     test_replay_connector
     test_socket_poll_and_family

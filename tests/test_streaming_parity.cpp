@@ -26,6 +26,7 @@
 #include "lrvx/indicator/donchian.h"
 #include "lrvx/indicator/ema.h"
 #include "lrvx/indicator/hma.h"
+#include "lrvx/indicator/ichimoku.h"
 #include "lrvx/indicator/kama.h"
 #include "lrvx/indicator/keltner.h"
 #include "lrvx/indicator/kurtosis.h"
@@ -307,6 +308,26 @@ TEST(StreamingParity, Aroon)
   }
 }
 
+TEST(StreamingParity, Ichimoku)
+{
+  for (const auto& bars : {randomHlc(kLen, 42), withNaNs(randomHlc(kLen, 42), 9)})
+  {
+    Ichimoku ind(9, 26, 52);
+    auto r = ind.compute(std::span<const double>(bars.high), std::span<const double>(bars.low));
+    Ichimoku stream(9, 26, 52);
+    feedTwice(stream, bars.high.size(), [&](size_t i)
+              {
+              stream.update(bars.high[i], bars.low[i]);
+              expectSame(stream.value(), r.spanB[i], "Ichimoku.value", i);
+              expectSame(stream.tenkanValue(), r.tenkan[i], "Ichimoku.tenkan", i);
+              expectSame(stream.kijunValue(), r.kijun[i], "Ichimoku.kijun", i);
+              expectSame(stream.spanAValue(), r.spanA[i], "Ichimoku.spanA", i);
+              expectSame(stream.spanBValue(), r.spanB[i], "Ichimoku.spanB", i);
+              EXPECT_EQ(stream.ready(), std::isfinite(r.tenkan[i]) && std::isfinite(r.kijun[i]) &&
+                                            std::isfinite(r.spanA[i]) && std::isfinite(r.spanB[i])); });
+  }
+}
+
 // Donchian (multi-output)
 TEST(StreamingParity, Donchian)
 {
@@ -431,7 +452,7 @@ TEST(StreamingParity, CoversEveryRegistryRow)
       "EMA", "SMA", "RMA", "RSI", "KAMA",
       "DEMA", "TEMA", "WMA", "HMA", "Slope", "Skewness", "Kurtosis", "ROC",
       "RollingZScore", "ShannonEntropy", "AutoCorrelation",
-      "ATR", "CCI", "CHOP", "Stochastic", "Keltner", "Aroon", "Donchian", "ParkinsonVol", "RogersSatchellVol",
+      "ATR", "CCI", "CHOP", "Stochastic", "Keltner", "Aroon", "Donchian", "ParkinsonVol", "Ichimoku", "RogersSatchellVol",
       "Correlation", "MACD", "Bollinger", "Highest", "Lowest"};
   std::vector<std::string> registry;
 #define LRVX_INDICATOR(Cls, name, Kind, Args) registry.emplace_back(#Cls);

@@ -69,6 +69,7 @@ inline constexpr RowParamFloors kRowParamFloors[] = {
     {"aroon", {{{"period", 1}}}, 1},
     {"donchian", {{{"period", 1}}}, 1},
     {"parkinson_vol", {{{"period", 1}}}, 1},
+    {"ichimoku", {{{"tenkan_period", 1}, {"kijun_period", 1}, {"senkou_b_period", 1}}}, 3},
     {"rogers_satchell_vol", {{{"period", 1}}}, 1},
     {"correlation", {{{"period", 2}}}, 1},
     {"macd", {{{"fast", 1}, {"slow", 1}, {"signal", 1}}}, 3},

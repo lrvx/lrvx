@@ -213,6 +213,22 @@ High CHOP (near 100) means directionless. Low (near 0) means trending. More usef
 
 ---
 
+### Ichimoku
+
+Ichimoku Kinko Hyo computes four trend and support/resistance lines from rolling high/low midpoints:
+
+```
+middle(n) = (highest(high, n) + lowest(low, n)) / 2
+tenkan    = middle(tenkan_period)       # default 9
+kijun     = middle(kijun_period)        # default 26
+span_a    = (tenkan + kijun) / 2
+span_b    = middle(senkou_b_period)     # default 52
+```
+
+All four lines become ready together once the longest of the three windows is full, and output NaN while a NaN sits in that longest window.
+
+**No cloud shift and no Chikou span:** Charting platforms often plot Senkou Span A and B 26 bars ahead and Chikou Span 26 bars behind. `lrvx` omits the forward shift and does not emit Chikou: every value is returned on the bar where it is known, avoiding lookahead bias in backtests and keeping streaming strategies causal.
+
 ## Volatility
 
 ### ATR

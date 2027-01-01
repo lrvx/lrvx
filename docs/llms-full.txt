@@ -8470,6 +8470,7 @@ Surface: 126 classes, 93 functions, 62 constants.
 - `hma(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]`
 - `hurst_dfa(returns: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], scales: typing.Any = None) -> float` — Hurst exponent via Detrended Fluctuation Analysis on a series of returns (NOT prices). H ≈ 0.5 random, H > 0.5 persistent / trending, H < 0.5 anti-persistent / mean-reverting. If `scales` is None, uses a log-spaced default grid from 4 to N/4. Returns NaN if input is too short (< 32) or degenerate.
 - `i256_roundtrip(value: int) -> int`
+- `ichimoku(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], tenkan_period: typing.SupportsInt | typing.SupportsIndex = 9, kijun_period: typing.SupportsInt | typing.SupportsIndex = 26, senkou_b_period: typing.SupportsInt | typing.SupportsIndex = 52) -> dict`
 - `implied_percentile_in_cone(realized_samples: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], implied_vol: typing.SupportsFloat | typing.SupportsIndex) -> float` — Fraction of realized-vol samples at or below implied_vol (0..1). High = options rich vs realized history; low = cheap. NaN on empty samples.
 - `implied_vol(option_type: OptionType, price: typing.SupportsFloat | typing.SupportsIndex, spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex = 0.0, carry: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> dict` — Implied volatility from an option price via Newton-Raphson with bracketed bisection fallback. Returns dict(vol, converged, iterations); vol is NaN and converged False when the price violates no-arbitrage bounds, or when it does not depend on the volatility and many volatilities fit it.
 - `inspect(data_dir: str) -> dict` — Inspect a data directory and return summary statistics
@@ -9323,6 +9324,25 @@ The last `capacity` values of a series, newest first: h[0] is the value pushed l
 - `push(self, value: typing.SupportsFloat | typing.SupportsIndex) -> None`
 - *property* `capacity: int`
 - *property* `full: bool`
+
+### `class Ichimoku`
+
+**Constructor**
+
+- `Ichimoku(tenkan_period: typing.SupportsInt | typing.SupportsIndex = 9, kijun_period: typing.SupportsInt | typing.SupportsIndex = 26, senkou_b_period: typing.SupportsInt | typing.SupportsIndex = 52) -> None`
+
+**Members**
+
+- `compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict`
+- `reset(self) -> None`
+- `update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
+- *property* `count: int`
+- *property* `kijun: float | None`
+- *property* `ready: bool`
+- *property* `span_a: float | None`
+- *property* `span_b: float | None`
+- *property* `tenkan: float | None`
+- *property* `value: float | None`
 
 ### `class IndicatorGraph`
 
@@ -12368,6 +12388,7 @@ for v in stream:
 | `Aroon` | `lrvx.Aroon(period)` | HighLowInput |
 | `Donchian` | `lrvx.Donchian(period)` | HighLowInput |
 | `ParkinsonVol` | `lrvx.ParkinsonVol(period)` | HighLowInput |
+| `Ichimoku` | `lrvx.Ichimoku(tenkan_period, kijun_period, senkou_b_period)` | HighLowInput |
 | `RogersSatchellVol` | `lrvx.RogersSatchellVol(period)` | OhlcInput |
 | `Correlation` | `lrvx.Correlation(period)` | PairInput |
 | `MACD` | `lrvx.MACD(fast, slow, signal)` | MultiOutput |
@@ -16537,6 +16558,22 @@ CHOP = 100 × log₁₀(Σ ATR / (highest_high − lowest_low)) / log₁₀(peri
 High CHOP (near 100) means directionless. Low (near 0) means trending. More useful for switching between strategy modes than as a signal itself.
 
 ---
+
+### Ichimoku
+
+Ichimoku Kinko Hyo computes four trend and support/resistance lines from rolling high/low midpoints:
+
+```
+middle(n) = (highest(high, n) + lowest(low, n)) / 2
+tenkan    = middle(tenkan_period)       # default 9
+kijun     = middle(kijun_period)        # default 26
+span_a    = (tenkan + kijun) / 2
+span_b    = middle(senkou_b_period)     # default 52
+```
+
+All four lines become ready together once the longest of the three windows is full, and output NaN while a NaN sits in that longest window.
+
+**No cloud shift and no Chikou span:** Charting platforms often plot Senkou Span A and B 26 bars ahead and Chikou Span 26 bars behind. `lrvx` omits the forward shift and does not emit Chikou: every value is returned on the bar where it is known, avoiding lookahead bias in backtests and keeping streaming strategies causal.
 
 ## Volatility
 

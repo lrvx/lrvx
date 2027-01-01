@@ -53,6 +53,7 @@ ROWS = {
     "aroon": (lrvx.Aroon, [1], lambda a: lrvx.aroon(H, L, a[0])),
     "donchian": (lrvx.Donchian, [1], lambda a: lrvx.donchian(H, L, a[0])),
     "parkinson_vol": (lrvx.ParkinsonVol, [1], lambda a: lrvx.parkinson_vol(H, L, a[0])),
+    "ichimoku": (lrvx.Ichimoku, [1, 1, 1], lambda a: lrvx.ichimoku(H, L, a[0], a[1], a[2])),
     "rogers_satchell_vol": (lrvx.RogersSatchellVol, [1],
                             lambda a: lrvx.rogers_satchell_vol(O, H, L, C, a[0])),
     "correlation": (lrvx.Correlation, [2], lambda a: lrvx.rolling_correlation(C, H, a[0])),
