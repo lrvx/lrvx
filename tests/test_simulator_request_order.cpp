@@ -1727,6 +1727,42 @@ TEST(SimulatorRequestOrder, ARequestAboutTheNewIdStandsWhenTheAcceptanceCallback
   }
 }
 
+// The book from the callback finds the request due. It comes to the venue after
+// the replacement that is being accepted.
+TEST(SimulatorRequestOrder, ARequestDueInTheAcceptanceCallbackComesAfterTheReplacement)
+{
+  for (const auto& kind : workingOrderKinds())
+  {
+    for (const bool cancels : {true, false})
+    {
+      SCOPED_TRACE(std::string(kind.name) + (cancels ? ", cancel" : ", replace"));
+      Simulator sim;
+      sim.book(100.0, 101.0);
+      sim.exec.submitOrder(kind.make(1));
+      setLatencies(sim, 0, 50, 50);
+      sim.exec.replaceOrder(1, kind.make(2));
+      sim.at(10);
+      if (cancels)
+      {
+        sim.exec.cancelOrder(1);
+      }
+      else
+      {
+        sim.exec.replaceOrder(1, kind.make(3));
+      }
+      sim.on("REPLACE_ACCEPTED 1->2", [&]
+             { sim.at(75).book(100.0, 101.0); });
+      sim.take();
+      sim.at(50).book(100.0, 101.0);
+      sim.at(80).book(100.0, 101.0);
+      EXPECT_EQ(without(sim.take(), kInFlight),
+                (Trail{"REPLACED 1->2", cancels ? "CANCELED 2" : "REPLACED 2->3"}));
+      EXPECT_FALSE(sim.listed(1) || sim.listed(2));
+      EXPECT_EQ(sim.listed(3), !cancels);
+    }
+  }
+}
+
 // The book comes from the callback of an event about one order, and meets the
 // other orders as their requests left them.
 TEST(SimulatorRequestOrder, ABookFromACallbackComesAfterTheRequestsAboutOtherOrders)
