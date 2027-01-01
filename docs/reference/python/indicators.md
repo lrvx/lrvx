@@ -439,6 +439,7 @@ for v in stream:
 | `CCI` | `lrvx.CCI(period)` | BarInput |
 | `CHOP` | `lrvx.CHOP(period)` | BarInput |
 | `Stochastic` | `lrvx.Stochastic(k_period, d_period)` | BarInput |
+| `Aroon` | `lrvx.Aroon(period)` | HighLowInput |
 | `ParkinsonVol` | `lrvx.ParkinsonVol(period)` | HighLowInput |
 | `RogersSatchellVol` | `lrvx.RogersSatchellVol(period)` | OhlcInput |
 | `Correlation` | `lrvx.Correlation(period)` | PairInput |

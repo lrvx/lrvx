@@ -18,6 +18,7 @@
 
 #include "lrvx/indicator/adf.h"
 #include "lrvx/indicator/adx.h"
+#include "lrvx/indicator/aroon.h"
 #include "lrvx/indicator/atr.h"
 #include "lrvx/indicator/autocorrelation.h"
 #include "lrvx/indicator/bollinger.h"
@@ -676,6 +677,31 @@ inline void bindIndicators(py::module_& m)
       py::arg("k_period") = 14, py::arg("d_period") = 3);
 
   m.def(
+      "aroon",
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, size_t period) -> py::dict
+      {
+        size_t n = high.request().shape[0];
+        checkSameSize(n, low.request().shape[0], "arrays must have same size");
+        auto* h = high.data();
+        auto* l = low.data();
+        lrvx::indicator::AroonResult result;
+        {
+          py::gil_scoped_release r;
+          result = checkedIndicator<lrvx::indicator::Aroon>("aroon", period).compute(std::span<const double>(h, n), std::span<const double>(l, n));
+        }
+        py::array_t<double> up(n), down(n), oscillator(n);
+        fillArray(up.mutable_data(), result.up.data(), n);
+        fillArray(down.mutable_data(), result.down.data(), n);
+        fillArray(oscillator.mutable_data(), result.oscillator.data(), n);
+        py::dict d;
+        d["up"] = up;
+        d["down"] = down;
+        d["oscillator"] = oscillator;
+        return d;
+      },
+      py::arg("high"), py::arg("low"), py::arg("period"));
+
+  m.def(
       "cci",
       [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close, size_t period)
       {
@@ -1069,6 +1095,41 @@ inline void bindIndicators(py::module_& m)
                              { return optFloat(self.dValue()); })
       .def_property_readonly("ready", &lrvx::indicator::Stochastic::ready)
       .def_property_readonly("count", &lrvx::indicator::Stochastic::count);
+
+  py::class_<lrvx::indicator::Aroon>(m, "Aroon")
+      .def(checkedInit<lrvx::indicator::Aroon, size_t>("aroon"), py::arg("period"))
+      .def("compute", [](const lrvx::indicator::Aroon& self, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low)
+           {
+             size_t n = high.request().shape[0];
+             checkSameSize(n, low.request().shape[0], "aroon size");
+             lrvx::indicator::AroonResult r;
+             {
+               py::gil_scoped_release release;
+               r = self.compute(std::span<const double>(high.data(), n),
+                                std::span<const double>(low.data(), n));
+             }
+             py::dict d;
+             py::array_t<double> up(n), down(n), oscillator(n);
+             fillArray(up.mutable_data(), r.up.data(), n);
+             fillArray(down.mutable_data(), r.down.data(), n);
+             fillArray(oscillator.mutable_data(), r.oscillator.data(), n);
+             d["up"] = up;
+             d["down"] = down;
+             d["oscillator"] = oscillator;
+             return d; }, py::arg("high"), py::arg("low"))
+      .def("update", [](lrvx::indicator::Aroon& self, double high, double low) -> std::optional<double>
+           { self.update(high, low); return optFloat(self.value()); }, py::arg("high"), py::arg("low"))
+      .def("reset", &lrvx::indicator::Aroon::reset)
+      .def_property_readonly("value", [](const lrvx::indicator::Aroon& self)
+                             { return optFloat(self.value()); })
+      .def_property_readonly("up", [](const lrvx::indicator::Aroon& self)
+                             { return optFloat(self.upValue()); })
+      .def_property_readonly("down", [](const lrvx::indicator::Aroon& self)
+                             { return optFloat(self.downValue()); })
+      .def_property_readonly("oscillator", [](const lrvx::indicator::Aroon& self)
+                             { return optFloat(self.oscillatorValue()); })
+      .def_property_readonly("ready", &lrvx::indicator::Aroon::ready)
+      .def_property_readonly("count", &lrvx::indicator::Aroon::count);
 
   bindBarIndicator<lrvx::indicator::CCI>(m, "CCI")
       .def(checkedInit<lrvx::indicator::CCI, size_t>("cci"),
