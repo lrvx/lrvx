@@ -9,6 +9,9 @@
 
 #pragma once
 
+#include <optional>
+
+#include "lrvx/common.h"
 #include "lrvx/engine/abstract_market_data_subscriber.h"
 #include "lrvx/engine/abstract_subsystem.h"
 
@@ -33,6 +36,11 @@ class IStrategy : public ISubsystem, public IMarketDataSubscriber
   // to virtual `onSymbolFill` / `onSymbolOrderUpdate` based on
   // status.
   virtual void onOrderEvent(const OrderEvent&) {}
+
+  // The position in the symbol has been set, not filled: seeded at the start of
+  // a live host, or corrected to that of the account. `entry` is its average
+  // entry price, empty when it keeps the one it had.
+  virtual void onPositionSet(SymbolId /*symbol*/, std::optional<Price> /*entry*/) {}
 };
 
 }  // namespace lrvx

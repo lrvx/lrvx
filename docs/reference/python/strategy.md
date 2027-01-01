@@ -455,6 +455,7 @@ runner.stop()
 | `order_closed(order_id)` | Tell the runner an order is finished (filled, cancelled by the venue, rejected, expired) |
 | `on_order_event(order_id, symbol, side, status, ...)` | Report a venue's order update or fill to the strategy that issued the order |
 | `seed_position(strategy, symbol, position, avg_entry_price=0.0)` | Set what a strategy holds before any fill is reported |
+| `correct_position(strategy, symbol, position, avg_entry_price=0.0)` | Replace what a strategy holds with the position of the account |
 | `drain()` | Wait until the strategies have been handed everything published so far, the market data kept during a `replace_strategy` included |
 | `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. The strategies' orders reach the simulator through the runner's executor (`set_executor`), an `lrvx.Executor` of yours that passes them on. Returns a dict of counts |
 | `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
@@ -486,9 +487,15 @@ and counts in no position.
 `seed_position(strategy, symbol, position, avg_entry_price=0.0)` sets what a strategy holds before
 any fill is reported: after a restart the account may not be flat, and no `on_order_event` will tell
 of that position. `position` is signed, negative for a short. The strategy reads it from
-`self.position()` and `ctx.position`, and the fills reported afterwards add to it. A position is
-seeded once: `ValueError` for a strategy that already holds one in the symbol and for one that is
-not attached to this runner. `CcxtBroker` seeds the position it finds at start.
+`self.position()` and `ctx.position`, and its entry price from `self.entry_price()`, and the fills
+reported afterwards add to it. A position is seeded once: `ValueError` for a strategy that already
+holds one in the symbol and for one that is not attached to this runner. `CcxtBroker` seeds the
+position it finds at start.
+
+`correct_position(strategy, symbol, position, avg_entry_price=0.0)` is for later: fills of a running
+strategy were not reported, because the connection was down for example, and the account has another
+position than `self.position()` says. It replaces the position, leaves the realized PnL as it is and
+runs no callback. Without an `avg_entry_price` a position of the same side keeps the entry it had.
 
 Which thread runs the callbacks depends on the runner:
 

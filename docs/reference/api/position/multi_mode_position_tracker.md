@@ -37,6 +37,14 @@ In GROUPED mode the tag scopes the close. A close carrying a tag unwinds the pos
 
 An order that fills in parts builds one position. If that position has been closed before the next part arrives, the part opens a new position at its own price, in the group of the order's tag and the group last chosen with `assignToGroup()`.
 
+## Set a position
+
+```cpp
+tracker.setPosition(symbol, Quantity::fromDouble(-2.0), price);
+```
+
+Puts a position in place of all that is held in the symbol: a signed quantity and its average entry price. For the position of an account whose fills were not all reported here. Works in all modes. It is no trade, so the realized PnL stays as it is.
+
 ## Snapshot
 
 Atomic read of all position fields in a single lock acquisition:
@@ -81,7 +89,8 @@ tracker.onPositionChange([](SymbolId sym, const auto& snap) {
 });
 ```
 
-Fires after a fill that moves the position. A fill that moves nothing, such as
+Fires after a fill that moves the position, and after a `setPosition()` unless
+the symbol was flat and stays flat. A fill that moves nothing, such as
 a reduce-only order against no position, does not call it; subscribers used to be
 told the position had changed and handed back the snapshot they already had.
 

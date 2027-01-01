@@ -73,6 +73,7 @@ void run(const SymbolRegistry& registry, SymbolId btc)
 | `signals()` | The [`SignalPath`](signal_path.md): gates, executor, observers, trace recorder. |
 | `setMarketDataRecorder(recorder)` | Attaches an `IMarketDataRecorder`, or detaches it with `nullptr`. |
 | `seedPosition(strategy, symbol, position, avgEntry)` | The position the account already has when the host starts. Throws `std::invalid_argument` for a strategy that is not attached or already holds something of the symbol. |
+| `correctPosition(strategy, symbol, position, avgEntry)` | The position of the account takes the place of the one the strategy holds, after a time in which fills were not reported. The realized PnL stays. With an `avgEntry` of zero, a position of the same side keeps its entry. Throws `std::invalid_argument` for a strategy that is not attached. |
 | `positionsOf(strategy)` | The strategy's own position tracker, `nullptr` for a strategy that is not attached. |
 | `orderClosed(orderId)` | The order is no longer at the venue: a later Modify of it is refused. |
 

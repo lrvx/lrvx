@@ -60,15 +60,89 @@ async def main():
 asyncio.run(main())
 ```
 
-Other constructor keywords: `password` (for venues that need a passphrase), `on_error` (a `Callable[[str, BaseException], None]` invoked per stream failure with a tag like `"balance"` / `"orders"`; the default logs at WARN), and `exchange` (a ccxt.pro exchange you have configured yourself, or a stand-in for tests; left at `None`, the broker constructs one from the other arguments).
+Other constructor keywords: `spot_position` (what a strategy starts with if the account has coins of a spot symbol, see [Coins on a spot account](#coins-on-a-spot-account)), `password` (for venues that need a passphrase), `on_error` (a `Callable[[str, BaseException], None]` invoked per stream failure with a tag like `"balance"` / `"orders"`; the default logs at WARN), and `exchange` (a ccxt.pro exchange you have configured yourself, or a stand-in for tests; left at `None`, the broker constructs one from the other arguments).
 
 `add_symbol` calls `exchange.load_markets()` once and reads tick size from `markets[sym]["precision"]["price"]`, resolved against `exchange.precisionMode` when the exchange exposes it, since ccxt's three precision conventions (`DECIMAL_PLACES`, `SIGNIFICANT_DIGITS`, `TICK_SIZE`) are not interchangeable. `add_strategy` attaches to the broker's internal `Runner`. The runner's signal callback is wired to `_handle_signal`, which dispatches to a per-order-type method (`_place_market`, `_place_limit`, `_place_stop_market`, ...). Calling `self.market_buy(...)` inside the strategy ends up calling `exchange.create_market_buy_order(...)`.
 
 ## Lifecycle
 
-`async with CcxtBroker(...)` constructs the exchange. `await broker.run(...)` starts the runner, dispatches initial-position callbacks, spawns one asyncio task per (symbol × stream), and awaits until cancelled. On `__aexit__` the broker cancels stream tasks, stops the runner, and closes the exchange.
+`async with CcxtBroker(...)` constructs the exchange. `await broker.run(...)` asks for the account's positions, starts the runner (`on_start`), dispatches initial-position callbacks, spawns one asyncio task per (symbol × stream), and awaits until cancelled. On `__aexit__` the broker closes, see [below](#orders-from-on_stop).
 
-`broker.run(...)` blocks until cancelled (e.g. via `Ctrl+C` or an outer task cancel). To run alongside other coroutines, schedule it as a task and cancel it on shutdown.
+`broker.run(...)` blocks until it is cancelled (e.g. via `Ctrl+C` or an outer task cancel) or `stop()` or `close()` is called. If one of its tasks fails, the others end with it and `run()` raises the error. To run alongside other coroutines, schedule it as a task and cancel it on shutdown.
+
+All strategies are added before `run()`. Once it has started them, `add_strategy()` raises `RuntimeError` until the broker is closed.
+
+### Orders from on_stop
+
+A strategy can cancel its orders and close its position in `on_stop`:
+
+```python
+def on_stop(self):
+    self.cancel_all_orders()
+    self.close_position()
+```
+
+`await broker.close()`, which `__aexit__` calls, runs in this order:
+
+1. It cancels the stream tasks.
+2. It stops the runner, and the strategies get `on_stop`.
+3. It waits for the exchange to answer everything the strategies have sent, and for the market orders among it to end. Their fills reach `on_fill`, after `on_stop`. The wait is at most `close_timeout` seconds, 10 by default; with nothing under way there is none.
+4. It closes the connection to the exchange.
+
+What has no answer in time is reported through `on_error`: each request by its name and order id, and each market order whose end is not known. Check the account then.
+
+After its `on_stop` a strategy can still send what cannot add to a position: a cancel or `close_position()`. Anything else, such as a new quote in answer to a cancel, is not sent, and `on_error` says so. The strategy gets no `REJECTED` for it.
+
+Limit orders and stops that are not cancelled stay on the exchange.
+
+### Stop and go on
+
+`await broker.stop()` ends `run()` and the streams, and leaves the strategies and the connection as they are. So does a `run()` that is cancelled. Another `run()` on the same broker goes on with the same strategies:
+
+```python
+async def pause(broker):
+    await broker.stop()
+    ...                                       # no market data, no callbacks
+    await broker.run(streams=("trades",))     # the strategies go on
+```
+
+- The strategies keep their positions and their orders, and the order ids go on. `on_start` and `on_initial_position` are not called again.
+- With `reconcile=True` the broker first asks the exchange about every order whose end it does not know, and the fills that were missed reach `on_fill`. Then it compares the positions. An exchange may tell of a fill in the position before the order has it, so while the two differ the broker asks again, every second for about 5 seconds. If the account still has something else than the strategy holds, because somebody has traded by hand or a position was liquidated, the account is right: the strategy reads its position from then on, and `on_error` names both. There is no `on_fill` for the difference.
+- The position of the strategy stays, and `on_error` says why, where the difference does not tell enough: an order cannot be asked about and its fill may still come, several strategies trade the symbol, or the account has both a long and a short of it. With several strategies call `broker.runner.correct_position(strategy, symbol, position, avg_entry_price)` for the one the difference belongs to.
+- Coins of a spot account are compared only with `spot_position="balance"`.
+- With `reconcile=False` nothing is asked or compared.
+
+Only one `run()` goes on at a time. A second one raises `RuntimeError` until the first has ended, so await the task of a cancelled `run()` before the next one.
+
+After `close()`, which calls `on_stop`, a `run()` starts anew instead: `on_start` is called again, the positions are those of the account, and the broker no longer knows the orders from before. The same goes for a `run()` after one that failed while it was starting the strategies; those that were started get `on_stop` first.
+
+### Orders that were open before the start
+
+A new broker does not know the orders of an earlier run, nor those that you or another program have
+placed on the account. The strategy gets no updates and no fills of them, and `cancel_all_orders()`
+cancels only what this broker has placed. The first `cancel_all_orders()` for a symbol in a `run()`
+also asks the exchange which other orders of the symbol are open, and logs a warning with their ids
+if there are any:
+
+```text
+ccxt broker: cancel_all_orders() cancels the orders that this broker has placed. binance has others open on BTC/USDT, and they stay: 100, 101. To cancel every order of the symbol on the account, pass cancel_all="account" to CcxtBroker
+```
+
+If the strategy is alone on the account, let it start with an empty book:
+
+```python
+broker = CcxtBroker("binance", api_key=..., secret=..., cancel_all="account")
+
+class Quoter(lrvx.Strategy):
+    def on_start(self):
+        self.cancel_all_orders()
+```
+
+With `cancel_all="account"` every `cancel_all_orders()` cancels all open orders of the symbol on the
+account, whoever has placed them: limit orders, stops, take-profits and trailing orders, also those
+that protect a position opened by hand. An order that the strategy sends after the call stays. Where
+the exchange keeps stops apart, the broker asks for each of its lists, up to five on OKX. An order
+that is not cancelled is named in `on_error`, and so is a list that the exchange has not shown.
 
 ## Streams
 
@@ -195,6 +269,17 @@ text as `reject_reason`, and `Runner.order_closed` is called for the order.
 This applies to placements only: a failed cancel or modify calls `on_error` and
 is not reported as the end of the order.
 
+The exchange also refuses to cancel an order that is over: one that has just been
+filled, for example, while the update that told of the fill was lost with the
+connection. So when the exchange refuses a cancel, the broker asks `fetch_order`
+once where the order is. If it has been filled or cancelled, the strategy
+receives that in `on_order_update` and its position is right again; `on_error` is
+called with the refusal all the same. Every refusal counts (`ccxt.ExchangeError`
+and its subclasses), because exchanges name this case differently: `OrderNotFound`
+on `okx`, `InvalidOrder` or a plain `ExchangeError` on `gate`. `cancel_all_orders`
+sends all of its cancels before it asks. After a refused modify the broker asks
+only if the error is `OrderNotFound`. It does not ask after a `ccxt.NetworkError`.
+
 When a placement fails with an unknown outcome, the order may be live on the
 exchange: the connection dropped or timed out (`ccxt.NetworkError`), or the
 answer came without an order id. The broker does not send the order again. It
@@ -219,6 +304,9 @@ in one of three ways:
   differ from the account's, and names the orders that may be it. No `REJECTED`
   is sent. If a cancel was remembered, `on_error` says that it was not sent.
   Check the account.
+
+The search ends with the broker as well: when the broker stops before the order is
+found, `on_error` says that the order may be live.
 
 Some exchanges list a stop loss and a take-profit apart from other conditional
 orders, and ccxt does not say so. Where the broker does not know the lists of the
@@ -335,7 +423,7 @@ When a strategy emits a signal (via `self.market_buy(...)` etc.), the broker's s
 | `CLOSE_POSITION`            | `create_order(sym, "market", side, qty, None, {"reduceOnly": True})`              |
 | `CANCEL`                    | `cancel_order(ccxt_id, ccxt_sym)` using the id and symbol tracked from the original signal |
 | `CANCEL` of a stop, take-profit or trailing order that has not triggered | the same with `{"trigger": True}` or `{"trailing": True}`, on the exchanges that keep such orders apart |
-| `CANCEL_ALL`                | `cancel_order` for every tracked id on the symbol                                 |
+| `CANCEL_ALL`                | `cancel_order` for every tracked id on the symbol, and with `cancel_all="account"` for every other open order of it, see [below](#orders-that-were-open-before-the-start) |
 | `MODIFY`                    | `edit_order(ccxt_id, ccxt_sym, type, side, new_qty, new_price)` with the symbol, side and type the order was placed with |
 
 What the strategy asked of the order goes into the `params` of the same call:
@@ -365,13 +453,67 @@ A stop is a different request on each exchange, and ccxt does not hide that: the
 
 Order types outside the table dispatch to `on_error(sym, UnsupportedOrderType(...))` and report `REJECTED` to the strategy. The exchange call is skipped.
 
+## Units of a quantity
+
+The broker sends the quantity of a signal as it is, and the exchange decides what one of it is. A backtest counts coins. Many exchanges count the contracts of a futures market, and a contract is often not one coin: on OKX one contract of `DOGE/USDT:USDT` is 1000 DOGE, so a strategy that buys 100 DOGE in a backtest buys 100,000 DOGE there. Fills and positions come back in the unit that was sent.
+
+| Exchange | Futures market | 1 is |
+|---|---|---|
+| Bitrue, BloFin, Coinbase, Coinbase International, Gate, HashKey, HTX, KuCoin, MEXC, OKX, Phemex, Poloniex, XT | every | one contract |
+| Binance COIN-M, BingX, Kraken Futures | margined in the coin | one contract |
+| Bybit, Deribit | margined in the coin | 1 USD |
+| Bybit, Binance USD-M, Bitget | margined in USDT or USDC | one coin |
+
+`run()` logs one warning with the symbols of these exchanges on which 1 is not one coin, and what it is there:
+
+```text
+ccxt broker: okx does not count the quantities of these symbols in coins, and the broker sends the numbers of the strategy as they are: market_buy(1) buys 1000 DOGE on DOGE/USDT:USDT, 0.01 BTC on BTC/USDT:USDT. Fills and positions are in the same unit
+```
+
+On an exchange that is not in the table, and for options, the broker says nothing. Look the unit up in the documentation of the exchange: `contractSize` of ccxt is the size of the smallest order on some of them.
+
+Where the exchange counts contracts and the margin is not in the coin, divide the coins by the size of a contract:
+
+```python
+contract = broker.exchange.market("DOGE/USDT:USDT")["contractSize"]  # 1000.0
+self.market_buy(3000 / contract)                                     # 3000 DOGE
+```
+
+See also [the units of the archives](import-multi-exchange-archives.md#quantity-units), if the strategy is to be tested on them.
+
 ## Position reconciliation
 
-`run(reconcile=True)` (default) calls `fetch_balance()` and `fetch_positions()` before streams start. For each non-zero position on a registered symbol the broker seeds the runner with it (`Runner.seed_position`), so the strategy reads the position from `ctx.position` and `self.position()` from its first callback and later fills add to it, and it calls `strategy.on_initial_position(ccxt_sym, qty, avg_price)`. The callback used to be all there was: after a restart the strategy read a position of 0 while the account was not flat.
+`run(reconcile=True)` (default) calls `fetch_balance()` and `fetch_positions()` before the strategies start. For each non-zero position on a registered symbol the broker seeds the runner with it (`Runner.seed_position`), so the strategy reads the position from `self.position()` in `on_start` already, and from `ctx.position` in the callbacks, and later fills add to it. After `on_start` the broker calls `strategy.on_initial_position(ccxt_sym, qty, avg_price)`.
 
 The seed is signed: a position ccxt reports with `side: "short"` is negative (`qty` in the callback is the size the exchange reports, as before). A runner keeps a position per strategy and an account's position names none, so the seed goes to the one attached strategy that trades the symbol. With several strategies on the symbol none is seeded and `on_error` reports it; call `broker.runner.seed_position(strategy, symbol, position, avg_entry_price)` for the one that holds the position, from `on_initial_position` or after `run()` has started the runner.
 
+Some exchanges leave contracts out of the list of all positions: Binance, BingX, Bitget, Bybit, Gate, HTX, Phemex and XT some of those that are not perpetuals margined in USDT, and Hyperliquid the markets of builders (HIP-3). HashKey has no such list. The broker asks for each of these contracts that a strategy trades, one request per symbol.
+
+On Bitfinex and WhiteBIT ccxt does not say how large a position is. `on_error` names the symbol then, and the strategy starts at zero: seed the position in the same way.
+
 `fetch_positions` is a derivatives concept. Spot exchanges raise `NotSupported`; the broker swallows it and proceeds with an empty position list.
+
+### Coins on a spot account
+
+The coins of a spot account are in no list of positions, and the broker cannot tell those a strategy has bought from those the account holds for another reason. `spot_position` says what the strategy starts with in a spot symbol:
+
+| `spot_position` | the strategy starts with |
+|---|---|
+| not given | 0. If the account has coins of the symbol, a warning names them |
+| `"balance"` | all the coins of the symbol on the account, with those its open orders hold, entered at the last price |
+| `"zero"` | 0, and nothing is said |
+
+With 1 BTC on the account a strategy that buys when its position is 0 buys another one, and the log says at the start:
+
+```
+ccxt broker: binance has 1 BTC on the account, and the position of the strategy starts at zero in BTC/USDT. To start with what the account has, pass spot_position="balance" to CcxtBroker; to start at zero without this warning, spot_position="zero"
+```
+
+With `"balance"` the position is 1.0, and `close_position()` sells all of it, the coins bought by hand too. It is cut to the step of an order, and what is too little for an order counts as 0. If two symbols of the strategies trade the same coin, `BTC/USDT` and `BTC/EUR`, neither is given it, and `on_error` says so.
+
+### A long and a short of one symbol
+
+In the hedge mode of a derivatives account a symbol can have a long and a short position at the same time. A strategy has one position in a symbol, and its orders do not say which of the two they are for, so `run()` raises `RuntimeError` if the account has both in a symbol that a strategy trades. Close one of them and turn the hedge mode off. `run(reconcile=False)` starts all the same, with a position of 0.
 
 ## Backoff
 
@@ -384,6 +526,8 @@ broker = CcxtBroker(
     retry_max_delay=60.0,       # cap
     retry_multiplier=2.0,       # delay *= multiplier on each consecutive fail
     orders_check_delay=5.0,     # from subscribing to orders to checking them
+    close_timeout=10.0,         # longest wait for answers in close()
+    cancel_all="own",           # or "account", see "Orders that were open before the start"
     # pauses before each request for the orders of a symbol, when a placement
     # failed and the order may be live
     placement_search_delays=(1.0, 2.0, 4.0, 8.0, 15.0),
