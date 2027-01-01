@@ -37,6 +37,12 @@ namespace lrvx
 /// Each strategy has positions of its own, as it has in a backtest: they count
 /// the fills of the orders that strategy issued and nothing else, and count a
 /// fill before the strategy hears of it.
+///
+/// A strategy hears of an order that a gate refused, or that the executor has
+/// no call for, as it does of one the venue refused: with REJECTED, or with
+/// REPLACE_REJECTED for a Modify of an order on record. The event comes after
+/// the callback the signal was emitted from has returned, and one for a signal
+/// emitted outside a callback with the next event that is fed.
 class LiveHost
 {
  public:
@@ -93,7 +99,7 @@ class LiveHost
   void orderClosed(OrderId id) { _signals.orders().erase(id); }
 
  protected:
-  LiveHost() = default;
+  LiveHost();
   ~LiveHost() = default;
 
   /// Throws std::logic_error unless the host is stopped, and
@@ -119,6 +125,25 @@ class LiveHost
   /// Finds who is to hear of it first.
   void deliver(const OrderEvent& event) const;
 
+  /// Runs `work`, which calls the strategies on this thread, and then tells
+  /// them of the orders refused in it. Not when it is called from inside
+  /// another: a strategy still is in its callback then.
+  template <typename Work>
+  void callStrategies(Work&& work)
+  {
+    {
+      const InCallbacks scope{_callbacks};
+      work();
+    }
+    if (!_refused.empty())
+    {
+      tellRefused();
+    }
+  }
+
+  /// Keeps the event until the strategies were called the next time.
+  void holdRefused(OrderEvent event) { _refused.add(std::move(event)); }
+
   AttachedSubsystem<IMarketDataRecorder> _recorder;
 
  private:
@@ -136,6 +161,23 @@ class LiveHost
   /// before everything else and stopped before everything else.
   virtual void startFeed() {}
   virtual void stopFeed() {}
+
+  /// Whether an event given to report() while the host runs reaches the
+  /// strategy on a thread that is through with the callback in progress.
+  virtual bool reportsOnItsThreads() const { return false; }
+  virtual void report(const OrderEvent& event) { deliver(event); }
+
+  struct InCallbacks
+  {
+    std::atomic<int>& depth;
+    explicit InCallbacks(std::atomic<int>& callbacks) : depth(callbacks) { ++depth; }
+    ~InCallbacks() { --depth; }
+    InCallbacks(const InCallbacks&) = delete;
+    InCallbacks& operator=(const InCallbacks&) = delete;
+  };
+
+  void answerRefused(OrderEvent event);
+  void tellRefused();
 
   struct Positions
   {
@@ -156,6 +198,9 @@ class LiveHost
   // Written while strategies are attached, before any event is reported.
   std::unordered_map<SubscriberId, Positions> _positions;
   std::atomic<RunState> _state{RunState::STOPPED};
+  HeldOrderEvents _refused;
+  // The calls of callStrategies() in progress.
+  std::atomic<int> _callbacks{0};
 };
 
 }  // namespace lrvx

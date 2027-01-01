@@ -148,9 +148,13 @@ void SignalPath::send(const Signal& signal, const Observer& onSignal)
       return;
     }
   }
-  else if (!passesPreTradeGatesUnasked(signal) && !passesGates(signal, signal))
+  else if (!passesPreTradeGatesUnasked(signal))
   {
-    return;
+    if (const std::string_view gate = refusedBy(signal, signal); !gate.empty())
+    {
+      answerPlacement(signal, gate);
+      return;
+    }
   }
 
   // Without an executor orders are worked from on_signal, which may answer
@@ -199,16 +203,34 @@ bool SignalPath::modify(const Signal& signal, Order& order)
   Signal named = signal;
   named.symbol = order.symbol;
   named.side = order.side;
-  return passesGates(named, signalFromOrder(order));
+  const std::string_view gate = refusedBy(named, signalFromOrder(order));
+  if (!gate.empty())
+  {
+    answerChange(order, gate);
+  }
+  return gate.empty();
 }
 
-// Asks the gates in order; the first that says no drops `signal`. `shown` is
-// what they see of it.
-bool SignalPath::passesGates(const Signal& signal, const Signal& shown)
+// Asks the gates in order; the first that says no drops `signal`, and its token
+// is returned. `shown` is what they see of the signal.
+std::string_view SignalPath::refusedBy(const Signal& signal, const Signal& shown)
 {
-  return passesGate(_killSwitch, signal, shown, "kill switch", "kill_switch") &&
-         passesGate(_orderValidator, signal, shown, "order validator", "order_validator") &&
-         passesGate(_riskManager, signal, shown, "risk manager", "risk_manager");
+  const struct
+  {
+    const Attached<Gate>& slot;
+    std::string_view name;
+    std::string_view token;
+  } gates[] = {{_killSwitch, "kill switch", "kill_switch"},
+               {_orderValidator, "order validator", "order_validator"},
+               {_riskManager, "risk manager", "risk_manager"}};
+  for (const auto& [slot, name, token] : gates)
+  {
+    if (!passesGate(slot, signal, shown, name, token))
+    {
+      return token;
+    }
+  }
+  return {};
 }
 
 bool SignalPath::passesGate(const Attached<Gate>& slot, const Signal& signal, const Signal& shown,
@@ -315,6 +337,10 @@ void SignalPath::sendToExecutor(const Signal& signal, const std::optional<Order>
     case SignalType::Modify:
       if (!canTake(executor, ExecutorCall::Replace, signal))
       {
+        if (modified)
+        {
+          answerChange(*modified, kUnsupportedByExecutor);
+        }
         break;
       }
       // Without the order on record there is no symbol, side or type to send:
@@ -333,6 +359,7 @@ void SignalPath::sendToExecutor(const Signal& signal, const std::optional<Order>
     {
       if (!canTake(executor, ExecutorCall::SubmitOco, signal))
       {
+        answerPlacement(signal, kUnsupportedByExecutor);
         break;
       }
       // Two limit orders, as in the backtest runner: the first keeps the
@@ -377,6 +404,28 @@ void SignalPath::refuse(const Signal& signal, std::string_view token, const std:
     return;
   }
   LRVX_LOG_WARN(reason);
+}
+
+void SignalPath::answerPlacement(const Signal& signal, std::string_view token)
+{
+  if (!_onAnswer || signal.type == SignalType::ProvideLiquidity ||
+      signal.type == SignalType::WithdrawLiquidity)
+  {
+    return;
+  }
+  const Order order =
+      signal.type == SignalType::OCO ? firstOcoLeg(signal) : orderFromSignal(signal);
+  _onAnswer(refusedPlacement(order, refusalReason(token)));
+}
+
+// `newOrder` is what the refused Modify would have made of the order on record.
+void SignalPath::answerChange(const Order& newOrder, std::string_view token)
+{
+  if (_onAnswer)
+  {
+    _onAnswer(refusedChange(_orders.find(newOrder.id).value_or(newOrder), newOrder,
+                            refusalReason(token)));
+  }
 }
 
 }  // namespace lrvx

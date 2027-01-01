@@ -5510,6 +5510,9 @@ enum class Reach
 // - whether a request made in an event of the trade that fills its order comes
 //   too late for the order or finds it gone;
 // - the events that only say that a request was taken.
+//
+// What a gate refuses is told in the order it was asked for, after the step of
+// the trade and before the next trade.
 class BacktestSequence : public lrvx::IOrderExecutionListener
 {
  public:
@@ -5576,6 +5579,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     }
     TradesReader reader(_symbol, _trades, _comesWithABook);
     _runner.run(reader);
+    missRefusals();
     return _wrong.str().empty() ? "" : _steps.str() + "\n =>" + _wrong.str();
   }
 
@@ -5587,6 +5591,11 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
       return;
     }
     const OrderId id = event.order.id;
+    if (event.rejectReason == "kill_switch" || event.rejectReason == "order_validator" || event.rejectReason == "risk_manager")
+    {
+      hearOfRefusal(event);
+      return;
+    }
     // Events of a trade are told before the step that follows it.
     if (!_stepping)
     {
@@ -5656,6 +5665,13 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     std::set<std::string> reasons{""};
     size_t together{0};  // these come in any order
     bool mayBeMissing{false};
+  };
+
+  struct Refusal
+  {
+    Status status;
+    OrderId id;
+    std::string token;
   };
 
   struct Line
@@ -5853,6 +5869,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
       _wrong << " an event after the last trade";
       return;
     }
+    missRefusals();
     if (trade != 0 && _reach[trade] != Reach::All && _reach[trade] != _reach[trade - 1])
     {
       countWhatIsHeldAgain();
@@ -5867,6 +5884,34 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     {
       _steps << "\ntrade " << trade << " at " << market() << " x " << _trades[trade].second << ", reach "
              << static_cast<int>(_reach[trade]) << (_isStillUp ? ", late" : "") << (_isToCancelAll ? ", cancels all" : "");
+    }
+  }
+
+  void hearOfRefusal(const lrvx::OrderEvent& event)
+  {
+    if (_stepping)
+    {
+      _wrong << " a refusal is told inside the step";
+    }
+    if (_refusals.empty())
+    {
+      _wrong << " nothing was refused";
+      return;
+    }
+    const Refusal want = _refusals.front();
+    _refusals.pop_front();
+    if (event.status != want.status || event.order.id != want.id || event.rejectReason != want.token)
+    {
+      _wrong << " heard of " << nameOf(event.status) << " " << event.order.id << " " << event.rejectReason << ", want "
+             << nameOf(want.status) << " " << want.id << " " << want.token;
+    }
+  }
+
+  void missRefusals()
+  {
+    if (!_refusals.empty())
+    {
+      _wrong << " not told that " << _refusals.front().id << " was refused by " << _refusals.front().token;
     }
   }
 
@@ -6453,6 +6498,10 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     {
       takeIn(id);
     }
+    if (!passes)
+    {
+      _refusals.push_back({Status::REJECTED, id, gateToken(_asked.refusing)});
+    }
     if (_asked.asked != asked)
     {
       _wrong << " asked '" << _asked.asked << "', want '" << asked << "'";
@@ -6564,6 +6613,10 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     }
     const std::vector<std::string> drops =
         passes ? std::vector<std::string>{} : std::vector<std::string>{gateToken(_asked.refusing)};
+    if (!passes)
+    {
+      _refusals.push_back({Status::REPLACE_REJECTED, id, drops[0]});
+    }
     if (_drops != drops)
     {
       _wrong << " " << _drops.size() << " drops, want " << drops.size() << (passes ? "" : " by " + drops[0]);
@@ -6663,6 +6716,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
   bool _isMatched{false};            // against the trade that was met
   std::vector<OrderId> _ids;
   std::vector<std::string> _drops;
+  std::deque<Refusal> _refusals;  // not told yet
   std::ostringstream _steps;
   std::ostringstream _wrong;
 };

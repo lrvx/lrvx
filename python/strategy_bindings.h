@@ -2943,6 +2943,7 @@ class PyBacktestRunner
     _sessionOpen = true;
     _sessionUsed = true;
     _host->start();
+    _runner->tellRefused();
   }
 
   const SymbolRegistry& registry() const { return *_reg; }
@@ -2969,6 +2970,7 @@ class PyBacktestRunner
     _runner->executor().onTrade(symbol, ev.trade.price, ev.trade.quantity, is_buy);
     _runner->noteLastPrice(symbol, ev.trade.price);
     _host->onTrade(ev);
+    _runner->tellRefused();
   }
 
   void session_book_snapshot(uint32_t symbol, const std::vector<std::pair<double, double>>& bids,
@@ -3000,6 +3002,7 @@ class PyBacktestRunner
     }
     _runner->executor().onBookUpdate(symbol, ev.update.bids, ev.update.asks);
     _host->onBookUpdate(ev);
+    _runner->tellRefused();
   }
 
   // Ends the session: the strategy's on_stop, the signal handler back to the
@@ -3009,6 +3012,7 @@ class PyBacktestRunner
   {
     requireSession("end_session");
     _host->stop();
+    _runner->tellRefused();
     _host->setSignalHandler(_runner.get());
     _sessionOpen = false;
     _sessionTee.callback = py::none();
