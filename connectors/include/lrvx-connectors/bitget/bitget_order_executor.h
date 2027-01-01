@@ -19,7 +19,9 @@
 #include <lrvx/execution/order.h>
 #include <lrvx/execution/order_tracker.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -237,6 +239,12 @@ class BitgetOrderExecutorT : public IOrderExecutor
                       const VenueAck& ack);
   void lookUp(const SentOrder& sent, const LookupRequest& request,
               std::function<void(OrderLookup)> onAnswer);
+  // How a replace ended, and what waited for it. `refusal` is null when the
+  // venue has carried it out.
+  void onReplaceAnswer(const ReplaceAnswer& answer, const std::string* refusal);
+  // `order` is the one the cancel was sent for: a replace can have put another
+  // one under its id since, and then there is nothing to report.
+  void refuseCancel(const OrderState& order, const std::string& reason);
   void publishRejection(const Order& order, const std::string& reason);
   void publishRateLimited(const Order& order);
   // A cancel the venue refused, or that never reached it: REJECTED on the
@@ -246,6 +254,7 @@ class BitgetOrderExecutorT : public IOrderExecutor
   // A modify the venue refused, or that never reached it: REPLACE_REJECTED
   // with the order that stays live and the replacement that was refused.
   void publishReplaceRejected(const Order& order, const Order& newOrder, const std::string& reason);
+  void publishReplaced(const Order& order, const Order& newOrder);
 
   std::unique_ptr<BitgetAuthenticatedRestClient> _client;
   SymbolRegistry* _registry;
@@ -258,6 +267,12 @@ class BitgetOrderExecutorT : public IOrderExecutor
   std::shared_ptr<Lifeline> _lifeline{std::make_shared<Lifeline>()};
   std::mutex _heldMutex;
   std::unordered_map<OrderId, HeldOrder> _held;
+  // The ids of a strategy are the same in each run, and an order of the last run
+  // can still rest: the clock keeps the names of the two apart.
+  std::atomic<uint64_t> _replaceSerial{
+      static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::system_clock::now().time_since_epoch())
+                                .count())};
   // Bitget refuses a request whose timestamp is more than 30 seconds old.
   SentOrders _sent{_orderTracker, std::chrono::seconds(31),
                    [this](const SentOrder& sent, const LookupRequest& request,
@@ -268,6 +283,10 @@ class BitgetOrderExecutorT : public IOrderExecutor
                    [this](const Order& order, const std::string& reason)
                    {
                      publishRejection(order, reason);
+                   },
+                   [this](const ReplaceAnswer& answer, const std::string* refusal)
+                   {
+                     onReplaceAnswer(answer, refusal);
                    }};
 };
 

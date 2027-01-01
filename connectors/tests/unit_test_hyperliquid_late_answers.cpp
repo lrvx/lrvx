@@ -176,6 +176,24 @@ TEST(HyperliquidReusedId, WhatTheVenueSaysOfTheRejectedOrderLeavesTheNextOneAlon
   }
 }
 
+// An order placed before a restart has an oid and no cloid here.
+TEST(HyperliquidReusedId, ALateAnswerToAModifyOfARecoveredOrderLeavesTheNextOneAlone)
+{
+  Harness h(noQueries());
+  ASSERT_TRUE(h.tracker.onSubmitted(h.limit(5), "777"));
+  h.exchangeTransport->hold = true;
+  h.executor->replaceOrder(5, h.limit(6, 59000.0));
+  ASSERT_TRUE(h.tracker.onRejected(5, "gone"));
+  h.exchangeTransport->hold = false;
+  h.rest(h.limit(5, 58000.0));
+  ASSERT_TRUE(h.tracker.isActive(5));
+  h.exchangeTransport->deliver("modify");
+  EXPECT_EQ(h.countFor(5, S::REPLACED), 0u);
+  EXPECT_EQ(h.countFor(5, S::REPLACE_REJECTED), 1u);
+  EXPECT_TRUE(h.tracker.isActive(5));
+  EXPECT_FALSE(h.tracker.exists(6));
+}
+
 TEST(HyperliquidReusedId, ALateAnswerToACancelOfTheRejectedOrderLeavesTheNextOneAlone)
 {
   for (
@@ -1045,6 +1063,14 @@ TEST(HyperliquidTwoModifies, AModifyOfAReplacedOrderIsRefusedUnsent)
   EXPECT_EQ(statusesOf(h, 1), (Statuses{S::SUBMITTED, S::REPLACED, S::REPLACE_REJECTED}));
   EXPECT_EQ(h.eventsFor(1).back().rejectReason, kRejectUnknownOrder);
   EXPECT_EQ(h.eventsFor(1).back().newOrder.id, 3u);
+  // Whatever else is wrong with the request, this comes first.
+  for (const Order& next : {h.limit(2, 58000.0), h.stopMarket(3, 58000.0)})
+  {
+    h.executor->replaceOrder(1, next);
+    EXPECT_EQ(h.exchangeTransport->allActions().size(), sent);
+    EXPECT_EQ(h.eventsFor(1).back().rejectReason, kRejectUnknownOrder);
+    EXPECT_EQ(h.eventsFor(1).back().newOrder.id, next.id);
+  }
   EXPECT_TRUE(h.tracker.isActive(2));
   EXPECT_FALSE(h.tracker.exists(3));
   EXPECT_FALSE(h.ledger->knows(3));
@@ -1066,6 +1092,10 @@ TEST(HyperliquidTwoModifies, AModifyOfAnOrderTheStreamSawReplacedIsRefusedUnsent
   EXPECT_EQ(h.exchangeTransport->actionsOfType("modify").size(), 1u);
   ASSERT_TRUE(h.waitStatus(1, S::REPLACE_REJECTED));
   EXPECT_EQ(h.eventsFor(1).back().rejectReason, kRejectUnknownOrder);
+  h.executor->replaceOrder(1, h.limit(2, 58000.0));
+  EXPECT_EQ(h.exchangeTransport->actionsOfType("modify").size(), 1u);
+  EXPECT_EQ(h.countFor(1, S::REPLACE_REJECTED), 2u);
+  EXPECT_EQ(h.eventsFor(1).back().rejectReason, kRejectUnknownOrder);
   EXPECT_FALSE(h.ledger->replacePending(2));
   EXPECT_FALSE(h.ledger->knows(3));
 }
@@ -1086,6 +1116,108 @@ TEST(HyperliquidTwoModifies, AModifyOfAReplacedTrailingStopIsRefusedUnsent)
   EXPECT_EQ(h.countFor(1, S::REPLACE_REJECTED), 1u);
   EXPECT_EQ(h.eventsFor(1).back().rejectReason, kRejectUnknownOrder);
   EXPECT_FALSE(h.tracker.exists(3));
+}
+
+// Placed before a restart: the tracker has its oid, and the ledger nothing.
+TEST(HyperliquidTwoModifies, AModifyOfAReplacedRecoveredOrderIsRefusedUnsent)
+{
+  Harness h(noQueries());
+  ASSERT_TRUE(h.tracker.onSubmitted(h.limit(1), "777"));
+  h.executor->replaceOrder(1, h.limit(2, 59000.0));
+  ASSERT_EQ(h.tracker.getStatus(1), S::REPLACED);
+  h.executor->replaceOrder(1, h.limit(3, 58000.0));
+  EXPECT_EQ(h.exchangeTransport->actionsOfType("modify").size(), 1u);
+  EXPECT_EQ(h.countFor(1, S::REPLACED), 1u);
+  ASSERT_EQ(h.countFor(1, S::REPLACE_REJECTED), 1u);
+  EXPECT_EQ(h.eventsFor(1).back().rejectReason, kRejectUnknownOrder);
+}
+
+TEST(HyperliquidTwoModifies, AReplacementCannotTakeTheIdOfARecoveredOrder)
+{
+  Harness h(noQueries());
+  ASSERT_TRUE(h.tracker.onSubmitted(h.limit(6), "777"));
+  h.rest(h.limit(1));
+  h.executor->replaceOrder(1, h.limit(6, 59000.0));
+  EXPECT_TRUE(h.exchangeTransport->actionsOfType("modify").empty());
+  ASSERT_EQ(h.countFor(1, S::REPLACE_REJECTED), 1u);
+  EXPECT_NE(h.eventsFor(1).back().rejectReason.find("6 already names another order"),
+            std::string::npos);
+  expectAlive(h, 6, "777");
+  expectAlive(h, 1, "1000");
+}
+
+// Until the modify is answered the ledger alone knows the id.
+TEST(HyperliquidTwoModifies, AReplacementCannotTakeTheIdOfAnotherReplacement)
+{
+  Harness h(noQueries());
+  h.rest(h.limit(1));
+  h.rest(h.limit(5));
+  h.exchangeTransport->hold = true;
+  h.executor->replaceOrder(1, h.limit(2, 59000.0));
+  h.executor->replaceOrder(5, h.limit(2, 58000.0));
+  EXPECT_EQ(h.exchangeTransport->actionsOfType("modify").size(), 1u);
+  ASSERT_EQ(h.countFor(5, S::REPLACE_REJECTED), 1u);
+  EXPECT_NE(h.eventsFor(5).back().rejectReason.find("2 already names another order"),
+            std::string::npos);
+  h.exchangeTransport->deliver("modify");
+  EXPECT_EQ(h.countFor(1, S::REPLACED), 1u);
+  expectAlive(h, 5, "1001");
+}
+
+// Another thread is publishing about one of the two orders: the replace is not
+// told of until it is done.
+TEST(HyperliquidTwoModifies, AModifyIsSettledInTheTurnsOfBothOrders)
+{
+  for (const OrderId busy : {OrderId{1}, OrderId{2}})
+  {
+    for (const bool lost : {false, true})
+    {
+      SCOPED_TRACE(testing::Message() << "order " << busy << (lost ? ", the answer is lost" : ""));
+      HyperliquidExecutorOptions options = shortQueryOptions(lost ? 6 : 0);
+      options.ledger = patientLedger().ledger;
+      Harness h(std::move(options));
+      const std::string cloid = h.rest(h.limit(1));
+      const auto untold = [&]
+      {
+        EXPECT_FALSE(h.ledger->replaced(1));
+        EXPECT_EQ(h.countFor(1, S::REPLACED), 0u);
+      };
+      if (lost)
+      {
+        h.infoTransport->setHold(true);
+        h.infoTransport->reply("orderStatus",
+                               orderStatusAnswer(1500, cloid, "open", "0.5", "59000.0"));
+        h.infoTransport->reply("openOrders", "[]");
+        h.loseModify(1, h.limit(2, 59000.0));
+        whileHoldingTheTurn(
+            h, busy,
+            [&]
+            {
+              h.infoTransport->setHold(false);
+              h.infoTransport->deliver();
+            },
+            untold);
+      }
+      else
+      {
+        h.exchangeTransport->hold = true;
+        h.executor->replaceOrder(1, h.limit(2, 59000.0));
+        whileHoldingTheTurn(
+            h, busy,
+            [&]
+            {
+              h.exchangeTransport->deliver("modify");
+            },
+            untold);
+      }
+      ASSERT_TRUE(h.waitStatus(1, S::REPLACED));
+      EXPECT_TRUE(waitUntil(
+          [&]
+          {
+            return h.tracker.isActive(2);
+          }));
+    }
+  }
 }
 
 // The cancel named the order by its oid, so it ended that order, whatever the
@@ -1312,6 +1444,27 @@ TEST(HyperliquidTwoModifies, TheCloidMayNameTheReplacementOfAnOrderWhoseAnswerWa
     EXPECT_EQ(h.ledger->oidOf(2), 1500u);
     EXPECT_EQ(h.tracker.getStatus(2), std::string{status} == "open" ? S::SUBMITTED : S::CANCELED);
   }
+}
+
+// The modify is answered first, and the lookup of the order finds what took its
+// place.
+TEST(HyperliquidTwoModifies, TheReplacementsRowIsNotTheReplacedOrders)
+{
+  Harness h(shortQueryOptions(6));
+  h.exchangeTransport->queue("order", "!HTTP 502: bad gateway");
+  h.exchangeTransport->hold = true;
+  const std::string cloid = h.rest(h.limit(1));
+  h.infoTransport->setHold(true);
+  h.exchangeTransport->hold = false;
+  h.exchangeTransport->deliver("order");
+  h.executor->replaceOrder(1, h.limit(2, 59000.0));
+  ASSERT_TRUE(h.waitStatus(1, S::REPLACED));
+  h.infoTransport->reply("orderStatus", orderStatusAnswer(1500, cloid, "open", "0.5", "59000.0"));
+  h.infoTransport->reply("openOrders", "[]");
+  h.infoTransport->setHold(false);
+  h.infoTransport->deliver();
+  ASSERT_TRUE(orderStatusAskingStops(h));
+  EXPECT_FALSE(h.ledger->oidOf(1).has_value());
 }
 
 // An early "open" proves nothing once later questions fail.

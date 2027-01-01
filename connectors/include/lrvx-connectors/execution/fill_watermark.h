@@ -21,7 +21,10 @@
 namespace lrvx
 {
 
-// Per-order cumulative fill watermark, shared by the connectors.
+// Per-order cumulative fill watermark, shared by the connectors. `Key` names the
+// order the venue counts: the engine's id where one id is one order at the venue,
+// the venue's own id where a modify makes a new order under the same engine id,
+// whose total starts at zero again.
 //
 // Venues report a fill in two incompatible shapes, and some report both for
 // the same execution: a cumulative total for the order (Bybit cumExecQty,
@@ -44,13 +47,14 @@ namespace lrvx
 //
 // Not thread-safe by design: a connector touches it only from its own stream
 // callback.
-class FillWatermark
+template <typename Key>
+class BasicFillWatermark
 {
  public:
-  explicit FillWatermark(size_t historySize = 4096) : _historySize(historySize) {}
+  explicit BasicFillWatermark(size_t historySize = 4096) : _historySize(historySize) {}
 
   // Quantity already published for this order; zero if the order is unknown.
-  Quantity reported(OrderId id) const
+  Quantity reported(const Key& id) const
   {
     auto it = _entries.find(id);
     return (it != _entries.end()) ? it->second.cumulative : Quantity{};
@@ -59,10 +63,10 @@ class FillWatermark
   // Advances the watermark to `cumulative` and returns what that adds. A zero
   // return means the report brought no new quantity and must not reach the bus
   // as a fill.
-  Quantity advance(OrderId id, Quantity cumulative) { return advance(id, cumulative, Price{}); }
+  Quantity advance(const Key& id, Quantity cumulative) { return advance(id, cumulative, Price{}); }
 
   // The same for a report that names the price of what it adds.
-  Quantity advance(OrderId id, Quantity cumulative, Price price)
+  Quantity advance(const Key& id, Quantity cumulative, Price price)
   {
     auto& entry = _entries[id];
     const int64_t increment = cumulative.raw() - entry.cumulative.raw();
@@ -86,7 +90,7 @@ class FillWatermark
   // `average`: 1 at 100, then a total of 2 at 105, adds 1 at 110. The average
   // itself is the price when nothing was published before, or when the rest
   // would come out at zero or less.
-  Increment advanceToAverage(OrderId id, Quantity cumulative, Price average)
+  Increment advanceToAverage(const Key& id, Quantity cumulative, Price average)
   {
     auto& entry = _entries[id];
     const Quantity increment = Quantity::fromRaw(cumulative.raw() - entry.cumulative.raw());
@@ -110,7 +114,7 @@ class FillWatermark
   // by the venue's id. While they all have one, that is never more than the
   // order's true total and can go to `advance` next to totals from another
   // channel. One without an id cannot be told from a repeat and always counts.
-  Quantity addExecution(OrderId id, std::string_view executionId, Quantity quantity)
+  Quantity addExecution(const Key& id, std::string_view executionId, Quantity quantity)
   {
     auto& entry = _entries[id];
     if (executionId.empty() || entry.executions.emplace(executionId).second)
@@ -122,9 +126,9 @@ class FillWatermark
 
   // The venue has ended the order as filled at this total, and what brings it
   // there has yet to come.
-  void expectTotal(OrderId id, Quantity total) { _entries[id].expected = total; }
+  void expectTotal(const Key& id, Quantity total) { _entries[id].expected = total; }
 
-  bool reachedExpectedTotal(OrderId id) const
+  bool reachedExpectedTotal(const Key& id) const
   {
     auto it = _entries.find(id);
     return it != _entries.end() && !it->second.expected.isZero() &&
@@ -133,7 +137,7 @@ class FillWatermark
 
   // Marks the order terminal, making its entry eligible for eviction. Safe to
   // call more than once; only the first call queues the order and returns true.
-  bool complete(OrderId id)
+  bool complete(const Key& id)
   {
     auto& entry = _entries[id];
     if (entry.completed)
@@ -162,8 +166,10 @@ class FillWatermark
   };
 
   size_t _historySize;
-  std::unordered_map<OrderId, Entry> _entries;
-  std::deque<OrderId> _completed;
+  std::unordered_map<Key, Entry> _entries;
+  std::deque<Key> _completed;
 };
+
+using FillWatermark = BasicFillWatermark<OrderId>;
 
 }  // namespace lrvx

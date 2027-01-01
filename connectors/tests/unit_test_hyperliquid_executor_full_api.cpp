@@ -1478,10 +1478,9 @@ TEST(HyperliquidExecutorFullApi, ReplaceOfAnUnknownOrderIsReplaceRejected)
   EXPECT_TRUE(h.exchangeTransport->actionsOfType("modify").empty());
 }
 
-// The replacement is tracked under its own engine id: one the tracker
-// already holds, the old order's own included, is refused before the modify
-// is sent, and the order stays as it was.
-TEST(HyperliquidExecutorFullApi, ReplaceReusingAnEngineIdIsRefusedBeforeSending)
+// A replacement under the engine id of an order other than the one it replaces
+// is refused before the modify is sent, and the order stays as it was.
+TEST(HyperliquidExecutorFullApi, ReplaceWithTheIdOfAnotherOrderIsRefusedBeforeSending)
 {
   Harness h;
   h.executor->submitOrder(postOnly(limitOrder(41, h.btc, Side::BUY, 60000.0, 0.4)));
@@ -1489,19 +1488,12 @@ TEST(HyperliquidExecutorFullApi, ReplaceReusingAnEngineIdIsRefusedBeforeSending)
   const auto ledger = h.executor->ledger();
   const std::string cloid = h.tracker.get(41)->clientOrderId;
 
-  h.executor->replaceOrder(41, postOnly(limitOrder(41, h.btc, Side::BUY, 60100.0, 0.3)));
   h.executor->replaceOrder(41, postOnly(limitOrder(50, h.btc, Side::BUY, 60100.0, 0.3)));
   EXPECT_TRUE(h.exchangeTransport->actionsOfType("modify").empty());
-  size_t rejected = 0;
-  for (const auto& e : h.eventsFor(41))
-  {
-    if (e.status == OrderEventStatus::REPLACE_REJECTED)
-    {
-      ++rejected;
-      EXPECT_TRUE(e.rejectReason.find("engine order id") != std::string::npos) << e.rejectReason;
-    }
-  }
-  EXPECT_EQ(rejected, 2u);
+  const auto refused = h.eventsFor(41).back();
+  EXPECT_EQ(refused.status, OrderEventStatus::REPLACE_REJECTED);
+  EXPECT_TRUE(refused.rejectReason.find("50 already names another order") != std::string::npos)
+      << refused.rejectReason;
   EXPECT_EQ(ledger->findByCloid(cloid)->id, 41u);
   EXPECT_FALSE(h.tracker.get(41)->isTerminal());
 }
@@ -1532,7 +1524,7 @@ TEST(HyperliquidExecutorFullApi, ReplaceWithTheIdOfAnUnansweredSubmitIsRefusedBe
   EXPECT_EQ(h.statusesFor(41), (std::vector<OrderEventStatus>{OrderEventStatus::SUBMITTED,
                                                               OrderEventStatus::REPLACE_REJECTED}));
   const auto refused = h.eventsFor(41).back();
-  EXPECT_TRUE(refused.rejectReason.find("engine order id") != std::string::npos)
+  EXPECT_TRUE(refused.rejectReason.find("50 already names another order") != std::string::npos)
       << refused.rejectReason;
   EXPECT_EQ(h.executor->ledger()->findByCloid(cloid)->id, 41u);
   EXPECT_FALSE(h.tracker.get(41)->isTerminal());

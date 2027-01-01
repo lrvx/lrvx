@@ -175,14 +175,6 @@ class BybitExchangeConnector : public IExchangeConnector
   // reconnect re-subscribes everything from onOpen.
   void resubscribeBook(std::string_view symbolName);
 
-  // Tells the tracker, if there is one, what the private stream has said.
-  void tellTracker(const OrderEvent& ev, std::string_view exchangeOrderId,
-                   std::optional<OrderId> clientId);
-
-  // Tells the tracker of the event, then publishes it.
-  void publishPrivate(OrderEvent ev, std::string_view exchangeOrderId,
-                      std::optional<OrderId> clientId);
-
   // The public market-data client. Built by the constructor, released by
   // stop() and built again by the next start().
   std::unique_ptr<IWebSocketClient> makePublicClient() const;
@@ -234,8 +226,8 @@ class BybitExchangeConnector : public IExchangeConnector
   // (cumExecQty), the execution topic as a single fill. Publishing both booked
   // twice the quantity that actually traded, and the cumulative half left
   // OrderEvent::fillQty at zero. Both are the watermark's job; see
-  // FillWatermark.
-  FillWatermark _reportedFill;
+  // BasicFillWatermark. The key is the venue's orderId, which an amend keeps.
+  BasicFillWatermark<std::string> _reportedFill;
 
   InstrumentSpecTable _specs;
 

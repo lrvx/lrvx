@@ -397,9 +397,12 @@ class HyperliquidOrderExecutorT
   // Meanwhile a cancel of the old order goes by cloid, which names whichever
   // of the two is live, and a cancel of the replacement is REJECTED.
   //
-  // n.id must be a new engine order id. An id the tracker or ledger already
-  // holds, or a modify of an order whose previous modify is in flight or
-  // that has ended, is refused locally with REPLACE_REJECTED.
+  // n.id is a new engine order id or oldId itself, as Strategy::emitModify
+  // sends it: the replacement then goes on under the id of the old order. Any
+  // other id the tracker or ledger already holds, or a modify of an order whose
+  // previous modify is in flight or that has ended, is refused locally with
+  // REPLACE_REJECTED. n.quantity is what the new order is to work, not counting
+  // what the old one has filled.
   //
   // A carried-out modify ends the old order with exactly one REPLACED
   // (listeners get onOrderReplaced(old, new)). It is claimed when the replace
@@ -411,7 +414,10 @@ class HyperliquidOrderExecutorT
   // replacement can be cancelled from the listener that hears of it. No
   // SUBMITTED is published for the replacement; its events come from the user
   // stream. Late fills of the old order are published and raise its filled
-  // quantity in the tracker, where it stays REPLACED.
+  // quantity in the tracker, where it stays REPLACED. When the two share an
+  // engine id, the tracker's record under it is the replacement's from the
+  // REPLACED on, and a late fill of the old order goes out as PARTIALLY_FILLED
+  // and leaves the record alone.
   //
   // A refusal is REPLACE_REJECTED with the live order and n; the client-side
   // rate limit's is REJECTED_RATE_LIMIT on the live order. An oldId the
@@ -512,28 +518,38 @@ class HyperliquidOrderExecutorT
   // order wire and the cloid it was registered under.
   struct OrderLeg
   {
-    Order order;
+    HyperliquidLedgerOrder order;
     hl::action::OrderWire wire;
     std::string cloid;
+  };
+
+  // The order an engine id names and what the venue can be told of it by.
+  struct NamedOrder
+  {
+    HyperliquidLedgerOrder order;
+    std::optional<uint64_t> oid;
+    std::string cloid;  // empty when the venue knows the order by none
+    bool replaced{false};
   };
 
   // A cancel resolved against the tracker and the asset map.
   struct CancelTarget
   {
-    Order order;
+    HyperliquidLedgerOrder order;
     int asset{-1};
     std::optional<uint64_t> oid;
     std::string cloid;
     bool trigger{false};
+    bool modifying{false};  // a modify of the order was in flight
     TimeoutOrderTracker::Wait wait{};
   };
 
   // A modify on its way to the venue.
   struct ModifyRequest
   {
-    Order order;  // the one it replaces
-    Order replacement;
-    std::string cloid;            // empty when the venue knows the order by none
+    HyperliquidLedgerOrder order;  // the one it replaces
+    HyperliquidLedgerOrder replacement;
+    std::string cloid;            // empty for an order the ledger does not know
     std::optional<uint64_t> oid;  // of the replaced order
     std::string dex;
   };
@@ -663,18 +679,18 @@ class HyperliquidOrderExecutorT
                             const hl::OrderStatusResponse& answer);
   // The venue calls an order replaced by a modify canceled as well: until the
   // modify is settled, that status does not end the order.
-  bool mayBeReplaced(OrderId id, const std::string& status) const;
+  bool mayBeReplaced(OrderId key, const std::string& status) const;
   // Applies the venue's status of an oid that is the order's own.
-  void applyLostOrderStatus(const Order& order, const std::string& cloid,
+  void applyLostOrderStatus(const HyperliquidLedgerOrder& order, const std::string& cloid,
                             const hl::OrderWithStatus& found);
   // Whether a late answer about the order must not touch what its id names by
   // now: it ended REJECTED and the id was sent again under another cloid. By
   // the oid for an order the venue knows by no cloid. The caller holds the
   // order's turn.
-  bool idReused(OrderId id, const std::string& cloid,
+  bool idReused(OrderId key, const std::string& cloid,
                 std::optional<uint64_t> oid = std::nullopt) const;
-  // Which order an oid the venue shows under a modify's cloid belongs to: the
-  // replaced one, its replacement, or an earlier one. An order whose own oid is
+  // Which order an oid the venue shows under a modify's cloid belongs to, by its
+  // ledger key: the replaced one, its replacement, or an earlier one. An order whose own oid is
   // not known is told by its price and size; nullopt when both orders match.
   std::optional<OrderId> ownerOf(const ModifyRequest& modify, uint64_t oid,
                                  const hl::Decimal& limitPx, const hl::Decimal& origSz) const;
@@ -689,9 +705,9 @@ class HyperliquidOrderExecutorT
   // Nothing more is asked about the modify: the user stream or the order's own
   // end settles it.
   void leaveModifyOpen(const ModifyRequest& modify);
-  void publishFailedReplace(OrderId id);
+  void publishFailedReplace(OrderId key);
   // Completes the order in the ledger; a modify left open has failed then.
-  void complete(OrderId id);
+  void complete(OrderId key);
   // The answer to a modify was lost after it was sent: the replace stays
   // pending and the venue is asked about both orders.
   void onLostModifyAnswer(const ModifyRequest& modify, const std::string& error);
@@ -710,18 +726,21 @@ class HyperliquidOrderExecutorT
   std::vector<OrderLeg> registerLegs(std::vector<OrderLeg> legs);
   // Puts an order about to be sent into the ledger and the tracker, so a cancel
   // or a modify finds it before the answer; rejects it and returns false when
-  // either refuses. venueCloid is the cloid the venue knows it by, empty when
-  // the wire carries none.
-  bool registerOrder(const Order& order, const std::string& cloid, std::string_view venueCloid);
+  // either refuses. Sets the order's key. venueCloid is the cloid the venue knows
+  // it by, empty when the wire carries none.
+  bool registerOrder(HyperliquidLedgerOrder& order, const std::string& cloid,
+                     std::string_view venueCloid);
   // The answer to the order's own request names its oid.
-  void learnOwnOid(const Order& order, uint64_t oid);
-  // The venue's oid of an order: the tracker's exchange order id, or the
-  // one the ledger learnt since (from the user stream).
-  std::optional<uint64_t> venueOid(OrderId id, const std::string& exchangeOrderId) const;
+  void learnOwnOid(const HyperliquidLedgerOrder& order, uint64_t oid);
+  // nullopt for an id the tracker does not know.
+  std::optional<NamedOrder> named(OrderId id) const;
+  // The order an answer about `order` is reported on: the one that has replaced
+  // it since, when that one kept its engine id.
+  HyperliquidLedgerOrder namedNow(const HyperliquidLedgerOrder& order) const;
   void sendOrderAction(std::vector<OrderLeg> legs, hl::action::Grouping grouping);
   void onOrderAnswer(const std::vector<OrderLeg>& legs, const hl::Result<std::string>& raw);
   void onOrderStatus(const OrderLeg& leg, const hl::Json& status);
-  void sendTrailingStop(const Order& order);
+  void sendTrailingStop(const Order& submitted);
   void sendPlacePosTpsl(SymbolId symbol, Side positionSide, Price slTrigger, Price tpTrigger,
                         Quantity qty, OrderId slLocalId, OrderId tpLocalId);
   void sendSetLeverage(SymbolId symbol, int leverage, bool isCross, LeverageCallback onResult);
@@ -743,41 +762,44 @@ class HyperliquidOrderExecutorT
 
   // Whether a status event about the order may go out: claimed in the
   // ledger, or about an order the ledger does not know (see submitOrder).
-  bool mayPublish(OrderId id, OrderEventStatus status);
+  bool mayPublish(OrderId key, OrderEventStatus status);
   // The order's publishing turn in the ledger (HyperliquidOrderLedger::turn);
   // a wait that ran out is logged.
-  HyperliquidOrderLedger::Turn takeTurn(OrderId id);
+  HyperliquidOrderLedger::Turn takeTurn(OrderId key);
   // REJECTED for an order the ledger does not hold: a refusal before it was
   // registered. Claims nothing.
   void publishRejection(const Order& order, const std::string& reason);
   // REJECTED for an order registered in the ledger, claimed there.
-  void publishRegisteredRejection(const Order& order, const std::string& reason);
+  void publishRegisteredRejection(const HyperliquidLedgerOrder& order, const std::string& reason);
   // Ends a registered order the venue refused, or that never reached it.
-  void endRejected(const Order& order, const std::string& cloid, const std::string& reason);
+  void endRejected(const HyperliquidLedgerOrder& order, const std::string& cloid,
+                   const std::string& reason);
   // REJECTED_RATE_LIMIT. `live`: the refused request was a cancel or modify
   // of a live order (claimed when the ledger holds it), not a new order.
-  void publishRateLimited(const Order& order, bool live);
+  void publishRateLimited(const HyperliquidLedgerOrder& order, bool live);
   // A cancel the venue refused, or that never reached it: REJECTED on the
   // order the cancel targeted, as the simulator reports a cancel it cannot
   // carry out. The tracker is left alone, because the order is still live.
   // Not claimed (see submitOrder), and not published once the order has a
   // terminal status claimed.
-  void publishCancelRejected(const Order& order, const std::string& reason);
+  void publishCancelRejected(const HyperliquidLedgerOrder& order, const std::string& reason);
   // A modify the venue refused, or that never reached it: REPLACE_REJECTED
   // with the order it named and the replacement that was refused. Published
   // after the order's end as well: the replace needs an outcome of its own.
-  void publishReplaceRejected(const Order& order, const Order& newOrder, const std::string& reason);
+  void publishReplaceRejected(const HyperliquidLedgerOrder& order, const Order& newOrder,
+                              const std::string& reason);
   // The old order's REPLACED. publishReplaced publishes it unclaimed (an old
   // order the ledger never held); publishDueReplaced publishes it when the
   // ledger hands it over (takeReplace). The caller holds the old order's
   // turn, and the replacement's when it can.
   void publishReplaced(const Order& order, const Order& newOrder);
-  void publishDueReplaced(OrderId oldId);
+  void publishDueReplaced(const HyperliquidLedgerOrder& old);
   // A status event without a fill, claimed (mayPublish).
-  void publishStatus(const Order& order, OrderEventStatus status, const std::string& reason = {});
-  void publishFill(const Order& order, Quantity fillQty, Price fillPrice, Quantity cumulative,
-                   bool complete);
-  void publishUnpricedFill(const Order& order, Quantity filled);
+  void publishStatus(const HyperliquidLedgerOrder& order, OrderEventStatus status,
+                     const std::string& reason = {});
+  void publishFill(const HyperliquidLedgerOrder& order, Quantity fillQty, Price fillPrice,
+                   Quantity cumulative, bool complete);
+  void publishUnpricedFill(const HyperliquidLedgerOrder& order, Quantity filled);
 
   SymbolRegistry* _registry;
   OrderTracker* _orderTracker;
