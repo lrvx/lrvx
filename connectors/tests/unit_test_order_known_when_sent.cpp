@@ -535,24 +535,27 @@ TYPED_TEST(ReplaceKnownWhenSent, TheReplacementHoldsTheIdsTheVenueKnowsItBy)
   }
 }
 
-// The order is known under its new id, and an amend sent for the old one would
-// change it there.
-TEST(ReplaceKnownWhenSentBybit, AReplacedOrderIsNotReplacedAgain)
+// The order is known under its new id. Bybit would take an amend sent for the old
+// one and change it there.
+TYPED_TEST(ReplaceKnownWhenSent, AReplacedOrderIsNotReplacedAgain)
 {
   for (const OrderId newId : {OrderId{1}, OrderId{2}, OrderId{3}})
   {
     SCOPED_TRACE("new id " + std::to_string(newId));
-    Rig<BybitRoute> r;
+    Rig<TypeParam> r;
     r.submit(1);
     r.ex->replaceOrder(1, orderOf(r, 2, 60000.2, 0.02));
     ASSERT_TRUE(r.tracker.isActive(2));
     const auto first = r.tracker.get(1);
     const auto second = r.tracker.get(2);
     const std::size_t sent = r.venue.count();
+    const std::size_t published = r.drain().size();
 
     r.ex->replaceOrder(1, orderOf(r, newId, 60000.3, 0.03));
 
-    expectOnly(r.drain(), OrderEventStatus::REPLACE_REJECTED, 1, "unknown_order");
+    auto events = r.drain();
+    events.erase(events.begin(), events.begin() + static_cast<std::ptrdiff_t>(published));
+    expectOnly(events, OrderEventStatus::REPLACE_REJECTED, 1, "unknown_order");
     EXPECT_EQ(r.venue.count(), sent);
     expectSameEntry(r.tracker.get(1), first);
     expectSameEntry(r.tracker.get(2), second);
@@ -730,7 +733,7 @@ TYPED_TEST(ReplaceKnownWhenSent, AnOrderReplacedUnderItsOwnIdStaysLive)
               kept ? OrderEventStatus::PARTIALLY_FILLED : OrderEventStatus::SUBMITTED);
     EXPECT_EQ(state->filled, Quantity::fromDouble(kept ? 0.003 : 0.0));
     EXPECT_EQ(state->localOrder.price, Price::fromDouble(price));
-    EXPECT_EQ(state->localOrder.quantity, Quantity::fromDouble(quantity));
+    EXPECT_EQ(state->localOrder.quantity - state->filled, Quantity::fromDouble(quantity));
     EXPECT_EQ(state->exchangeOrderId, answered);
     EXPECT_EQ(r.tracker.totalOrderCount(), 1u);
     EXPECT_EQ(r.tracker.findLocalIdByExchangeOrderId(answered), std::make_optional<OrderId>(1));
@@ -816,8 +819,8 @@ TYPED_TEST(ReplaceKnownWhenSent, AReplaceWithATakenIdIsRefusedWithoutARequest)
   }
 }
 
-// An amend at Bybit changes the order itself, so what it has filled counts
-// towards the new size. A modify at Bitget places a new order.
+// An amend at Bybit changes the order itself, which keeps what it has filled. A
+// modify at Bitget places a new order. Either way 2 is left to fill.
 TYPED_TEST(ReplaceKnownWhenSent, OnlyAnAmendCarriesOverWhatWasFilled)
 {
   const bool kept = TypeParam::kKeepsClientIdOnReplace;
@@ -832,7 +835,7 @@ TYPED_TEST(ReplaceKnownWhenSent, OnlyAnAmendCarriesOverWhatWasFilled)
   ASSERT_TRUE(state.has_value());
   EXPECT_EQ(state->status, kept ? OrderEventStatus::PARTIALLY_FILLED : OrderEventStatus::SUBMITTED);
   EXPECT_EQ(state->filled, Quantity::fromDouble(kept ? 0.3 : 0.0));
-  EXPECT_EQ(state->localOrder.quantity, Quantity::fromDouble(2.0));
+  EXPECT_EQ(state->localOrder.quantity - state->filled, Quantity::fromDouble(2.0));
 }
 
 // ----- Bitget: leverage first, then the order -----

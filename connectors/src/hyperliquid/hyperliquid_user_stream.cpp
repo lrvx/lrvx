@@ -1183,7 +1183,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
       call(handlers.onForeignFill, f);
       return;
     }
-    const Order& order = held->order;
+    const HyperliquidLedgerOrder& order = held->order;
     const std::optional<Quantity> sz = f.sz.quantity();
     const std::optional<Price> px = f.px.price();
     if (!sz || !px)
@@ -1196,17 +1196,17 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
       return;
     }
     const std::optional<HyperliquidOrderLedger::Increment> inc =
-        ledger->onStreamFill(order.id, f.tid, *sz, *px);
+        ledger->onStreamFill(order.key, f.tid, *sz, *px);
     if (!inc)
     {
       return;
     }
     if (tracker)
     {
-      ledger->trackFills(*tracker, order.id);
+      ledger->trackFills(*tracker, order.key);
     }
     ensureSubmitted(order, f.time);
-    const bool filled = inc->complete && ledger->claimStatus(order.id, OrderEventStatus::FILLED);
+    const bool filled = inc->complete && ledger->claimStatus(order.key, OrderEventStatus::FILLED);
     OrderEvent ev;
     ev.status = filled ? OrderEventStatus::FILLED : OrderEventStatus::PARTIALLY_FILLED;
     ev.order = order;
@@ -1225,13 +1225,13 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
 
   // A replaced order's end is the replace the executor reported; the venue
   // calls it "canceled".
-  bool wasReplaced(OrderId id) const
+  bool wasReplaced(const HyperliquidLedgerOrder& order) const
   {
-    if (ledger->replaced(id))
+    if (ledger->replaced(order.key))
     {
       return true;
     }
-    return tracker && tracker->getStatus(id) == OrderEventStatus::REPLACED;
+    return tracker && tracker->getStatus(order.id) == OrderEventStatus::REPLACED;
   }
 
   bool trackerSaysEnded(OrderId id) const
@@ -1290,11 +1290,11 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
           {
             return ledger->find(u.order.cloid.value_or(std::string{}), u.order.oid);
           });
-      if (!held || wasReplaced(held->order.id))
+      if (!held || wasReplaced(held->order))
       {
         continue;
       }
-      const Order& order = held->order;
+      const HyperliquidLedgerOrder& order = held->order;
       const std::string& status = u.status;
       if (status == "open")
       {
@@ -1305,7 +1305,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
         // SUBMITTED is claimed before ACCEPTED: once ACCEPTED is claimed the
         // ledger refuses SUBMITTED.
         ensureSubmitted(order, u.statusTimestamp);
-        if (!ledger->claimStatus(order.id, OrderEventStatus::ACCEPTED))
+        if (!ledger->claimStatus(order.key, OrderEventStatus::ACCEPTED))
         {
           continue;
         }
@@ -1318,7 +1318,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
           continue;
         }
         ensureSubmitted(order, u.statusTimestamp);
-        if (!ledger->claimStatus(order.id, OrderEventStatus::TRIGGERED))
+        if (!ledger->claimStatus(order.key, OrderEventStatus::TRIGGERED))
         {
           continue;
         }
@@ -1359,22 +1359,22 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
     {
       return;
     }
-    const OrderId namedId = named->order.id;
+    const HyperliquidLedgerOrder& old = named->order;
     ledger->bindOid(cloid, oid);
     // The oid can be an earlier order's under the cloid, replaced before its
     // oid was heard.
     if (const auto owner = ledger->findByOid(oid); tracker && owner && tracker->exists(owner->id))
     {
-      ledger->trackOid(*tracker, owner->id, oid);
+      ledger->trackOid(*tracker, owner->key, oid);
     }
-    std::optional<HyperliquidOrderLedger::Replace> replace = ledger->takeReplace(namedId);
+    std::optional<HyperliquidOrderLedger::Replace> replace = ledger->takeReplace(old.key);
     if (!replace)
     {
       return;
     }
     if (tracker)
     {
-      ledger->trackReplacement(*tracker, namedId, replace->newOrder);
+      ledger->trackReplacement(*tracker, old.id, replace->newOrder.key);
     }
     if (replace->submitted)
     {
@@ -1391,11 +1391,11 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
     publish(std::move(ev));
   }
 
-  void terminate(const Order& order, OrderEventStatus status, const std::string& reason,
-                 int64_t statusMs)
+  void terminate(const HyperliquidLedgerOrder& order, OrderEventStatus status,
+                 const std::string& reason, int64_t statusMs)
   {
     ensureSubmitted(order, statusMs);
-    if (!ledger->claimStatus(order.id, status))
+    if (!ledger->claimStatus(order.key, status))
     {
       return;
     }
@@ -1403,11 +1403,11 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
     {
       if (status == OrderEventStatus::CANCELED)
       {
-        tracker->onCanceled(order.id);
+        ledger->trackCanceled(*tracker, order.key);
       }
       else
       {
-        tracker->onRejected(order.id, reason);
+        ledger->trackRejected(*tracker, order.key, reason);
       }
     }
     complete(order, statusMs);
@@ -1415,10 +1415,10 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
   }
 
   // The end of an order whose modify was left open says that it failed.
-  void complete(const Order& order, int64_t statusMs)
+  void complete(const HyperliquidLedgerOrder& order, int64_t statusMs)
   {
-    ledger->complete(order.id);
-    std::optional<HyperliquidOrderLedger::Replace> failed = ledger->takeFailedReplace(order.id);
+    ledger->complete(order.key);
+    std::optional<HyperliquidOrderLedger::Replace> failed = ledger->takeFailedReplace(order.key);
     if (!failed)
     {
       return;
@@ -1437,12 +1437,12 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
 
   // The executor claims and publishes the same order's events on its own
   // thread; holding the order's turn keeps the bus in claim order.
-  HyperliquidOrderLedger::Turn takeTurn(OrderId id)
+  HyperliquidOrderLedger::Turn takeTurn(const HyperliquidLedgerOrder& order)
   {
-    HyperliquidOrderLedger::Turn turn = ledger->turn(id);
+    HyperliquidOrderLedger::Turn turn = ledger->turn(order.key);
     if (!turn.held())
     {
-      logWarn("hyperliquid user stream: order " + std::to_string(id) +
+      logWarn("hyperliquid user stream: order " + std::to_string(order.id) +
               ": the executor held the order's publishing turn past the ledger's wait; its "
               "events go out without it and may reach the bus out of order");
     }
@@ -1452,7 +1452,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
   // An order with its turn held.
   struct Held
   {
-    Order order;
+    HyperliquidLedgerOrder order;
     HyperliquidOrderLedger::Turn turn;
   };
 
@@ -1462,12 +1462,12 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
   template <typename Look>
   std::optional<Held> hold(Look look)
   {
-    std::optional<Order> order = look();
+    std::optional<HyperliquidLedgerOrder> order = look();
     while (order)
     {
-      HyperliquidOrderLedger::Turn turn = takeTurn(order->id);
-      std::optional<Order> now = look();
-      if (now && now->id == order->id)
+      HyperliquidOrderLedger::Turn turn = takeTurn(*order);
+      std::optional<HyperliquidLedgerOrder> now = look();
+      if (now && now->key == order->key)
       {
         return Held{*now, std::move(turn)};
       }
@@ -1479,9 +1479,9 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
   // The stream can hear of an order before the executor has its answer, so
   // whichever side reports first publishes SUBMITTED; the ledger grants it
   // once.
-  void ensureSubmitted(const Order& order, int64_t statusMs)
+  void ensureSubmitted(const HyperliquidLedgerOrder& order, int64_t statusMs)
   {
-    if (ledger->claimStatus(order.id, OrderEventStatus::SUBMITTED))
+    if (ledger->claimStatus(order.key, OrderEventStatus::SUBMITTED))
     {
       publishStatus(order, OrderEventStatus::SUBMITTED, {}, statusMs);
     }
@@ -1524,7 +1524,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
             {
               return ledger->findByOid(c.oid);
             });
-        if (held && !wasReplaced(held->order.id))
+        if (held && !wasReplaced(held->order))
         {
           terminate(held->order, OrderEventStatus::CANCELED, "nonUserCancel", 0);
         }
