@@ -26,7 +26,25 @@ namespace
 
 using Plan = BitgetPlanRoute;
 
-const std::string kWhy = "The order has been triggered";
+const std::string kWhy = "notExistend";
+const std::string kHistory = "/api/v2/mix/order/orders-plan-history";
+
+// One plan order in the history of the venue.
+std::string past(const std::string& exchangeId, const std::string& more)
+{
+  return R"({"code":"00000","msg":"success","requestTime":1695806875837,"data":{"entrustedList":[)"
+         R"({"planType":"normal_plan","symbol":"BTCUSDT","orderId":")" +
+         exchangeId + R"(","clientOid":"1")" + more + R"(}],"endId":"123"}})";
+}
+
+std::size_t questions(Rig<Plan>& r)
+{
+  return r.venue.count(
+      [](const Request& q)
+      {
+        return q.isGet;
+      });
+}
 
 // Cancels order 1, which the venue knows as EX-1, and gives `text` as the answer.
 void cancelWith(Rig<Plan>& r, const std::string& text)
@@ -181,6 +199,151 @@ TEST(BitgetStopCancel, AnAnswerThatDoesNotNameTheStopIsNotACancel)
                "cancel rejected: the answer does not name the order");
     EXPECT_TRUE(r.tracker.isActive(1));
   }
+}
+
+TEST(BitgetStopCancel, TheVenueIsAskedWhatBecameOfAStopItDidNotCancel)
+{
+  Rig<Plan> r;
+  cancelWith(r, Plan::cancelAnswer("", Plan::refusal("EX-1", "1", kWhy)));
+
+  const auto asked = r.venue.requests(
+      [](const Request& q)
+      {
+        return q.isGet;
+      });
+  ASSERT_EQ(asked.size(), 1u);
+  EXPECT_EQ(asked[0].path, kHistory);
+  const std::map<std::string, std::string> query{{"symbol", "BTCUSDT"},
+                                                 {"productType", "USDT-FUTURES"},
+                                                 {"orderId", "EX-1"},
+                                                 {"planType", "normal_plan"}};
+  EXPECT_EQ(asked[0].query, query);
+}
+
+TEST(BitgetStopCancel, AStopThatHasTriggeredIsOver)
+{
+  const std::pair<std::string, std::string> ends[] = {
+      {R"(,"planStatus":"executed","executeOrderId":"123456")",
+       "cancel rejected: the order has triggered, the venue's order is 123456"},
+      {R"(,"planStatus":"executed","executeOrderId":"")",
+       "cancel rejected: the order has triggered"},
+      {R"(,"planStatus":"executed","executeOrderId":null)",
+       "cancel rejected: the order has triggered"},
+      {R"(,"planStatus":"fail_execute","executeOrderId":"")",
+       "cancel rejected: the order is over, it failed to trigger"},
+  };
+  // The answer that lists the refusal, one that is a refusal, and no answer.
+  const Reply refusals[] = {
+      answer(Plan::cancelAnswer("", Plan::refusal("EX-1", "1", kWhy))),
+      answer(R"({"code":"43025","msg":"Plan order does not exist","data":null})"),
+      error("Operation timed out"),
+  };
+  for (const auto& [end, text] : ends)
+  {
+    for (const auto& refusal : refusals)
+    {
+      SCOPED_TRACE(end + " / " + refusal.text);
+      Rig<Plan> r;
+      r.submit(1);
+      r.answerPath(kHistory, answer(past("EX-1", end)));
+      r.answerCancel(refusal);
+      r.ex->cancelOrder(1);
+
+      const auto events = r.drain();
+      ASSERT_EQ(events.size(), 1u);
+      EXPECT_EQ(events[0].status, OrderEventStatus::REJECTED);
+      EXPECT_EQ(events[0].order.id, 1u);
+      EXPECT_EQ(events[0].rejectReason, text);
+      EXPECT_FALSE(r.tracker.isActive(1));
+
+      // Another cancel hears the same.
+      r.ex->cancelOrder(1);
+      ASSERT_EQ(r.drain().size(), 2u);
+      EXPECT_EQ(r.drain()[1].rejectReason, text);
+      EXPECT_FALSE(r.tracker.isActive(1));
+    }
+  }
+}
+
+TEST(BitgetStopCancel, AStopThatIsCancelledAlreadyIsCancelled)
+{
+  Rig<Plan> r;
+  r.answerPath(kHistory, answer(past("EX-1", R"(,"planStatus":"cancelled")")));
+  cancelWith(r, Plan::cancelAnswer("", Plan::refusal("EX-1", "1", kWhy)));
+
+  EXPECT_TRUE(r.drain().empty());
+  EXPECT_EQ(r.tracker.getStatus(1), OrderEventStatus::CANCELED);
+}
+
+TEST(BitgetStopCancel, AStopTheVenueDoesNotCallOverStaysLive)
+{
+  const Reply answers[] = {
+      answer(Plan::listed({})),
+      answer(past("EX-7", R"(,"planStatus":"executed")")),
+      answer(past("EX-1", R"(,"planStatus":"live")")),
+      answer(past("EX-1", "")),
+      answer(R"({"code":"00000","msg":"success","data":{"entrustedList":null,"endId":null}})"),
+      answer(R"({"code":"40725","msg":"service return an error","data":null})"),
+      answer("<html>"),
+      error("HTTP 503: Service Unavailable"),
+  };
+  for (const auto& history : answers)
+  {
+    SCOPED_TRACE(history.text);
+    Rig<Plan> r;
+    r.answerPath(kHistory, history);
+    cancelWith(r, Plan::cancelAnswer("", Plan::refusal("EX-1", "1", kWhy)));
+
+    expectOnly(r.drain(), OrderEventStatus::REJECTED, 1, "cancel rejected: " + kWhy);
+    EXPECT_TRUE(r.tracker.isActive(1));
+    EXPECT_EQ(questions(r), 1u);
+
+    // It can be cancelled again.
+    r.answerCancel(answer(Plan::cancelled("EX-1", "1")));
+    r.ex->cancelOrder(1);
+    EXPECT_EQ(r.tracker.getStatus(1), OrderEventStatus::CANCELED);
+  }
+}
+
+TEST(BitgetStopCancel, AQuestionOverTheLimitLeavesTheStopLive)
+{
+  RateLimitConfig limit;
+  limit.capacity = 2;
+  limit.refillRate = 1;
+  limit.policy = RateLimitPolicy::REJECT;
+  Rig<Plan, WithRateLimit> r(std::move(limit));
+  r.submit(1);
+  r.answerPath(kHistory, answer(past("EX-1", R"(,"planStatus":"executed")")));
+  r.answerCancel(answer(Plan::cancelAnswer("", Plan::refusal("EX-1", "1", kWhy))));
+  r.ex->cancelOrder(1);
+
+  expectOnly(r.drain(), OrderEventStatus::REJECTED, 1, "cancel rejected: " + kWhy);
+  EXPECT_TRUE(r.tracker.isActive(1));
+  EXPECT_EQ(r.venue.count(
+                [](const Request& q)
+                {
+                  return q.isGet;
+                }),
+            0u);
+}
+
+TEST(BitgetStopCancel, TheVenueIsNotAskedWhenThereIsNoNeed)
+{
+  Rig<Plan> done;
+  cancelWith(done, Plan::cancelled("EX-1", "1"));
+  EXPECT_EQ(questions(done), 0u);
+
+  Rig<BitgetRoute> ordinary;
+  ordinary.submit(1);
+  ordinary.answerCancel(answer(BitgetRoute::refused()));
+  ordinary.ex->cancelOrder(1);
+  EXPECT_EQ(ordinary.drain().size(), 1u);
+  EXPECT_EQ(ordinary.venue.count(
+                [](const Request& q)
+                {
+                  return q.isGet;
+                }),
+            0u);
 }
 
 }  // namespace

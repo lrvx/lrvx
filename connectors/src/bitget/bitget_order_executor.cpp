@@ -268,6 +268,44 @@ VenueAck readPlanCancelAck(std::string_view resp, OrderId id, const OrderState& 
   return out;
 }
 
+// What orders-plan-history says became of the plan order with this id of the
+// venue. The status is empty when the answer does not have the order.
+struct PlanOrderEnd
+{
+  std::string status;
+  std::string triggeredOrderId;
+};
+
+PlanOrderEnd readPlanOrderEnd(std::string_view resp, std::string_view exchangeOrderId)
+{
+  PlanOrderEnd out;
+  simdjson::dom::parser parser;
+  simdjson::padded_string padded(resp);
+  simdjson::dom::array entries;
+  if (parser.parse(padded)["data"]["entrustedList"].get_array().get(entries))
+  {
+    return out;
+  }
+  for (auto entry : entries)
+  {
+    std::string_view text;
+    if (entry["orderId"].get_string().get(text) || text != exchangeOrderId)
+    {
+      continue;
+    }
+    if (!entry["planStatus"].get_string().get(text))
+    {
+      out.status = std::string(text);
+    }
+    if (!entry["executeOrderId"].get_string().get(text))
+    {
+      out.triggeredOrderId = std::string(text);
+    }
+    break;
+  }
+  return out;
+}
+
 bool isPlanOrder(OrderType type)
 {
   return type == OrderType::STOP_MARKET || type == OrderType::TAKE_PROFIT_MARKET ||
@@ -1036,15 +1074,79 @@ void BitgetOrderExecutorT<Policies>::sendCancelOrder(OrderId id)
                           else
                           {
                             _policies.timeout.clear(wait);
-                            refuseCancel(order, ack.reason);
+                            onCancelRefused(order, isPlan, ack.reason);
                           }
                         }),
                 guarded(_lifeline,
-                        [this, order = request.order, wait](std::string_view err)
+                        [this, isPlan, order = request.order, wait](std::string_view err)
                         {
                           _policies.timeout.clear(wait);
-                          refuseCancel(order, "transport error: " + std::string(err));
+                          onCancelRefused(order, isPlan, "transport error: " + std::string(err));
                         }));
+}
+
+template <typename Policies>
+void BitgetOrderExecutorT<Policies>::onCancelRefused(const OrderState& order, bool isPlan,
+                                                     const std::string& reason)
+{
+  const auto info = _registry->getSymbolInfo(order.localOrder.symbol);
+  if (!isPlan || order.exchangeOrderId.empty() || !info)
+  {
+    refuseCancel(order, reason);
+    return;
+  }
+
+  const auto refuse = [this, order, reason]
+  {
+    refuseCancel(order, reason);
+  };
+  _policies.rateLimit.gate(
+      order.localOrder.id,
+      [this, order, refuse,
+       query = "symbol=" + info->symbol + "&productType=" + _params.productType +
+               "&orderId=" + order.exchangeOrderId + "&planType=normal_plan"]
+      {
+        _client->get(
+            std::string(kPathPlanHistory), query,
+            guarded(_lifeline,
+                    [this, order, refuse](std::string_view resp)
+                    {
+                      const PlanOrderEnd end = readPlanOrderEnd(resp, order.exchangeOrderId);
+                      std::string what;
+                      if (end.status == "executed")
+                      {
+                        what = "the order has triggered";
+                        if (!end.triggeredOrderId.empty())
+                        {
+                          what += ", the venue's order is " + end.triggeredOrderId;
+                        }
+                      }
+                      else if (end.status == "fail_execute")
+                      {
+                        what = "the order is over, it failed to trigger";
+                      }
+                      else if (end.status != "cancelled")
+                      {
+                        refuse();
+                        return;
+                      }
+                      const OrderId id = order.localOrder.id;
+                      const bool isToTell =
+                          !what.empty() && _orderTracker->onCancelRefused(id, order.generation);
+                      _policies.timeout.clearPending(id);
+                      _orderTracker->onCanceled(id, order.generation);
+                      if (isToTell)
+                      {
+                        publishCancelRejected(order.localOrder, what);
+                      }
+                    }),
+            guarded(_lifeline,
+                    [refuse](std::string_view)
+                    {
+                      refuse();
+                    }));
+      },
+      refuse);
 }
 
 template <typename Policies>

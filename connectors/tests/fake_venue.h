@@ -1037,6 +1037,11 @@ class Rig
     const OrderId id = r.order();
     if (r.isGet)
     {
+      if (r.query.contains("orderId"))
+      {
+        // What became of a plan order that could not be cancelled.
+        return find(_paths, r.path).value_or(answer(BitgetPlanRoute::listed({})));
+      }
       const auto lookup = find(_lookups, id);
       return lookup ? (*lookup)(r) : later(error("HTTP 503: Service Unavailable"));
     }
