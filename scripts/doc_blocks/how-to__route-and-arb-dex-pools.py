@@ -27,14 +27,17 @@ def balances(weth_, usdc_):
 
 pool_address, base_vault, quote_vault = "pool", "vault0", "vault1"
 # Sales of 10 and 20 WETH in one second: only the order of the signatures tells
-# which came first. The fee of a sale is not in the vault when the next one comes.
+# which came first. Of the 0.25% fee of a sale, the protocol (12%) and fund (4%)
+# shares are set aside before the next one comes; the rest stays in the pool.
 vaults = [(10**21, 2 * 10**12)]
 moves = []
 for size in (10**19, 2 * 10**19):
     weth_, usdc_ = vaults[-1]
-    paid = size * 9975 // 10_000
+    fee = -(-size * 2500 // 10**6)
+    paid = size - fee
     got = usdc_ * paid // (weth_ + paid)
-    vaults.append((weth_ + paid, usdc_ - got))
+    kept = size - fee * 120_000 // 10**6 - fee * 40_000 // 10**6
+    vaults.append((weth_ + kept, usdc_ - got))
     moves.append(((weth_, usdc_), (weth_ + size, usdc_ - got)))
 sales = {name: {"blockTime": 5,
                 "transaction": {"message": {"accountKeys": ["user", "vault0", "vault1"]}},
@@ -78,6 +81,13 @@ def prices_are_weth_per_usdc():
     assert abs(1 / v2.spot_price - Decimal(70_000_000) / 18_000) < 1
 
 
+def ticks_matter_only_past_the_range():
+    small, large = "100000 USDC", "2000000 USDC"
+    assert str(pool.quote(small).out) == str(with_ticks.quote(small).out)
+    assert str(pool.quote(large).out) == "1199.298504904092913028 WETH"
+    assert str(with_ticks.quote(large).out) == "1103.723231793456950185 WETH"
+
+
 def replay_ends_where_the_chain_does():
     rows = rows_of(bt)
     assert len(rows) == 10
@@ -94,6 +104,8 @@ AFTER = {
     "r = dex.Router([uni, ray])": venues_rank_as_shown,
     "a = dex.arb(cheap, dear)": arb_is_the_one_shown,
     "pool.spot_price       # read from slot0() + liquidity()": prices_are_weth_per_usdc,
+    "with_ticks = dex.UniswapV3(usdc, weth, pool.sqrt_price, pool.liquidity,":
+        ticks_matter_only_past_the_range,
     "def rpc_at(block):": replay_ends_where_the_chain_does,
     "tape = dex.tape_from_solana(ray, signatures, rpc, vault0=base_vault, vault1=quote_vault)":
         solana_sales_are_in_order,

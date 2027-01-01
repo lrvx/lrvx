@@ -234,6 +234,56 @@ TEST(EngineClearing, ReducingFillRealizesPnlThroughTheClearingPool)
   EXPECT_EQ(i64(h.led.available(VENUE, USD)), i64(money(-200)));
 }
 
+// Long 1 at 100, sell 3 at 110: one contract makes 10, two open a short.
+TEST(EngineClearing, AFillThroughZeroRealizesOnlyTheClosedPart)
+{
+  Host h(perpCfg());
+  h.led.deposit(1, USD, money(10000));
+  h.placeOrder(100, 1, qty(1).raw(), px(100).raw());
+  h.clearing.updatePerpPosition(1, 100, true, qty(1).raw(), px(100).raw());
+
+  h.placeOrder(101, 1, qty(3).raw(), px(110).raw());
+  h.clearing.updatePerpPosition(1, 101, /*fillBuy*/ false, qty(3).raw(), px(110).raw());
+
+  EXPECT_EQ(h.clearing.positionQty(1), -qty(2).raw());
+  EXPECT_EQ(h.clearing.positionEntry(1).raw(), px(110).raw());
+  EXPECT_EQ(i64(h.clearing.totalPositionMargin()), i64(money(22)));
+  EXPECT_EQ(i64(h.led.reserved(1, USD)), i64(money(22)));
+  EXPECT_EQ(i64(h.led.available(1, USD)), i64(money(10010 - 22)));
+  EXPECT_EQ(i64(h.led.available(VENUE, USD)), i64(money(-10)));
+}
+
+// A price of 100.00 is 10000 on this symbol, not 100 * Price::Scale.
+TEST(EngineClearing, AClosedPartIsPricedInTheScaleOfTheSymbol)
+{
+  for (const bool forced : {true, false})
+  {
+    SCOPED_TRACE(forced ? "forced" : "a trade");
+    SymbolConfig c = perpCfg();
+    c.priceScale = 100;
+    Host h(c);
+    h.led.deposit(1, USD, money(10000));
+    h.placeOrder(100, 1, qty(3).raw(), 10000);
+    h.clearing.updatePerpPosition(1, 100, true, qty(3).raw(), 10000);
+
+    if (forced)
+    {
+      h.clearing.forceClose(1, Price::fromRaw(11000), qty(1).raw());
+    }
+    else
+    {
+      h.placeOrder(101, 1, qty(1).raw(), 11000);
+      h.clearing.updatePerpPosition(1, 101, /*fillBuy*/ false, qty(1).raw(), 11000);
+    }
+
+    EXPECT_EQ(h.clearing.positionQty(1), qty(2).raw());
+    EXPECT_EQ(i64(h.clearing.totalPositionMargin()), i64(money(20)));
+    EXPECT_EQ(i64(h.led.reserved(1, USD)), i64(money(20)));
+    EXPECT_EQ(i64(h.led.available(1, USD)), i64(money(10010 - 20)));
+    EXPECT_EQ(i64(h.led.available(VENUE, USD)), i64(money(-10)));
+  }
+}
+
 TEST(EngineClearing, OpenInterestIsTheLongSideAndUnrealizedFollowsTheSide)
 {
   Host h(perpCfg());

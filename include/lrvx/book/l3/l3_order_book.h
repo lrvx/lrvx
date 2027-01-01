@@ -253,14 +253,20 @@ class L3OrderBook
     return (idx != kInvalid && asks_[idx].used) ? asks_[idx].totalQuantity : Quantity{};
   }
 
-  void buildFromSnapshot(const L3Snapshot& snap) noexcept
+  // A snapshot with more than MaxOrders entries is refused with NoCapacity and
+  // leaves the book as it is. Of a repeated id the first entry counts.
+  [[nodiscard]] OrderStatus buildFromSnapshot(const L3Snapshot& snap) noexcept
   {
-    assert(snap.orders_.size() <= MaxOrders);
+    if (snap.orders_.size() > MaxOrders)
+    {
+      return OrderStatus::NoCapacity;
+    }
     reset();
     for (const auto& order : snap.orders_)
     {
       addOrder(order.id, order.price, order.quantity, order.side);
     }
+    return OrderStatus::Ok;
   }
 
   // Not noexcept: the snapshot is built by growing a vector, which allocates.

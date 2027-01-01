@@ -854,6 +854,8 @@ book and print outside the band; that breaching print stands, but it trips the
 same pause so subsequent trading halts (the exchange-style volatility
 interruption) -- a stop cascade that prints out of band trips it the same way.
 Before the first trade there is no reference price, so no band exists yet.
+A `luldHaltNs` that runs past the end of the clock pauses until an operator
+resumes trading.
 
 ### Market-maker features
 

@@ -106,11 +106,15 @@ class Tape:
         After a checkpoint the pool has the recorded reserves, see ``checkpoint()``. The
         starting mix grows or shrinks with them, by sqrt(reserve0 * reserve1), so that added
         or removed liquidity is no gain or loss in ``il``.
+
+        On a ``UniswapV3`` pool ``lp_value`` and ``il`` are None: what a position there is
+        worth depends on its price range, see ``LpPosition``.
         """
         work = self.pool.clone()
         t0, t1 = self.pool.token0, self.pool.token1
         b0 = work._c.balances()
         start0, start1 = t0.to_human(b0[0]), t1.to_human(b0[1])
+        ranged = _has_ranges(self.pool)
 
         rows = []
         events = ([("swap", *s) for s in self._swaps]
@@ -124,14 +128,17 @@ class Tape:
                 work._c.apply_swap(i, j, amt_wei)
                 bal = work._c.balances()
                 price = work.spot_price
-                r0h, r1h = t0.to_human(bal[0]), t1.to_human(bal[1])
-                with localcontext(_DEX_CTX):
-                    lp_value = r0h * price + r1h
-                    hodl = start0 * price + start1
-                    il = (lp_value / hodl - 1) if hodl > 0 else Decimal(0)
+                lp_value = il = None
+                if not ranged:
+                    r0h, r1h = t0.to_human(bal[0]), t1.to_human(bal[1])
+                    with localcontext(_DEX_CTX):
+                        whole = r0h * price + r1h
+                        hodl = start0 * price + start1
+                        lp_value = float(whole)
+                        il = float((whole / hodl - 1) if hodl > 0 else Decimal(0))
                 rows.append({"ts": ts, "price": float(price), "reserve0": int(bal[0]),
-                             "reserve1": int(bal[1]), "lp_value": float(lp_value),
-                             "il": float(il), "drift": False, "trade": True})
+                             "reserve1": int(bal[1]), "lp_value": lp_value,
+                             "il": il, "drift": False, "trade": True})
             else:
                 _, ts, r0, r1 = ev
                 bal = work._c.balances()
@@ -163,6 +170,14 @@ class Tape:
             return rows
 
 
+def _has_ranges(pool: Pool) -> bool:
+    """Whether a position in this pool covers a range of prices, as in Uniswap v3.
+
+    The balances of such a pool are its virtual reserves, far more than it holds.
+    """
+    return pool._c.sqrt_price() is not None
+
+
 class LpPosition:
     """A liquidity position pinned to its entry, tracked as the pool moves.
 
@@ -174,11 +189,30 @@ class LpPosition:
         pos = dex.LpPosition(pool, value="100000 USDC")   # a 100k-USDC-worth stake
         pool.swap("80000 USDC")                            # price moves
         pos.impermanent_loss()                             # < 0
+
+    A position in a ``UniswapV3`` pool covers a range of prices, and there ``lower`` and
+    ``upper`` are required: two prices of token0 in token1. ``value`` then gives the
+    liquidity of the position; without it that is the current liquidity of the pool.
+
+        pos = dex.LpPosition(v3_pool, value="100000 USDC", lower=1800, upper=2200)
+
+    Outside the range the amounts stop changing. Below it the position is all token0, so
+    its value still follows the price; above it the position is all token1, and its value
+    stays the same.
+
+    The fees a v3 position earns are not included.
     """
 
-    def __init__(self, pool: Pool, value=None):
+    def __init__(self, pool: Pool, value=None, *, lower=None, upper=None):
         self.pool = pool
         self._t0, self._t1 = pool.token0, pool.token1
+        self._range: Optional[Tuple[Decimal, Decimal]] = None  # sqrt of the two prices
+        if _has_ranges(pool):
+            self._enter_range(value, lower, upper)
+            return
+        if lower is not None or upper is not None:
+            raise ValueError(f"lower and upper are for a UniswapV3 pool; a position in a "
+                             f"{pool.venue} pool covers every price")
         r0, r1 = pool.reserves
         self._entry0, self._entry1 = r0.human, r1.human          # whole-pool reserves at entry
         self._entry_price = pool.spot_price
@@ -189,6 +223,36 @@ class LpPosition:
                 self.share = Decimal(1)
             else:
                 self.share = self._value_in_token1(value) / pool_value
+
+    def _enter_range(self, value, lower, upper) -> None:
+        """Snapshot a position that covers the prices from ``lower`` to ``upper``."""
+        if lower is None or upper is None:
+            raise ValueError("a position in a UniswapV3 pool needs lower and upper, the prices "
+                             f"of {self._t0.symbol} in {self._t1.symbol} that it covers")
+        with localcontext(_DEX_CTX):
+            low, high = Decimal(str(lower)), Decimal(str(upper))
+            if not (low.is_finite() and high.is_finite() and 0 < low < high):
+                raise ValueError(f"lower and upper must be prices with 0 < lower < upper, "
+                                 f"got {lower} and {upper}")
+            self._range = (low.sqrt(), high.sqrt())
+            # Liquidity for human amounts and prices: the raw one over sqrt(10^d0 * 10^d1).
+            if value is None:
+                unit = (Decimal(10) ** (self._t0.decimals + self._t1.decimals)).sqrt()
+                self._liquidity = Decimal(self.pool._c.liquidity()) / unit
+            else:
+                price = self.pool.spot_price
+                one0, one1 = self._amounts_in_range(price, Decimal(1))
+                self._liquidity = self._value_in_token1(value) / (one0 * price + one1)
+            self._entry0, self._entry1 = self._amounts_in_range(self.pool.spot_price,
+                                                                self._liquidity)
+        self.share = Decimal(1)  # the entry amounts are the position's own, not the pool's
+
+    def _amounts_in_range(self, price: Decimal, liquidity: Decimal) -> Tuple[Decimal, Decimal]:
+        """The token0 and token1 that ``liquidity`` over the range holds at ``price``."""
+        low, high = self._range
+        with localcontext(_DEX_CTX):
+            root = min(max(price.sqrt(), low), high)
+            return liquidity * (1 / root - 1 / high), liquidity * (root - low)
 
     def _value_in_token1(self, value) -> Decimal:
         """Coerce a stake to a token1-denominated human amount.
@@ -210,6 +274,11 @@ class LpPosition:
     def value(self, at: Optional[Pool] = None) -> Decimal:
         """Position value in token1 at the pool's current spot (or `at` a given pool state)."""
         p = at if at is not None else self.pool
+        if self._range is not None:
+            price = p.spot_price
+            amount0, amount1 = self._amounts_in_range(price, self._liquidity)
+            with localcontext(_DEX_CTX):
+                return amount0 * price + amount1
         r0, r1 = p.reserves
         with localcontext(_DEX_CTX):
             return (r0.human * p.spot_price + r1.human) * self.share

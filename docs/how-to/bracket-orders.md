@@ -61,6 +61,18 @@ filled in part included. It does nothing to a bracket that has ended.
 Before the exits are armed there is nothing to cancel under their ids:
 cancel the bracket or the entry.
 
+The state is `canceled` from the call on, but with a cancel latency the
+legs work until the cancel arrives, as on a real venue:
+
+- The exits stay tied together. What one of them trades still comes off
+  the other, and the one that closes the position cancels the other at
+  once. The bracket then ends as `tp_filled` or `stop_filled`.
+- An entry can still buy. If the exits were armed, they do not grow by
+  it. If they were not, they are not armed any more. Close what it
+  bought yourself.
+- A leg whose cancel was refused over the rate limit works on. Cancel it
+  by its order id: a second `cancel_bracket` does nothing.
+
 An entry that is rejected, cancelled or expired before the exits were
 armed ends the bracket as `canceled`. With the default arm mode that
 includes an entry that was filled in part: what it bought has no exits,
@@ -82,6 +94,20 @@ and they have not sold yet:
   smaller.
 - When the exits have closed everything the entry has bought so far,
   what is left of the entry is cancelled.
+
+The same holds while you replace an exit: a replace that is still on its
+way, or that waits for an outage to end, arrives with what is left by
+then. An exit that you move to a price that trades at once, from the
+event of a fill of the other exit, sells no more than what is left. If
+nothing is left, it is `CANCELED`.
+
+An exit can still be larger than what is open in these cases:
+
+- You made it larger yourself. It works with the size you asked for until
+  the entry or the other exit trades: then it is cut to what is open.
+- You closed a part of the position with an order of your own. The
+  bracket counts only its own three orders: make the exits smaller, or
+  cancel the bracket.
 
 ## OrderId derivation
 
@@ -121,6 +147,9 @@ order, the ids of exits that were never armed when the bracket ends.
   higher-level strategies.
 - One `bracket_id` names one bracket at a time. While a leg of the first
   is live, a second bracket under the same id is refused and the first
-  keeps its state. A fresh `bracket_id` per attempt is the simplest.
+  keeps its state. An entry that you replaced under a new id does not
+  count once the bracket is canceled before its exits were armed, even
+  if the cancel is still on the way. A fresh `bracket_id` per attempt is
+  the simplest.
 - Trailing-stop variant is filed as a follow-up — it needs trailing
   logic in the engine, not just composition.

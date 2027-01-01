@@ -5,8 +5,10 @@
 ## Install
 
 ```bash
-pip install lrvx "ccxt[pro]"
+pip install lrvx "ccxt>=4.4.100"
 ```
+
+Stops on some exchanges need a newer ccxt: [the table](ccxt-stops.md#which-exchange-takes-what) says which.
 
 ## Quick start
 
@@ -218,9 +220,10 @@ in one of three ways:
   is sent. If a cancel was remembered, `on_error` says that it was not sent.
   Check the account.
 
-A stop that your `order_params` sends as `stopLossPrice` or `takeProfitPrice` may
-be in a list that the broker does not know. Except on Binance and OKX, the search
-for one that is not found ends the third way.
+Some exchanges list a stop loss and a take-profit apart from other conditional
+orders, and ccxt does not say so. Where the broker does not know the lists of the
+exchange, the search for a stop or a take-profit that is not found ends the third
+way.
 
 The broker recognises its order by the `clientOrderId` that it sends with every
 placement on these exchanges:
@@ -298,15 +301,15 @@ symbol different quantities there. An equal order that you place by hand at that
 the one of the stop. If the exchange names the right one later, the broker goes on with that, and
 `on_error` says so when it has already reported a fill or the end of the wrong one.
 
-While a stop is open, an order the broker does not know, like the one the stop would place, waits
-until the exchange has said whether the stop has triggered: the broker calls `fetch_order` for the stop
-at once. If the stop is still open by the answer, and the exchange is one that does not name the order a
+While a stop is open, an order the broker does not know, like the one the stop would place, waits until
+the exchange has said whether the stop has triggered: the broker calls `fetch_order` for the stop at
+once. If the stop is still open by the answer, and the exchange is one that does not name the order a
 stop has placed (`htx`, `xt`, `kucoin` on spot), the broker asks once more `orders_check_delay` seconds
 later, since the answer may be older than the update. Where `fetch_order` finds no open stop (`bitget`,
-`blofin`, `deepcoin`, `derive`, `mexc`, `weex`, and any exchange without `fetch_order`), such an order
-waits `orders_check_delay` seconds for word on the stream. There a stop that triggers while the stream
-is down is not heard of either: it stays `ACCEPTED`, and its fill may reach the strategy with `order_id`
-0. Check the account after an outage.
+`blofin`, `deepcoin`, `derive`, `dydx`, `exmo`, `mexc`, `nado`, `pacifica`, `weex`, and any exchange
+without `fetch_order`), such an order waits `orders_check_delay` seconds for word on the stream. There a
+stop that triggers while the stream is down is not heard of either: it stays `ACCEPTED`, and its fill may
+reach the strategy with `order_id` 0. Check the account after an outage.
 
 If the order that a stop has placed is not found 30 seconds after `TRIGGERED`, `on_error` says so
 once. The stop stays tracked.
@@ -326,12 +329,9 @@ When a strategy emits a signal (via `self.market_buy(...)` etc.), the broker's s
 |-----------------------------|-----------------------------------------------------------------------------------|
 | `MARKET`                    | `create_market_<side>_order(sym, qty)`                                            |
 | `LIMIT`                     | `create_limit_<side>_order(sym, qty, price)`                                      |
-| `STOP_MARKET`               | `create_order(sym, "stop_market", side, qty, None, {"stopPrice": trigger})`       |
-| `STOP_LIMIT`                | `create_order(sym, "stop_limit", side, qty, limit, {"stopPrice": trigger})`       |
-| `TP_MARKET`                 | `create_order(sym, "take_profit_market", side, qty, None, {"stopPrice": ...})`    |
-| `TP_LIMIT`                  | `create_order(sym, "take_profit_limit", side, qty, limit, {"stopPrice": ...})`    |
-| `TRAILING_STOP` with `trailing_bps > 0` (`trailing_stop_percent`) | `create_order(sym, "trailing_stop_market", side, qty, None, {"callbackRate": bps/100})` |
-| `TRAILING_STOP` with `trailing_offset > 0` (`trailing_stop`) | `create_order(sym, "trailing_stop_market", side, qty, None, {"trailingDelta": offset})` |
+| `STOP_MARKET`, `STOP_LIMIT`, `TP_MARKET`, `TP_LIMIT` | `create_order(...)` with the type and the `params` that the exchange needs, see [below](#stops-on-each-exchange) |
+| `TRAILING_STOP` with `trailing_bps > 0` (`trailing_stop_percent`) | `create_order(sym, "market", side, qty, None, {"trailingPercent": bps/100})` |
+| `TRAILING_STOP` with `trailing_offset > 0` (`trailing_stop`) | `create_order(sym, "market", side, qty, None, {"trailingAmount": offset})` |
 | `CLOSE_POSITION`            | `create_order(sym, "market", side, qty, None, {"reduceOnly": True})`              |
 | `CANCEL`                    | `cancel_order(ccxt_id, ccxt_sym)` using the id and symbol tracked from the original signal |
 | `CANCEL` of a stop, take-profit or trailing order that has not triggered | the same with `{"trigger": True}` or `{"trailing": True}`, on the exchanges that keep such orders apart |
@@ -351,13 +351,17 @@ On the exchanges listed [above](#order-updates-and-fills) every placement also c
 
 A reduce-only order can shrink a position and never opens one the other way, so `close_position()` is safe to send while a stop on the same position may be filling. Spot exchanges refuse the parameter, and there the account cannot sell more than it holds. On a margin market where borrowing can turn a sale into a short, add the parameter your exchange uses in `order_params` (see [below](#subclassing-per-exchange)). An exchange refuses a post-only order that would trade at once: the strategy hears `REJECTED`, or `CANCELED` when the exchange accepts the order first.
 
-A `CANCEL` or `MODIFY` signal names an order id and nothing else, so the broker keeps the symbol, side and ccxt type of every order it places and sends those. The new price of a modify is the limit price; for a stop-market, take-profit-market or trailing order, which has none, it is the trigger and goes out as `edit_order(ccxt_id, ccxt_sym, type, side, new_qty, None, {"stopPrice": new_price})`. A stop-limit or take-profit-limit keeps its trigger: `{"stopPrice": <the original trigger>}` rides along with the new limit price. A stop-limit or take-profit-limit that has triggered is modified as the limit order it has placed. The modify of a stop that has not triggered is sent like that of an ordinary order, and Binance futures, Gate and OKX do not take it: `on_error` is called and the stop stays as it was. Cancel it and place a new one there. When the exchange answers an edit with a new order id, later cancels and modifies use it. An order stays post-only and reduce-only when it is modified: on exchanges where an edit sends the whole order again, the broker repeats the flags; on those that amend the order in place it leaves them out, since the order keeps them. Where ccxt edits by a cancel and a new order, the new one goes out with everything `order_params` returns for the new price and size, so a trailing stop keeps its distance too. The strategy keeps the same order id and hears nothing of the cancel. The edit that ccxt has for Bitget spot, Bitstamp and Foxbit replaces the order and has no field for post-only: there, cancel the order and place a new one; the broker logs a warning if you modify it. On Nado an edit of a partly filled order places nothing: the documentation of the exchange says that the new order is not placed when the old one was partly filled. `on_error` is called then, and the strategy hears `CANCELED`. A modify for an id the broker did not place, for one already cancelled, or for one whose placement has no answer yet, goes to `on_error`.
+A `CANCEL` or `MODIFY` signal names an order id and nothing else, so the broker keeps the symbol, side and ccxt type of every order it places and sends those. The new price of a modify is the limit price; for a stop-market or take-profit-market, which has none, it is the trigger. A stop-limit or take-profit-limit keeps its trigger. One that has triggered is modified as the limit order it has placed. A stop that has not triggered can be modified on [some exchanges](ccxt-stops.md#which-exchange-takes-what), and a trailing order on none: `on_error` is called and the order stays as it was. Cancel it and place a new one there. When the exchange answers an edit with a new order id, later cancels and modifies use it. An order stays post-only and reduce-only when it is modified: on exchanges where an edit sends the whole order again, the broker repeats the flags; on those that amend the order in place it leaves them out, since the order keeps them. Where ccxt edits by a cancel and a new order, the new one goes out with everything `order_params` returns for the new price and size. The strategy keeps the same order id and hears nothing of the cancel. The edit that ccxt has for Bitget spot, Bitstamp and Foxbit replaces the order and has no field for post-only: there, cancel the order and place a new one; the broker logs a warning if you modify it. On Nado an edit of a partly filled order places nothing: the documentation of the exchange says that the new order is not placed when the old one was partly filled. `on_error` is called then, and the strategy hears `CANCELED`. A modify for an id the broker did not place, for one already cancelled, or for one whose placement has no answer yet, goes to `on_error`.
 
 The broker sends one modify of an order at a time. If you call `modify_order` while an earlier modify or cancel of the same order has no answer yet, the new one waits for that answer. If several wait, only the last one is sent, so the order ends up at the price you asked for last. `cancel_order` never waits. It goes out at once, drops a modify that waits, and also cancels the order that a running modify puts in the place of the old one.
 
 `new_qty` of `modify_order` is the quantity left to work. If 0.4 of 1.0 is filled, `modify_order(id, price, 1.0)` leaves 1.0 to fill, 1.4 in all. Some exchanges count the filled part in the size of an order. By their documentation these are Binance futures, BitMEX, Bitvavo, BloFin, Bybit, Coinbase Advanced, CoinEx, Delta, Deribit, Gate, Kraken spot, Lighter and OKX. There the broker sends the filled quantity plus `new_qty`. On other exchanges it sends `new_qty` as it is.
 
-Stop, take-profit, and trailing parameter shapes differ across exchanges. The broker uses ccxt's unified-API defaults. If your exchange wants a different params dict (Binance futures uses `triggerPrice` instead of `stopPrice`, OKX uses `triggerPx`), subclass and override [`order_params`](#subclassing-per-exchange).
+### Stops on each exchange
+
+A stop is a different request on each exchange, and ccxt does not hide that: the trigger is `triggerPrice` on one, `stopLossPrice` or `takeProfitPrice` on another, and on a third ccxt drops it and sends an order that is filled at once. The broker knows the request for about sixty exchanges. A stop on Binance spot, for example, goes out as `create_order(sym, "market", side, qty, None, {"stopLossPrice": trigger})`. Where it knows of none that is right, it sends nothing, `on_error` gets the reason and the strategy hears `REJECTED`. [Stops and take-profits on each CCXT exchange](ccxt-stops.md) says which exchange takes what.
+
+`order_params` still gets and returns the trigger as `stopPrice`, and the distance of a trailing stop as `callbackRate` or `trailingDelta`. The broker writes them the way of the exchange afterwards. If you return the trigger under the exchange's own name (`triggerPx`, `slTriggerPx`, ...), the order goes out with your `params` as they are. Where ccxt is known to make another order of them, the broker [refuses it](ccxt-stops.md#send-it-your-own-way).
 
 Order types outside the table dispatch to `on_error(sym, UnsupportedOrderType(...))` and report `REJECTED` to the strategy. The exchange call is skipped.
 

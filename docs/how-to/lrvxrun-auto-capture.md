@@ -38,11 +38,20 @@ The `feed_ts_ns` setter is the only piece the engine wiring still has to drive â
 | `onOrderCanceled` | `OrderEventRecord` kind=cancel |
 | `onOrderRejected` | `OrderEventRecord` kind=reject (carries reason) |
 | `onOrderExpired` | `OrderEventRecord` kind=expire |
+| `onOrderReplaced` | `OrderEventRecord` kind=modify, one for each replacement |
 | `onOrderFilled` / `onOrderPartiallyFilled` | `FillRecord` (kind 12) |
 
-A captured signal's id is the id of the order it asks for, all 64 bits of it (`(subscriber id << 32) + n`), and every order event the listener writes carries that order id in `parent_signal_id`. A signal and the events of its order therefore join on `signalId64() == parent_signal_id == order_id`, and a later cancel or modify signal for the same order carries the same id. See [the format](../spec/lrvxrun.md).
+The other callbacks of the listener (pending cancel, pending trigger, triggered, a moved trailing stop, queue and market position, the replace requests, the on-chain ones) have no record in the format. `TraceExecutionListener` passes them to the inner listener like the rest and writes nothing.
 
-A captured stop, take-profit or trailing-stop signal carries its trigger in the record's payload (`{"trigger_price_raw":N}`, or `{"trailing_bps":N,"trailing_offset_raw":N}` for a trailing stop), the same payload a reproducibility bundle writes; the order events keep the order's limit price in `price_raw`.
+A modify record is about the new order: `order_id` is its id, and `price_raw` and `qty_raw` are its price and quantity. The price is the one a modify moves: the trigger of a stop-market, take-profit-market or trailing-stop order, the limit of any other. `parent_signal_id` is the id of the order that was replaced, which is the id of the modify signal.
+
+Every order event has the order's type in `order_type` and its post-only, reduce-only and ioc marks in `flags`, by the codes of [the format](../spec/lrvxrun.md). An order that closes the position is reduce-only there.
+
+A captured signal's id is the id of the order it asks for, all 64 bits of it (`(subscriber id << 32) + n`), and every order event the listener writes carries that order id in `parent_signal_id`, a modify record the id of the order it replaced. A signal and the events of its order therefore join on `signalId64() == parent_signal_id == order_id`, and a later cancel or modify signal for the same order carries the same id. See [the format](../spec/lrvxrun.md).
+
+A captured stop, take-profit or trailing-stop signal carries its trigger in the record's payload (`{"trigger_price_raw":N}`, or `{"trailing_bps":N,"trailing_offset_raw":N}` for a trailing stop), the same payload a reproducibility bundle writes; the order events other than a modify keep the order's limit price in `price_raw`.
+
+A record that cannot be written, on a full disk or after `close()`, is lost, and the signal or the order event goes on to the inner handler. The first loss of a recorder is one error in the log. After a full disk `close()` throws as well, because the trace is incomplete.
 
 A `nullptr` recorder pointer disables capture without removing the inner-handler delegation, so attaching the wrapper unconditionally during setup is safe.
 
@@ -65,13 +74,17 @@ import time
 
 import lrvx
 
-rec = lrvx.TraceRecorder(path="./run.lrvxrun", strategy_id="trend",
+started = time.time_ns()
+trace_path = f"./trend-{started}.lrvxrun"
+rec = lrvx.TraceRecorder(path=trace_path, strategy_id="trend",
                          strategy_hash="sha256:abc",
-                         run_started_ns=time.time_ns())
+                         run_started_ns=started)
 runner = lrvx.Runner(registry, on_signal=lambda sig: None)
 runner.attach_trace_recorder(rec)
 runner.set_trace_feed_ts_ns(trade.exchange_ts_ns)  # call once per tape event
 ```
+
+The start time gives a restarted strategy its own folder. Leave `overwrite=False` to protect earlier traces. Setting it to `True` removes the previous manifest and segments. The default `flush_every=1` flushes each record, so a stopped process leaves a readable trace. Larger values batch writes per segment and zero uses ordinary stream buffering. Both can lose buffered records on abrupt exit. See [keeping a run across restarts](lrvxrun.md#keeping-a-run-across-restarts).
 
 Pass `None` to detach. A threaded runner (`threaded=True`) records the same way: its strategies write from their own threads, and the recorder takes one record at a time. A record that cannot be written, on a full disk for example, is reported in the engine log at error level, once for a recorder, and the order goes on. `rec.close()` raises `RuntimeError` when the trace is not complete; see [when the disk is full](lrvxrun.md#when-the-disk-is-full) for what is left of it.
 

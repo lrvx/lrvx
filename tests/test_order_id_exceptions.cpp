@@ -909,6 +909,8 @@ struct Ledger
   // Taken, but no event has told of the order yet. Exact between two steps;
   // within one, some of these ids can be free again.
   std::set<OrderId> waiting;
+  // The replacements that are on their way, by the serial each one brings.
+  std::map<uint64_t, Order> coming;
   // Filled in this step: answers to late requests can follow.
   std::set<OrderId> filled;
   std::set<OrderId> refusedAfterFill;
@@ -961,7 +963,21 @@ struct Ledger
           }
         }
         break;
+      case OrderEventStatus::PENDING_CANCEL:
+      case OrderEventStatus::REPLACE_SUBMITTED:
+        // Of an order that is there, or of the one a replacement brings.
+        if (!coming.contains(serial))
+        {
+          expectHeld();
+          break;
+        }
+        EXPECT_EQ(coming.at(serial).id, id);
+        EXPECT_TRUE(disturbed || !live.contains(id));
+        EXPECT_TRUE(ev.status == OrderEventStatus::REPLACE_SUBMITTED ||
+                    lives[serial].mayBeCancelled);
+        break;
       case OrderEventStatus::REPLACE_REJECTED:
+        coming.erase(ev.newOrder.clientOrderId);
         if (ev.rejectReason == "late_replace_after_fill")
         {
           lateAnswer();
@@ -976,6 +992,7 @@ struct Ledger
         expectHeld();
         const OrderId newId = ev.newOrder.id;
         const uint64_t newSerial = ev.newOrder.clientOrderId;
+        coming.erase(newSerial);
         EXPECT_TRUE(disturbed || newId == id || !live.contains(newId));
         if (live.erase(id) > 0)
         {
@@ -1087,6 +1104,7 @@ struct RandomDesk : Simulator
   size_t refused = 0;
   size_t thrown = 0;
   size_t renamed = 0;
+  size_t chained = 0;
 
   explicit RandomDesk(uint32_t seed) : rng(seed)
   {
@@ -1155,6 +1173,13 @@ struct RandomDesk : Simulator
     else if (const Order* held = exec.findOrder(id))
     {
       ledger.lives[held->clientOrderId].mayBeCancelled = true;
+    }
+    else
+    {
+      for (const auto& [serial, order] : ledger.coming)
+      {
+        ledger.lives[serial].mayBeCancelled |= order.id == id;
+      }
     }
   }
 
@@ -1240,12 +1265,23 @@ struct RandomDesk : Simulator
     }
     else if (kind < 14)
     {
-      if (const std::optional<Order> old = exec.orderAsRequested(id); old && !isMoving(id))
+      std::optional<Order> old = exec.orderAsRequested(id);
+      for (const auto& [serial, order] : ledger.coming)
+      {
+        if (!old && order.id == id)
+        {
+          old = order;
+          ++chained;
+        }
+      }
+      if (old && !isMoving(id))
       {
         Order o = *old;
         o.id = pick(3) == 0 ? id : anyId();
         o.quantity = Quantity::fromDouble(1.0 + pick(4));
-        exec.replaceOrder(id, tagged(o));
+        o = tagged(o);
+        ledger.coming.emplace(o.clientOrderId, o);
+        exec.replaceOrder(id, o);
       }
     }
     else if (kind < 17)
@@ -1344,6 +1380,7 @@ TEST(OrderIdRandom, EveryIdNamesOneOrderAtATime)
   size_t renamed = 0;
   size_t pairs = 0;
   size_t brackets = 0;
+  size_t chained = 0;
   for (uint32_t seed = 0; seed < 500 && !testing::Test::HasFailure(); ++seed)
   {
     SCOPED_TRACE("seed " + std::to_string(seed));
@@ -1372,6 +1409,7 @@ TEST(OrderIdRandom, EveryIdNamesOneOrderAtATime)
     refused += desk.refused;
     thrown += desk.thrown;
     renamed += desk.renamed;
+    chained += desk.chained;
     pairs += desk.ledger.endedPairs.size();
   }
   if (testing::Test::HasFailure())
@@ -1381,6 +1419,7 @@ TEST(OrderIdRandom, EveryIdNamesOneOrderAtATime)
   EXPECT_GT(refused, 1000u);
   EXPECT_GT(thrown, 1000u);
   EXPECT_GT(renamed, 500u);
+  EXPECT_GT(chained, 500u);
   EXPECT_GT(pairs, 1000u);
   EXPECT_GT(brackets, 100u);
 }

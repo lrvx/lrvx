@@ -37,9 +37,15 @@ DEADLINE = 10.0
 
 # An exchange whose edit is a cancel and a new order, and one that has an edit
 # of its own and is in none of the tables of flags.
-REPLACES = dict(exchange_id="htx", edit_order="emulated")
+REPLACES = dict(exchange_id="aster", edit_order="emulated")
 AMENDS = dict(exchange_id="bybit", edit_order=True)
 both_ways = pytest.mark.parametrize("way", [REPLACES, AMENDS], ids=["replaced", "amended"])
+
+
+def stop_at(price, way):
+    """What a stop is modified with on the exchange that replaces, or amends."""
+    return {"stopLossPrice" if way is REPLACES else "triggerPrice": price}
+
 
 CANCELS = {
     "cancel_order": lambda strategy, oid: strategy.cancel_order(oid),
@@ -203,7 +209,7 @@ class OldForm(Listener):
 class Desk:
     """A broker over a HeldExchange with one strategy on two symbols."""
 
-    def __init__(self, exchange_id="htx", *, edit_order="emulated", market="swap",
+    def __init__(self, exchange_id="aster", *, edit_order="emulated", market="swap",
                  broker_class=CcxtBroker, exchange_class=HeldExchange,
                  strategy_class=Listener, **options):
         self.exchange = exchange_class(edit_order=edit_order, market=market)
@@ -254,7 +260,9 @@ class Desk:
         asked = len(self.exchange.sent("fetch"))
         self.exchange.drop_orders_stream()
         await self.settle()
-        self.errors.remove("ConnectionError: orders stream lost")
+        lost = "ConnectionError: orders stream lost"
+        assert lost in self.errors  # once per stream, and some have one per symbol
+        self.errors = [e for e in self.errors if e != lost]
         return self.asked()[asked:]
 
     def asked(self):
@@ -1959,8 +1967,8 @@ def test_an_edit_that_fails_leaves_the_order_as_it_was(way):
         # The refused trigger is not the one to go on from.
         new = await desk.modified(oid, 0.0, 0.7)
         size = 0.7 if way is REPLACES else 1.0  # with the 0.3 that are filled
-        assert x.sent("edit")[1] == ("100", BTC, "stop_market", "sell", size, None)
-        assert x.params[-1] == ("edit", "100", {"stopPrice": 95.0})
+        assert x.sent("edit")[1] == ("100", BTC, "market", "sell", size, None)
+        assert x.params[-1] == ("edit", "100", stop_at(95.0, way))
         assert desk.tracked() == {oid: new}
 
     play(script, **way)
@@ -2140,7 +2148,7 @@ def test_a_new_order_that_could_not_be_cancelled_can_still_be_modified_and_cance
         assert await desk.modified(oid, 93.0, 0.5) == "102"
         desk.strategy.cancel_order(oid)
         await desk.settle()
-        assert x.sent("edit")[1] == ("101", BTC, "stop_market", "sell", 0.5, None)
+        assert x.sent("edit")[1] == ("101", BTC, "market", "sell", 0.5, None)
         assert x.sent("cancel") == [("100", BTC), ("101", BTC), ("102", BTC)]
         assert desk.tracked() == {}
         assert desk.news() == [(oid, "CANCELED", 0.0, 0.0)]
@@ -2331,10 +2339,10 @@ def test_a_modify_waits_for_the_answer_to_the_one_before(way):
         first = await desk.modify(oid, 93.0, 0.9)
         await desk.modify_later(oid, 92.0, 0.8)
         new = await desk.carried_out(first)
-        assert x.sent("edit") == [("100", BTC, "stop_limit", "sell", 0.9, 93.0),
-                                  (new, BTC, "stop_limit", "sell", 0.8, 92.0)]
-        assert x.params[1:] == [("edit", "100", {"stopPrice": 95.0}),
-                                ("edit", new, {"stopPrice": 95.0})]
+        assert x.sent("edit") == [("100", BTC, "limit", "sell", 0.9, 93.0),
+                                  (new, BTC, "limit", "sell", 0.8, 92.0)]
+        assert x.params[1:] == [("edit", "100", stop_at(95.0, way)),
+                                ("edit", new, stop_at(95.0, way))]
         newer = await desk.carried_out(x.edits[1])
         assert desk.news() == []
         assert desk.tracked() == {oid: newer}
@@ -2429,8 +2437,9 @@ def test_a_waiting_modify_without_a_price_keeps_the_one_asked_for_last(waiting, 
             await desk.modify_later(oid, *modify)
         new = await desk.carried_out(first)
         await desk.carried_out(x.edits[1])
-        limit, trigger = ((price, None) if type_ == "limit" else (None, {"stopPrice": price}))
-        assert x.sent("edit")[1:] == [(new, BTC, type_, "sell", modifies[-1][1], limit)]
+        sent, limit, trigger = (("limit", price, None) if type_ == "limit"
+                                else ("market", None, stop_at(price, way)))
+        assert x.sent("edit")[1:] == [(new, BTC, sent, "sell", modifies[-1][1], limit)]
         assert x.params[-1] == ("edit", new, trigger)
 
     play(script, **way)
@@ -2449,8 +2458,8 @@ def test_a_modify_that_waited_for_one_that_failed_starts_from_the_order_as_it_wa
         assert desk.problems() == ["RequestTimeout: the edit"]
         assert desk.news() == [(oid, "PARTIALLY_FILLED", 0.2, 95.0)]
         size = 0.5 if way is REPLACES else 0.7  # with the 0.2 that are filled
-        assert x.sent("edit")[1:] == [("100", BTC, "stop_market", "sell", size, None)]
-        assert x.params[-1] == ("edit", "100", {"stopPrice": 95.0})
+        assert x.sent("edit")[1:] == [("100", BTC, "market", "sell", size, None)]
+        assert x.params[-1] == ("edit", "100", stop_at(95.0, way))
         last = await desk.carried_out(x.edits[1])
         assert desk.tracked() == {oid: last}
 
@@ -2470,7 +2479,7 @@ def test_a_second_modify_that_fails_leaves_the_order_as_the_first_made_it(way):
         assert desk.problems() == ["RequestTimeout: the edit"]
         assert desk.tracked() == {oid: new}
         await desk.modified(oid, 0.0, 0.7)
-        assert x.params[-1] == ("edit", new, {"stopPrice": 94.0})
+        assert x.params[-1] == ("edit", new, stop_at(94.0, way))
         assert desk.news() == []
 
     play(script, **way)
@@ -3216,16 +3225,17 @@ def test_a_dropped_modify_whose_task_is_cancelled_leaves_the_later_one():
 
 
 def _naming(asked):
-    """A broker for an exchange with a name of its own for the trigger and a
-    parameter of its own; `asked` gets what order_params was given."""
+    """A broker for an exchange with names of its own for the trigger and the
+    distance and a parameter of its own; `asked` gets what order_params was given."""
+    names = {"stopPrice": "triggerPx", "trailingDelta": "callbackSpread",
+             "callbackRate": "callbackRatio"}
+
     class Naming(CcxtBroker):
         def order_params(self, ccxt_sym, sig):
             asked.append((ccxt_sym, sig.order_id, sig.order_type, sig.side, sig.quantity,
                           sig.price, sig.trigger_price))
             params = super().order_params(ccxt_sym, sig)
-            if "stopPrice" in params:
-                params["triggerPrice"] = params.pop("stopPrice")
-            return {**params, "tdMode": "cross"}
+            return {**{names.get(k, k): v for k, v in params.items()}, "tdMode": "cross"}
     return Naming
 
 
@@ -3237,24 +3247,24 @@ ORDERS = {
         (102.0, 103.0), ({"postOnly": True}, {"postOnly": True})),
     "stop market": (
         lambda s: s.stop_market("sell", 95.0, 1.0, symbol=ETH), "stop_market", (96.0, 97.0),
-        (None, None), ({"triggerPrice": 96.0}, {"triggerPrice": 97.0})),
+        (None, None), ({"triggerPx": 96.0}, {"triggerPx": 97.0})),
     "stop limit": (
         lambda s: s.stop_limit("sell", 95.0, 94.0, 1.0, symbol=ETH), "stop_limit", (94.5, 93.5),
-        (94.5, 93.5), ({"triggerPrice": 95.0}, {"triggerPrice": 95.0})),
+        (94.5, 93.5), ({"triggerPx": 95.0}, {"triggerPx": 95.0})),
     "take-profit market": (
         lambda s: s.take_profit_market("sell", 120.0, 1.0, symbol=ETH), "take_profit_market",
-        (121.0, 122.0), (None, None), ({"triggerPrice": 121.0}, {"triggerPrice": 122.0})),
+        (121.0, 122.0), (None, None), ({"triggerPx": 121.0}, {"triggerPx": 122.0})),
     "take-profit limit": (
         lambda s: s.take_profit_limit("sell", 120.0, 119.0, 1.0, symbol=ETH), "take_profit_limit",
-        (119.5, 118.5), (119.5, 118.5), ({"triggerPrice": 120.0}, {"triggerPrice": 120.0})),
+        (119.5, 118.5), (119.5, 118.5), ({"triggerPx": 120.0}, {"triggerPx": 120.0})),
     "trailing stop": (
         lambda s: s.trailing_stop("sell", 5.0, 1.0, symbol=ETH), "trailing_stop_market",
-        (96.0, 97.0), (None, None), ({"trailingDelta": 5.0, "stopPrice": 96.0},
-                                     {"trailingDelta": 5.0, "stopPrice": 97.0})),
+        (96.0, 97.0), (None, None), ({"callbackSpread": 5.0, "stopPrice": 96.0},
+                                     {"callbackSpread": 5.0, "stopPrice": 97.0})),
     "trailing stop in percent": (
         lambda s: s.trailing_stop_percent("sell", 150, 1.0, symbol=ETH), "trailing_stop_market",
-        (96.0, 97.0), (None, None), ({"callbackRate": 1.5, "stopPrice": 96.0},
-                                     {"callbackRate": 1.5, "stopPrice": 97.0})),
+        (96.0, 97.0), (None, None), ({"callbackRatio": 1.5, "stopPrice": 96.0},
+                                     {"callbackRatio": 1.5, "stopPrice": 97.0})),
 }
 
 
@@ -3321,21 +3331,23 @@ def test_a_modify_without_a_price_keeps_the_trigger_of_the_last_one(way):
         oid = await desk.place(lambda s: s.stop_market("sell", 95.0, 1.0))
         await desk.modified(oid, 96.0, 0.5)
         await desk.modified(oid, 0.0, 0.4)
-        assert [c[2:] for c in x.sent("edit")] == [("stop_market", "sell", 0.5, None),
-                                                   ("stop_market", "sell", 0.4, None)]
-        assert [p[2] for p in x.params[1:]] == [{"stopPrice": 96.0}] * 2
+        assert [c[2:] for c in x.sent("edit")] == [("market", "sell", 0.5, None),
+                                                   ("market", "sell", 0.4, None)]
+        assert [p[2] for p in x.params[1:]] == [stop_at(96.0, way)] * 2
 
     play(script, **way)
 
 
 @both_ways
-@pytest.mark.parametrize("emit, price, params", [
-    (lambda s: s.limit_sell(101.0, 1.0), 101.0, None),
-    (lambda s: s.stop_limit("sell", 95.0, 101.0, 1.0), 101.0, {"stopPrice": 95.0}),
-    (lambda s: s.take_profit_limit("sell", 105.0, 101.0, 1.0), 101.0, {"stopPrice": 105.0}),
-    (lambda s: s.market_sell(1.0), None, None),
+@pytest.mark.parametrize("emit, price, replaced, amended", [
+    (lambda s: s.limit_sell(101.0, 1.0), 101.0, None, None),
+    (lambda s: s.stop_limit("sell", 95.0, 101.0, 1.0), 101.0,
+     {"stopLossPrice": 95.0}, {"triggerPrice": 95.0}),
+    (lambda s: s.take_profit_limit("sell", 105.0, 101.0, 1.0), 101.0,
+     {"takeProfitPrice": 105.0}, {"triggerPrice": 105.0}),
+    (lambda s: s.market_sell(1.0), None, None, None),
 ], ids=["limit", "stop limit", "take-profit limit", "market"])
-def test_a_modify_without_a_price_sends_the_last_one(emit, price, params, way):
+def test_a_modify_without_a_price_sends_the_last_one(emit, price, replaced, amended, way):
     async def script(desk):
         x = desk.exchange
         oid = await desk.place(emit)
@@ -3343,24 +3355,26 @@ def test_a_modify_without_a_price_sends_the_last_one(emit, price, params, way):
             await desk.modified(oid, new_price, qty)
         assert [edit[4:] for edit in x.sent("edit")] == [
             (0.9, price), (0.8, 96.0), (0.7, 96.0), (0.6, 96.0)]
-        assert [p for call, _, p in x.params if call == "edit"] == [params] * 4
+        assert [p for call, _, p in x.params if call == "edit"] == [
+            replaced if way is REPLACES else amended] * 4
 
     play(script, **way)
 
 
 @both_ways
 @pytest.mark.parametrize("emit, distance", [
-    (lambda s: s.trailing_stop("sell", 5.0, 1.0), {"trailingDelta": 5.0}),
-    (lambda s: s.trailing_stop_percent("sell", 150, 1.0), {"callbackRate": 1.5})],
+    (lambda s: s.trailing_stop("sell", 5.0, 1.0), {"callbackSpread": 5.0}),
+    (lambda s: s.trailing_stop_percent("sell", 150, 1.0), {"callbackRatio": 1.5})],
     ids=["offset", "percent"])
 def test_a_trailing_stop_that_never_had_a_trigger_gets_none(emit, distance, way):
     async def script(desk):
         x = desk.exchange
         oid = await desk.place(emit)
         await desk.modified(oid, 0.0, 0.5)
-        assert x.params[-1] == ("edit", "100", distance if way is REPLACES else None)
+        assert x.params[-1] == (
+            "edit", "100", {**distance, "tdMode": "cross"} if way is REPLACES else None)
 
-    play(script, **way)
+    play(script, **way, broker_class=_naming([]))
 
 
 def test_order_params_that_raises_on_a_modify_leaves_the_order_as_it_was():
@@ -3403,8 +3417,8 @@ def test_signals_made_by_hand_do_not_mislead_an_edit(way):
         change.order_id, change.new_price, change.new_quantity = 7, 96.0, 0.5
         desk.broker._on_signal(change)
         await desk.settle()
-        assert x.sent("edit") == [("100", BTC, "stop_market", "sell", 0.5, None)]
-        assert x.params[-1] == ("edit", "100", {"stopPrice": 96.0})
+        assert x.sent("edit") == [("100", BTC, "market", "sell", 0.5, None)]
+        assert x.params[-1] == ("edit", "100", stop_at(96.0, way))
         await desk.carried_out(x.edits[0])
 
     play(script, **way)
@@ -3450,11 +3464,11 @@ OWN_EDITS = [
     ("binance", "swap", None), ("bybit", "swap", None), ("bybit", "spot", None),
     ("okx", "swap", None), ("gate", "swap", None), ("bitget", "swap", None),
 ]
+EDITED = [(*row, order) for row in OWN_EDITS for order in ("limit", "stop_market")]
 
 
-@pytest.mark.parametrize("order", ["limit", "stop_market"])
-@pytest.mark.parametrize("name, market, flags", OWN_EDITS,
-                         ids=[f"{name} {market}" for name, market, _ in OWN_EDITS])
+@pytest.mark.parametrize("name, market, flags, order", EDITED,
+                         ids=[f"{name} {market}-{order}" for name, market, _, order in EDITED])
 def test_an_edit_of_the_exchange_gets_the_flags_of_the_tables_alone(name, market, flags, order):
     """The flags are the subclass's here: the signal asks for none."""
     asked = []
@@ -3462,6 +3476,11 @@ def test_an_edit_of_the_exchange_gets_the_flags_of_the_tables_alone(name, market
     class Adding(_naming(asked)):
         def order_params(self, ccxt_sym, sig):
             return {**super().order_params(ccxt_sym, sig), **BOTH, "timeInForce": "GTX"}
+
+        # A market stop in the words of the user is not placed on some of these.
+        async def _place_stop_market(self, sym, side, sig):
+            self._track_order(sym, sig, await self.exchange.create_order(
+                sym, "stop_market", side, sig.quantity, None, self._params_of(sym, sig)))
 
     async def script(desk):
         x = desk.exchange

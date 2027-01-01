@@ -57,6 +57,14 @@ reader = TraceReader("run.lrvxrun")
 print(reader.strategy_id, len(reader.read_all_signals()))
 ```
 
+## Keeping a run across restarts
+
+Use a fresh directory for each run. If it already contains `manifest.json` or any of the three segment files, `TraceRecorder` raises `RuntimeError` and leaves the old trace alone. To discard a previous run deliberately, pass `overwrite=True`. This removes the old manifest and all three known segment files, even for event types the next run never writes. Other files stay in place. Never point two writers at the same directory.
+
+By default, `flush_every=1` flushes each record to the operating system. If the process stops without closing, open the directory with `TraceReader` to recover complete records. For high-volume runs, `flush_every=1000` flushes each segment every thousand records. Zero leaves flushing to the stream buffer and `close()`. Larger batches and zero can lose the records still buffered when a process stops. A flush does not guarantee persistence through a power failure.
+
+The C++ options are `TraceRecorderOptions::overwrite` and `TraceRecorderOptions::flush_every`.
+
 ## Multi-symbol decisions
 
 A signal can carry several symbol ids. A pair-trade signal that goes long ETH and short BTC lists both. Like every write, this comes before `rec.close()`:
@@ -122,7 +130,7 @@ run.lrvxrun/
 
 ### When the disk is full
 
-A `write_*` call raises `RuntimeError` when its record does not get to the file, and so does every later one for the same file. Some records are still in memory when the call returns, so their loss shows up in `close()`, which raises the same error.
+A `write_*` call raises `RuntimeError` when its record does not get to the file, and so does every later one for the same file. With buffering enabled, a write failure can surface later in `close()`.
 
 What was written before that is not lost. `close()` cuts each file after its last whole record, and `TraceReader` reads the bundle as usual. It cannot tell that the trace is incomplete, only the error of `close()` does. If there is no room for `manifest.json` either, `close()` says so; free some space and call it again.
 

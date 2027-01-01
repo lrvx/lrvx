@@ -152,5 +152,41 @@ def test_a_dex_pool_refuses_a_token_into_itself():
         assert (pool.reserves[0].wei, pool.reserves[1].wei) == before
 
 
+
+def test_raydium_cp_keeps_the_liquidity_providers_share_of_the_fee() -> None:
+    # The example of issue 1057: 1,000,000 of each token (6 decimals), fee 0.25%.
+    pool = lrvx.AmmCurve.raydium_cp(10**12, 10**12, 2500)
+    pool.apply_swap(0, 1, 10**10)  # fee 25, protocol 3, fund 1 (in whole tokens)
+    assert pool.balances()[0] == 1009996000000
+    assert pool.amount_out(1, 0, 10**10) == 10073717658  # what the program gives
+
+    # With no protocol and fund shares the whole fee stays.
+    kept = lrvx.AmmCurve.raydium_cp(10**12, 10**12, 2500, protocol_fee_rate=0, fund_fee_rate=0)
+    kept.apply_swap(0, 1, 10**10)
+    assert kept.balances()[0] == 10**12 + 10**10
+
+    # The same pool through the dex class, with the shares as percentages.
+    tok = dex.Token("TOK", 6)
+    ray = dex.RaydiumCp(tok, USDC, reserves=("1_000_000 TOK", "1_000_000 USDC"))
+    ray.swap("10_000 TOK")
+    assert ray.reserves[0].wei == 1009996000000
+    zero = dex.RaydiumCp(tok, USDC, reserves=("1_000_000 TOK", "1_000_000 USDC"),
+                         protocol_fee="0%", fund_fee="0%")
+    zero.swap("10_000 TOK")
+    assert zero.reserves[0].wei == 10**12 + 10**10
+
+
+def test_raydium_cp_share_limits() -> None:
+    build = lrvx.AmmCurve.raydium_cp
+    for protocol, fund in ((0, 0), (1_000_000, 0), (500_000, 500_000)):
+        assert build(10**30, 10**30, 2500, protocol_fee_rate=protocol,
+                     fund_fee_rate=fund).amount_out(0, 1, 10**27) > 0
+    for protocol, fund in ((1_000_001, 0), (0, 1_000_001), (600_000, 400_001)):
+        with pytest.raises(ValueError, match=f"protocol_fee_rate is {protocol} and fund_fee_rate is {fund};"):
+            build(10**30, 10**30, 2500, protocol_fee_rate=protocol, fund_fee_rate=fund)
+    with pytest.raises(ValueError, match="shares of the trade fee"):
+        dex.RaydiumCp(WETH, USDC, reserves=("1 WETH", "1 USDC"), protocol_fee="60%", fund_fee="41%")
+
+
 if __name__ == "__main__":
     main()

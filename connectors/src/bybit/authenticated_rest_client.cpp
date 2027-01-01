@@ -27,22 +27,22 @@ AuthenticatedRestClient::AuthenticatedRestClient(std::string apiKey, std::string
 {
 }
 
-void AuthenticatedRestClient::post(std::string_view path, std::string_view body,
-                                   MoveOnlyFunction<void(std::string_view)> onSuccess,
-                                   MoveOnlyFunction<void(std::string_view)> onError)
+namespace
+{
+constexpr std::string_view kRecvWindow{"10000"};
+}
+
+AuthenticatedRestClient::Signed AuthenticatedRestClient::sign(std::string_view payload) const
 {
   using namespace std::chrono;
 
-  const auto ts = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-  char tsBuf[32];
-  const auto tsLen = std::snprintf(tsBuf, sizeof(tsBuf), "%lld", static_cast<long long>(ts));
-  const std::string_view tsStr{tsBuf, static_cast<std::size_t>(tsLen)};
-  constexpr std::string_view recv{"10000"};
+  Signed s;
+  s.timestamp =
+      std::to_string(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
 
   std::string toSign;
-  toSign.reserve(tsStr.size() + _apiKey.size() + recv.size() + body.size());
-  toSign.append(tsStr).append(_apiKey).append(recv);
-  toSign.append(body);
+  toSign.reserve(s.timestamp.size() + _apiKey.size() + kRecvWindow.size() + payload.size());
+  toSign.append(s.timestamp).append(_apiKey).append(kRecvWindow).append(payload);
 
   unsigned char hash[EVP_MAX_MD_SIZE];
   unsigned int hashLen = 0;
@@ -54,21 +54,36 @@ void AuthenticatedRestClient::post(std::string_view path, std::string_view body,
   {
     std::snprintf(hex + i * 2, 3, "%02x", hash[i]);
   }
-  hex[hashLen * 2] = '\0';
+  s.signature.assign(hex, hashLen * 2);
+  return s;
+}
 
-  std::vector<std::pair<std::string_view, std::string_view>> headers;
-  headers.reserve(6);
-  headers.emplace_back("Content-Type", "application/json");
-  headers.emplace_back("X-BAPI-API-KEY", _apiKey);
-  headers.emplace_back("X-BAPI-SIGN", std::string_view{hex, hashLen * 2});
-  headers.emplace_back("X-BAPI-SIGN-TYPE", "2");
-  headers.emplace_back("X-BAPI-TIMESTAMP", tsStr);
-  headers.emplace_back("X-BAPI-RECV-WINDOW", recv);
+std::vector<std::pair<std::string_view, std::string_view>> AuthenticatedRestClient::headers(
+    const Signed& s) const
+{
+  return {{"Content-Type", "application/json"}, {"X-BAPI-API-KEY", _apiKey},
+          {"X-BAPI-SIGN", s.signature},         {"X-BAPI-SIGN-TYPE", "2"},
+          {"X-BAPI-TIMESTAMP", s.timestamp},    {"X-BAPI-RECV-WINDOW", kRecvWindow}};
+}
 
+void AuthenticatedRestClient::post(std::string_view path, std::string_view body,
+                                   MoveOnlyFunction<void(std::string_view)> onSuccess,
+                                   MoveOnlyFunction<void(std::string_view)> onError)
+{
+  const Signed s = sign(body);
   std::string url = _endpoint;
   url.append(path);
+  _transport->post(url, body, headers(s), std::move(onSuccess), std::move(onError));
+}
 
-  _transport->post(url, body, headers, std::move(onSuccess), std::move(onError));
+void AuthenticatedRestClient::get(std::string_view path, std::string_view query,
+                                  MoveOnlyFunction<void(std::string_view)> onSuccess,
+                                  MoveOnlyFunction<void(std::string_view)> onError)
+{
+  const Signed s = sign(query);
+  std::string url = _endpoint;
+  url.append(path).append("?").append(query);
+  _transport->get(url, headers(s), std::move(onSuccess), std::move(onError));
 }
 
 }  // namespace lrvx

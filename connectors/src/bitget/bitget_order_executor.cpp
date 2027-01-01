@@ -10,21 +10,36 @@
 #include "lrvx-connectors/bitget/bitget_order_executor.h"
 #include "lrvx-connectors/bitget/authenticated_rest_client.h"
 #include "lrvx-connectors/execution/order_tif.h"
+#include "lrvx-connectors/execution/request_outcome.h"
+#include "lrvx-connectors/execution/venue_order_events.h"
 #include "lrvx-connectors/execution/venue_price.h"
 
 #include <lrvx/common.h>
 #include <lrvx/engine/symbol_registry.h>
 #include <lrvx/execution/events/order_event.h>
+#include <lrvx/execution/order_price_rule.h>
 #include <lrvx/execution/order_tracker.h>
 #include <lrvx/log/log.h>
+#include <lrvx/util/base/time.h>
 
 #include <simdjson.h>
+
+#include <algorithm>
+#include <array>
+#include <charconv>
 
 namespace lrvx
 {
 
 template <typename Policies>
-BitgetOrderExecutorT<Policies>::~BitgetOrderExecutorT() = default;
+BitgetOrderExecutorT<Policies>::~BitgetOrderExecutorT()
+{
+  // The search and the rate limiter send through the client, so they stop
+  // before the answers still on their way are cut off.
+  _sent.stop();
+  _policies.rateLimit.stop();
+  _lifeline->close();
+}
 
 static constexpr std::string_view kPathPlace = "/api/v2/mix/order/place-order";
 static constexpr std::string_view kPathPlan = "/api/v2/mix/order/place-plan-order";
@@ -34,6 +49,9 @@ static constexpr std::string_view kPathModify = "/api/v2/mix/order/modify-order"
 static constexpr std::string_view kPathSetLeverage = "/api/v2/mix/account/set-leverage";
 static constexpr std::string_view kPathPosTpsl = "/api/v2/mix/order/place-pos-tpsl";
 static constexpr std::string_view kPathModifyTpsl = "/api/v2/mix/order/modify-tpsl-order";
+static constexpr std::string_view kPathDetail = "/api/v2/mix/order/detail";
+static constexpr std::string_view kPathPlanPending = "/api/v2/mix/order/orders-plan-pending";
+static constexpr std::string_view kPathPlanHistory = "/api/v2/mix/order/orders-plan-history";
 
 // Prices are not rounded here at all. Bitget refuses a price with more digits
 // than the instrument quotes, so the digit count is a property of the
@@ -48,20 +66,20 @@ static constexpr std::string_view kPathModifyTpsl = "/api/v2/mix/order/modify-tp
 namespace
 {
 
-// Bitget answers {"code":"00000","msg":"success","data":...} on success and
-// another code with a msg on refusal. A body that is not that shape is
-// reported as a refusal too: the request's fate is then unknown, and saying
-// nothing was the one answer known to be wrong.
-struct BitgetAck
+// Codes that say neither yes nor no: a timeout or a failure inside the venue,
+// after which the order may be working.
+bool isOutcomeUnknown(std::string_view code)
 {
-  bool ok{false};
-  std::string reason;
-  std::string orderId;
-};
+  constexpr std::array<std::string_view, 4> kCodes{"40010", "40015", "40725", "45001"};
+  return std::find(kCodes.begin(), kCodes.end(), code) != kCodes.end();
+}
 
-BitgetAck readBitgetAck(std::string_view resp)
+// Bitget answers {"code":"00000","msg":"success","data":...} on success and
+// another code with a msg on refusal. A body that is not that shape says
+// nothing about the order.
+VenueAck readBitgetAck(std::string_view resp)
 {
-  BitgetAck out;
+  VenueAck out;
   simdjson::dom::parser parser;
   simdjson::padded_string padded(resp);
   auto parsed = parser.parse(padded);
@@ -77,15 +95,16 @@ BitgetAck readBitgetAck(std::string_view resp)
     out.reason = "response has no code: " + std::string(resp.substr(0, 200));
     return out;
   }
+  out.code = std::string(code);
   if (code != "00000")
   {
     std::string_view msg;
     (void)doc["msg"].get_string().get(msg);
-    out.reason = msg.empty() ? "code=" + std::string(code)
-                             : std::string(msg) + " (code=" + std::string(code) + ")";
+    out.reason = msg.empty() ? "code=" + out.code : std::string(msg) + " (code=" + out.code + ")";
+    out.outcome = isOutcomeUnknown(code) ? RequestOutcome::Unknown : RequestOutcome::Refused;
     return out;
   }
-  out.ok = true;
+  out.outcome = RequestOutcome::Accepted;
   auto data = doc["data"];
   std::string_view id;
   if (!data.error())
@@ -109,6 +128,113 @@ BitgetAck readBitgetAck(std::string_view resp)
     }
   }
   return out;
+}
+
+// Reads what order/detail (one order in data) and orders-plan-* (a list in
+// data.entrustedList, null when empty) say about one clientOid.
+OrderLookup readBitgetLookup(std::string_view resp, std::string_view clientOid)
+{
+  OrderLookup out;
+  const VenueAck ack = readBitgetAck(resp);
+  if (ack.code == "40109" || ack.code == "40768")
+  {
+    out.outcome = OrderLookup::Outcome::Absent;
+    return out;
+  }
+  if (!ack.accepted())
+  {
+    out.reason = ack.reason;
+    return out;
+  }
+  simdjson::dom::parser parser;
+  simdjson::padded_string padded(resp);
+  simdjson::dom::object data;
+  if (parser.parse(padded)["data"].get_object().get(data))
+  {
+    out.reason = "response has no data: " + std::string(resp.substr(0, 200));
+    return out;
+  }
+
+  const auto take = [&](simdjson::dom::element entry)
+  {
+    std::string_view text;
+    if (entry["clientOid"].get_string().get(text) || text != clientOid)
+    {
+      return;
+    }
+    int64_t createdMs = 0;
+    if (!entry["cTime"].get_string().get(text))
+    {
+      std::from_chars(text.data(), text.data() + text.size(), createdMs);
+    }
+    // The id may have been used before; the newest order is the one sent now.
+    if (out.outcome != OrderLookup::Outcome::Found || createdMs > out.createdMs)
+    {
+      out.outcome = OrderLookup::Outcome::Found;
+      out.createdMs = createdMs;
+      out.exchangeOrderId.clear();
+      if (!entry["orderId"].get_string().get(text))
+      {
+        out.exchangeOrderId = std::string(text);
+      }
+    }
+  };
+
+  simdjson::dom::element list;
+  if (data["entrustedList"].get(list))
+  {
+    take(data);
+  }
+  else
+  {
+    simdjson::dom::array entries;
+    if (list.is_null() || (!list.get_array().get(entries) && entries.size() == 0))
+    {
+      out.outcome = OrderLookup::Outcome::Absent;
+      return out;
+    }
+    for (auto entry : entries)
+    {
+      take(entry);
+    }
+  }
+  if (out.outcome != OrderLookup::Outcome::Found)
+  {
+    out.reason = "the venue answered with other orders";
+  }
+  return out;
+}
+
+// Names the order by the venue's id, or by the id it was sent with while the
+// venue's is not known.
+void appendOrderRef(std::string& body, OrderId id, const OrderState& state)
+{
+  if (!state.exchangeOrderId.empty())
+  {
+    body.append("\"orderId\":\"").append(state.exchangeOrderId).append("\"");
+    return;
+  }
+  body.append("\"clientOid\":\"")
+      .append(state.clientOrderId.empty() ? std::to_string(id) : state.clientOrderId)
+      .append("\"");
+}
+
+bool isPlanOrder(OrderType type)
+{
+  return type == OrderType::STOP_MARKET || type == OrderType::TAKE_PROFIT_MARKET ||
+         type == OrderType::STOP_LIMIT || type == OrderType::TAKE_PROFIT_LIMIT;
+}
+
+std::string lookupQuery(const SymbolInfo& info, const Bitget::Params& params,
+                        const std::string& clientOid)
+{
+  return "symbol=" + info.symbol + "&productType=" + params.productType + "&clientOid=" + clientOid;
+}
+
+std::vector<LookupRequest> planLookups(const std::string& query, std::string_view planType)
+{
+  const std::string full = query + "&planType=" + std::string(planType);
+  return {{std::string(kPathPlanPending), full}, {std::string(kPathPlanHistory), full}};
 }
 
 std::string_view bitgetForceToken(NormalizedTif tif)
@@ -185,6 +311,8 @@ const char* holdSideConflict(const Order& order, const Bitget::Params& params)
 // log line rather than an event; kNoOrderId only names that in the log.
 static constexpr OrderId kNoOrderId = 0;
 
+static constexpr const char* kRateLimited = "client-side rate limit";
+
 template <typename Policies>
 void BitgetOrderExecutorT<Policies>::setLeverage(const std::string& symbol, int leverage)
 {
@@ -202,7 +330,8 @@ void BitgetOrderExecutorT<Policies>::setLeverage(const std::string& symbol, int 
 }
 
 template <typename Policies>
-void BitgetOrderExecutorT<Policies>::sendSetLeverage(const std::string& symbol, int leverage)
+std::string BitgetOrderExecutorT<Policies>::setLeverageBody(const std::string& symbol,
+                                                            int leverage) const
 {
   std::string body;
   body.reserve(128);
@@ -218,13 +347,18 @@ void BitgetOrderExecutorT<Policies>::sendSetLeverage(const std::string& symbol, 
       .append("\"leverage\":\"")
       .append(std::to_string(leverage))
       .append("\"}");
+  return body;
+}
 
+template <typename Policies>
+void BitgetOrderExecutorT<Policies>::sendSetLeverage(const std::string& symbol, int leverage)
+{
   _client->post(
-      std::string(kPathSetLeverage), body,
+      std::string(kPathSetLeverage), setLeverageBody(symbol, leverage),
       [symbol, leverage](std::string_view resp)
       {
-        const BitgetAck ack = readBitgetAck(resp);
-        if (!ack.ok)
+        const VenueAck ack = readBitgetAck(resp);
+        if (!ack.accepted())
         {
           LRVX_LOG_ERROR("[BitgetOE] setLeverage failed for " << symbol << ": " << ack.reason);
         }
@@ -259,174 +393,158 @@ template <typename Policies>
 void BitgetOrderExecutorT<Policies>::sendSubmitOrderWithLeverage(const Order& order, int leverage,
                                                                  double slPrice, double tpPrice)
 {
-  auto info = _registry->getSymbolInfo(order.symbol);
-  if (!info)
+  // Everything that can refuse the order here comes before the leverage of the
+  // symbol is changed for it.
+  auto request = newOrderRequest(order, slPrice, tpPrice);
+  if (!request)
   {
-    LRVX_LOG_ERROR("[BitgetOE] submitOrderWithLeverage: unknown symbolId=" << order.symbol);
-    publishRejection(order, "unknown symbol");
     return;
   }
+  const auto sent = _sent.open(order, std::move(request->lookups));
+  if (!sent)
+  {
+    return;
+  }
+  hold(sent);
 
-  std::string levBody;
-  levBody.reserve(128);
-  levBody.append("{\"symbol\":\"")
-      .append(info->symbol)
-      .append("\",")
-      .append("\"productType\":\"")
-      .append(_params.productType)
-      .append("\",")
-      .append("\"marginCoin\":\"")
-      .append(_params.marginCoin)
-      .append("\",")
-      .append("\"leverage\":\"")
-      .append(std::to_string(leverage))
-      .append("\"}");
-
+  const auto refuse = [this, sent](const std::string& reason)
+  {
+    if (drop(sent))
+    {
+      _sent.settle(sent, {RequestOutcome::Refused, "", reason});
+    }
+  };
   _client->post(
-      std::string(kPathSetLeverage), levBody,
-      [this, order, leverage, slPrice, tpPrice](std::string_view resp)
-      {
-        const BitgetAck levAck = readBitgetAck(resp);
-        if (!levAck.ok)
-        {
-          LRVX_LOG_ERROR("[BitgetOE] setLeverage failed: " << levAck.reason);
-          publishRejection(order, "setLeverage failed: " + levAck.reason);
-          return;
-        }
-        LRVX_LOG_INFO("[BitgetOE] Leverage " << leverage << "x, submitting order");
-
-        if (slPrice <= 0 && tpPrice <= 0)
-        {
-          submitOrder(order);
-          return;
-        }
-
-        auto info2 = _registry->getSymbolInfo(order.symbol);
-        if (!info2)
-        {
-          publishRejection(order, "unknown symbol");
-          return;
-        }
-
-        if (order.type == OrderType::TRAILING_STOP || order.type == OrderType::ICEBERG)
-        {
-          publishRejection(order, "order type not implemented by this connector");
-          return;
-        }
-
-        bool isMarket = (order.type == OrderType::MARKET);
-        const NormalizedTif tif = normalizeTif(order.timeInForce, order.flags.postOnly);
-        if (!isMarket && tif == NormalizedTif::UNSUPPORTED)
-        {
-          publishRejection(order, "Bitget has no native good-till-date order");
-          return;
-        }
-        if (const char* offTick = venue_price::offTickReason(order, *info2))
-        {
-          publishRejection(order, offTick);
-          return;
-        }
-        if (const char* offLot = venue_price::offLotReason(order, *info2))
-        {
-          publishRejection(order, offLot);
-          return;
-        }
-        if (const char* conflict = holdSideConflict(order, _params))
-        {
-          publishRejection(order, conflict);
-          return;
-        }
-        const Price slPx = slPrice > 0 ? Price::fromDouble(slPrice) : Price{};
-        const Price tpPx = tpPrice > 0 ? Price::fromDouble(tpPrice) : Price{};
-        if (venue_price::isOffTick(slPx, *info2) || venue_price::isOffTick(tpPx, *info2))
-        {
-          publishRejection(order, kRejectTriggerOffTick);
-          return;
-        }
-
-        std::string body;
-        body.reserve(384);
-        body.append("{\"symbol\":\"")
-            .append(info2->symbol)
-            .append("\",")
-            .append("\"productType\":\"")
-            .append(_params.productType)
-            .append("\",")
-            .append("\"marginMode\":\"")
-            .append(_params.marginMode)
-            .append("\",")
-            .append("\"marginCoin\":\"")
-            .append(_params.marginCoin)
-            .append("\",")
-            .append("\"size\":\"")
-            .append(order.quantity.toString())
-            .append("\",");
-
-        if (!isMarket)
-        {
-          body.append("\"price\":\"").append(venue_price::wireDecimal(order.price)).append("\",");
-        }
-
-        appendDirection(body, order, _params);
-
-        body.append("\"orderType\":\"").append(isMarket ? "market" : "limit").append("\",");
-
-        if (!isMarket)
-        {
-          body.append("\"force\":\"").append(bitgetForceToken(tif)).append("\",");
-        }
-
-        if (slPrice > 0)
-        {
-          body.append("\"presetStopLossPrice\":\"")
-              .append(venue_price::wireDecimal(slPx))
-              .append("\",");
-        }
-        if (tpPrice > 0)
-        {
-          body.append("\"presetStopSurplusPrice\":\"")
-              .append(venue_price::wireDecimal(tpPx))
-              .append("\",");
-        }
-
-        body.append("\"clientOid\":\"").append(std::to_string(order.id)).append("\"}");
-
-        _policies.timeout.trackSubmit(order.id);
-
-        _client->post(
-            std::string(kPathPlace), body,
-            [this, order](std::string_view resp2)
-            {
-              _policies.timeout.clearPending(order.id);
-              const BitgetAck ack = readBitgetAck(resp2);
-              if (!ack.ok)
+      std::string(kPathSetLeverage),
+      setLeverageBody(_registry->getSymbolInfo(order.symbol)->symbol, leverage),
+      guarded(_lifeline,
+              [this, sent, refuse, leverage, path = request->path,
+               body = std::move(request->body)](std::string_view resp)
               {
-                LRVX_LOG_ERROR("[BitgetOE] submitOrder failed: " << ack.reason);
-                publishRejection(order, ack.reason);
-                return;
-              }
-              _orderTracker->onSubmitted(order, ack.orderId);
-            },
-            [this, order](std::string_view err2)
-            {
-              _policies.timeout.clearPending(order.id);
-              std::string msg(err2);
-              LRVX_LOG_ERROR("[BitgetOE] submitOrder transport: " << msg);
-              publishRejection(order, msg);
-            });
-      },
-      [this, order](std::string_view err)
-      {
-        std::string msg(err);
-        LRVX_LOG_ERROR("[BitgetOE] setLeverage transport: " << msg);
-        publishRejection(order, "setLeverage transport: " + msg);
-      });
+                const VenueAck ack = readBitgetAck(resp);
+                if (!ack.accepted())
+                {
+                  refuse("setLeverage failed: " + ack.reason);
+                  return;
+                }
+                LRVX_LOG_INFO("[BitgetOE] Leverage " << leverage << "x, submitting order");
+                // The order is a request of its own against the same budget.
+                _policies.rateLimit.gate(
+                    sent->order.id,
+                    [this, sent, path, body]
+                    {
+                      sendHeld(sent, path, body);
+                    },
+                    [this, sent]
+                    {
+                      if (drop(sent) &&
+                          _orderTracker->onRejected(sent->order.id, kRateLimited, sent->openedAt))
+                      {
+                        publishRateLimited(sent->order);
+                      }
+                    });
+              }),
+      guarded(_lifeline,
+              [refuse](std::string_view err)
+              {
+                refuse("setLeverage transport: " + std::string(err));
+              }));
+}
+
+template <typename Policies>
+void BitgetOrderExecutorT<Policies>::hold(const std::shared_ptr<SentOrder>& sent)
+{
+  std::lock_guard lock(_heldMutex);
+  _held[sent->order.id] = {.sent = sent};
+}
+
+template <typename Policies>
+bool BitgetOrderExecutorT<Policies>::drop(const std::shared_ptr<SentOrder>& sent)
+{
+  std::lock_guard lock(_heldMutex);
+  const auto it = _held.find(sent->order.id);
+  if (it == _held.end() || it->second.sent != sent)
+  {
+    return false;
+  }
+  _held.erase(it);
+  return true;
+}
+
+template <typename Policies>
+void BitgetOrderExecutorT<Policies>::sendHeld(const std::shared_ptr<SentOrder>& sent,
+                                              const std::string& path, const std::string& body)
+{
+  const OrderId id = sent->order.id;
+  {
+    std::lock_guard lock(_heldMutex);
+    const auto it = _held.find(id);
+    if (it == _held.end() || it->second.sent != sent)
+    {
+      return;
+    }
+    it->second.isLeaving = true;
+  }
+
+  place(sent, path, body);
+
+  bool isCancelled = false;
+  {
+    std::lock_guard lock(_heldMutex);
+    const auto it = _held.find(id);
+    // An order refused by now has freed its id, and another may be held under it.
+    if (it != _held.end() && it->second.sent == sent)
+    {
+      isCancelled = it->second.isCancelled;
+      _held.erase(it);
+    }
+  }
+  if (isCancelled)
+  {
+    cancelOrder(id);
+  }
+}
+
+template <typename Policies>
+bool BitgetOrderExecutorT<Policies>::isHeld(OrderId id)
+{
+  std::lock_guard lock(_heldMutex);
+  return _held.contains(id);
+}
+
+template <typename Policies>
+bool BitgetOrderExecutorT<Policies>::cancelHeld(OrderId id)
+{
+  std::shared_ptr<SentOrder> sent;
+  {
+    std::lock_guard lock(_heldMutex);
+    const auto it = _held.find(id);
+    if (it == _held.end())
+    {
+      return false;
+    }
+    if (it->second.isLeaving)
+    {
+      it->second.isCancelled = true;
+      return true;
+    }
+    sent = std::move(it->second.sent);
+    _held.erase(it);
+  }
+  if (_orderTracker->onCanceled(id) && _orderBus)
+  {
+    OrderEvent ev;
+    ev.status = OrderEventStatus::CANCELED;
+    ev.order = sent->order;
+    _orderBus->publish(std::move(ev));
+  }
+  return true;
 }
 
 template <typename Policies>
 void BitgetOrderExecutorT<Policies>::publishRejection(const Order& order, const std::string& reason)
 {
-  _orderTracker->onRejected(order.id, reason);
+  LRVX_LOG_ERROR("[BitgetOE] " << reason << " (orderId=" << order.id << ")");
   if (_orderBus)
   {
     OrderEvent ev;
@@ -469,11 +587,25 @@ void BitgetOrderExecutorT<Policies>::publishReplaceRejected(const Order& order,
   }
 }
 
-// A client-side rate-limit rejection never reached the venue and left no
-// trace anywhere -- the tracker (if any record existed) kept reporting the
-// order active with no signal that a cancel or replace silently never left
-// the process. Deliberately does not touch OrderTracker: unlike
-// publishRejection, there was no submission attempt to mark rejected.
+template <typename Policies>
+void BitgetOrderExecutorT<Policies>::publishReplaced(const Order& order, const Order& newOrder)
+{
+  LRVX_LOG_INFO("[BitgetOE] replaced (orderId=" << order.id << ", newOrderId=" << newOrder.id
+                                                << ")");
+  if (_orderBus)
+  {
+    OrderEvent ev;
+    ev.status = OrderEventStatus::REPLACED;
+    ev.order = order;
+    ev.newOrder = newOrder;
+    ev.publishNs = nowMonoNanos();
+    _orderBus->publish(std::move(ev));
+  }
+}
+
+// The request never left the process. The tracker is left alone: a cancel or a
+// replace leaves its order as it was, and a new order is not in it yet, but for
+// one that waited for its leverage.
 template <typename Policies>
 void BitgetOrderExecutorT<Policies>::publishRateLimited(const Order& order)
 {
@@ -482,7 +614,7 @@ void BitgetOrderExecutorT<Policies>::publishRateLimited(const Order& order)
     OrderEvent ev;
     ev.status = OrderEventStatus::REJECTED_RATE_LIMIT;
     ev.order = order;
-    ev.rejectReason = "client-side rate limit";
+    ev.rejectReason = kRateLimited;
     _orderBus->publish(std::move(ev));
   }
 }
@@ -505,12 +637,26 @@ void BitgetOrderExecutorT<Policies>::submitOrder(const Order& order)
 template <typename Policies>
 void BitgetOrderExecutorT<Policies>::sendSubmitOrder(const Order& order)
 {
+  auto request = newOrderRequest(order);
+  if (!request)
+  {
+    return;
+  }
+  if (const auto sent = _sent.open(order, std::move(request->lookups)))
+  {
+    place(sent, request->path, request->body);
+  }
+}
+
+template <typename Policies>
+std::optional<typename BitgetOrderExecutorT<Policies>::NewOrderRequest>
+BitgetOrderExecutorT<Policies>::newOrderRequest(const Order& order, double slPrice, double tpPrice)
+{
   auto info = _registry->getSymbolInfo(order.symbol);
   if (!info)
   {
-    LRVX_LOG_ERROR("[BitgetOE] submitOrder: unknown symbolId=" << order.symbol);
     publishRejection(order, "unknown symbol");
-    return;
+    return std::nullopt;
   }
 
   // The simulator's tick rule, when the tick is known: refused here with its
@@ -518,38 +664,38 @@ void BitgetOrderExecutorT<Policies>::sendSubmitOrder(const Order& order)
   if (const char* offTick = venue_price::offTickReason(order, *info))
   {
     publishRejection(order, offTick);
-    return;
+    return std::nullopt;
   }
   if (const char* offLot = venue_price::offLotReason(order, *info))
   {
     publishRejection(order, offLot);
-    return;
+    return std::nullopt;
   }
   if (const char* conflict = holdSideConflict(order, _params))
   {
     publishRejection(order, conflict);
-    return;
+    return std::nullopt;
   }
 
-  bool isPlan =
-      (order.type == OrderType::STOP_MARKET || order.type == OrderType::TAKE_PROFIT_MARKET ||
-       order.type == OrderType::STOP_LIMIT || order.type == OrderType::TAKE_PROFIT_LIMIT);
-
-  if (isPlan)
+  if (isPlanOrder(order.type))
   {
-    submitPlanOrder(order, *info);
-    return;
+    if (slPrice > 0 || tpPrice > 0)
+    {
+      publishRejection(order, "a conditional order cannot carry a preset stop-loss or take-profit");
+      return std::nullopt;
+    }
+    return planOrderRequest(order, *info);
   }
 
   if (order.type == OrderType::TRAILING_STOP)
   {
     publishRejection(order, "Bitget trailing stop is not implemented by this connector");
-    return;
+    return std::nullopt;
   }
   if (order.type == OrderType::ICEBERG)
   {
     publishRejection(order, "Bitget iceberg (visible-quantity) orders are not implemented");
-    return;
+    return std::nullopt;
   }
 
   bool isMarket = (order.type == OrderType::MARKET);
@@ -558,11 +704,19 @@ void BitgetOrderExecutorT<Policies>::sendSubmitOrder(const Order& order)
   if (!isMarket && tif == NormalizedTif::UNSUPPORTED)
   {
     publishRejection(order, "Bitget has no native good-till-date order");
-    return;
+    return std::nullopt;
+  }
+
+  const Price slPx = slPrice > 0 ? Price::fromDouble(slPrice) : Price{};
+  const Price tpPx = tpPrice > 0 ? Price::fromDouble(tpPrice) : Price{};
+  if (venue_price::isOffTick(slPx, *info) || venue_price::isOffTick(tpPx, *info))
+  {
+    publishRejection(order, kRejectTriggerOffTick);
+    return std::nullopt;
   }
 
   std::string body;
-  body.reserve(256);
+  body.reserve(384);
   body.append("{\"symbol\":\"")
       .append(info->symbol)
       .append("\",")
@@ -595,36 +749,91 @@ void BitgetOrderExecutorT<Policies>::sendSubmitOrder(const Order& order)
     body.append("\"force\":\"").append(bitgetForceToken(tif)).append("\",");
   }
 
+  if (slPrice > 0)
+  {
+    body.append("\"presetStopLossPrice\":\"").append(venue_price::wireDecimal(slPx)).append("\",");
+  }
+  if (tpPrice > 0)
+  {
+    body.append("\"presetStopSurplusPrice\":\"")
+        .append(venue_price::wireDecimal(tpPx))
+        .append("\",");
+  }
+
   body.append("\"clientOid\":\"").append(std::to_string(order.id)).append("\"}");
 
-  _policies.timeout.trackSubmit(order.id);
+  return NewOrderRequest{
+      std::string(kPathPlace),
+      std::move(body),
+      {{std::string(kPathDetail), lookupQuery(*info, _params, std::to_string(order.id))}}};
+}
 
-  _client->post(
-      std::string(kPathPlace), body,
-      [this, order](std::string_view resp)
+template <typename Policies>
+void BitgetOrderExecutorT<Policies>::place(const std::shared_ptr<SentOrder>& sent,
+                                           const std::string& path, const std::string& body)
+{
+  sent->markSent();
+  const auto wait = _policies.timeout.trackSubmit(sent->order.id);
+
+  const PostCall call;
+  _client->post(path, body,
+                guarded(_lifeline,
+                        [this, sent, wait](std::string_view resp)
+                        {
+                          onSubmitAnswer(sent, wait, readBitgetAck(resp));
+                        }),
+                guarded(_lifeline,
+                        [this, sent, wait, call](std::string_view err)
+                        {
+                          onSubmitAnswer(sent, wait, readSendError(err, call, readBitgetAck));
+                        }));
+  call.returned();
+}
+
+template <typename Policies>
+void BitgetOrderExecutorT<Policies>::onSubmitAnswer(const std::shared_ptr<SentOrder>& sent,
+                                                    TimeoutOrderTracker::Wait wait,
+                                                    const VenueAck& ack)
+{
+  _policies.timeout.clear(wait);
+  _sent.settle(sent, ack);
+}
+
+template <typename Policies>
+void BitgetOrderExecutorT<Policies>::lookUp(const SentOrder& sent, const LookupRequest& request,
+                                            std::function<void(OrderLookup)> onAnswer)
+{
+  _policies.rateLimit.gate(
+      sent.order.id,
+      [this, clientOid = sent.clientOrderId, request, onAnswer]
       {
-        _policies.timeout.clearPending(order.id);
-
-        const BitgetAck ack = readBitgetAck(resp);
-        if (!ack.ok)
+        const auto read = [clientOid](std::string_view resp)
         {
-          LRVX_LOG_ERROR("[BitgetOE] submitOrder failed: " << ack.reason);
-          publishRejection(order, ack.reason);
-          return;
-        }
-        _orderTracker->onSubmitted(order, ack.orderId);
+          return readBitgetLookup(resp, clientOid);
+        };
+        _client->get(request.path, request.query,
+                     guarded(_lifeline,
+                             [read, onAnswer](std::string_view resp)
+                             {
+                               onAnswer(read(resp));
+                             }),
+                     guarded(_lifeline,
+                             [read, onAnswer](std::string_view err)
+                             {
+                               onAnswer(readLookupError(err, read));
+                             }));
       },
-      [this, order](std::string_view err)
+      [onAnswer]
       {
-        _policies.timeout.clearPending(order.id);
-        std::string msg(err);
-        LRVX_LOG_ERROR("[BitgetOE] submitOrder transport: " << msg);
-        publishRejection(order, msg);
+        OrderLookup refused;
+        refused.reason = kRateLimited;
+        onAnswer(refused);
       });
 }
 
 template <typename Policies>
-void BitgetOrderExecutorT<Policies>::submitPlanOrder(const Order& order, const SymbolInfo& info)
+std::optional<typename BitgetOrderExecutorT<Policies>::NewOrderRequest>
+BitgetOrderExecutorT<Policies>::planOrderRequest(const Order& order, const SymbolInfo& info)
 {
   // A STOP_LIMIT is a stop plus the limit price that bounds what it may fill
   // at; sending it as a plan order of type "market" with no price, which is
@@ -637,7 +846,7 @@ void BitgetOrderExecutorT<Policies>::submitPlanOrder(const Order& order, const S
   if (isLimitPlan && order.price.raw() <= 0)
   {
     publishRejection(order, "conditional limit order without a limit price");
-    return;
+    return std::nullopt;
   }
 
   std::string body;
@@ -674,48 +883,29 @@ void BitgetOrderExecutorT<Policies>::submitPlanOrder(const Order& order, const S
 
   body.append("\"clientOid\":\"").append(std::to_string(order.id)).append("\"}");
 
-  _policies.timeout.trackSubmit(order.id);
-
-  _client->post(
-      std::string(kPathPlan), body,
-      [this, order](std::string_view resp)
-      {
-        _policies.timeout.clearPending(order.id);
-
-        const BitgetAck ack = readBitgetAck(resp);
-        if (!ack.ok)
-        {
-          LRVX_LOG_ERROR("[BitgetOE] submitPlanOrder failed: " << ack.reason);
-          publishRejection(order, ack.reason);
-          return;
-        }
-        _orderTracker->onSubmitted(order, ack.orderId);
-      },
-      [this, order](std::string_view err)
-      {
-        _policies.timeout.clearPending(order.id);
-        std::string msg(err);
-        LRVX_LOG_ERROR("[BitgetOE] submitPlanOrder transport: " << msg);
-        publishRejection(order, msg);
-      });
+  return NewOrderRequest{
+      std::string(kPathPlan), std::move(body),
+      planLookups(lookupQuery(info, _params, std::to_string(order.id)), "normal_plan")};
 }
 
 template <typename Policies>
 void BitgetOrderExecutorT<Policies>::cancelOrder(OrderId id)
 {
-  // Looked up before the rate-limit gate so a refused cancel can still be
-  // reported against the order it targeted instead of vanishing with no event
-  // while the tracker keeps reporting the order active. The send path reads
-  // the tracker again: a deferred cancel runs later, and the order it names
-  // may have moved on in the meantime.
-  auto st = _orderTracker->get(id);
-  if (!st)
+  if (cancelHeld(id))
   {
-    LRVX_LOG_ERROR("[BitgetOE] cancelOrder: unknown id=" << id);
     return;
   }
-
-  Order target = st->localOrder;
+  // Read before the rate-limit gate so that a refused cancel is reported
+  // against the order it was trying to cancel. An unknown order goes through
+  // the gate as well: its submit may still be waiting there. The send path
+  // reads the tracker again: a deferred cancel runs later, and the order it
+  // names may have moved on in the meantime.
+  Order target;
+  target.id = id;
+  if (const auto st = _orderTracker->get(id))
+  {
+    target = st->localOrder;
+  }
   _policies.rateLimit.gate(
       id,
       [this, id]
@@ -731,27 +921,29 @@ void BitgetOrderExecutorT<Policies>::cancelOrder(OrderId id)
 template <typename Policies>
 void BitgetOrderExecutorT<Policies>::sendCancelOrder(OrderId id)
 {
-  auto st = _orderTracker->get(id);
-  if (!st)
+  if (cancelHeld(id))
   {
-    LRVX_LOG_ERROR("[BitgetOE] cancelOrder: unknown id=" << id);
     return;
   }
-
-  const Order target = st->localOrder;
+  const CancelRequest request = _orderTracker->onCancelRequested(id);
+  const Order& target = request.order.localOrder;
+  if (request.action == CancelRequest::Action::Refuse)
+  {
+    publishCancelRejected(target, kRejectUnknownOrder);
+    return;
+  }
+  if (request.action == CancelRequest::Action::Wait)
+  {
+    return;  // onReplaceAnswer() goes on with it
+  }
   auto info = _registry->getSymbolInfo(target.symbol);
   if (!info)
   {
-    publishCancelRejected(target, "no symbol info registered");
+    refuseCancel(request.order, "no symbol info registered");
     return;
   }
 
-  bool isPlan = (st->localOrder.type == OrderType::STOP_MARKET ||
-                 st->localOrder.type == OrderType::TAKE_PROFIT_MARKET ||
-                 st->localOrder.type == OrderType::STOP_LIMIT ||
-                 st->localOrder.type == OrderType::TAKE_PROFIT_LIMIT);
-
-  std::string_view endpoint = isPlan ? kPathCancelPlan : kPathCancel;
+  std::string_view endpoint = isPlanOrder(target.type) ? kPathCancelPlan : kPathCancel;
 
   std::string body;
   body.reserve(128);
@@ -765,51 +957,54 @@ void BitgetOrderExecutorT<Policies>::sendCancelOrder(OrderId id)
       .append(_params.marginCoin)
       .append("\",");
 
-  if (!st->exchangeOrderId.empty())
+  appendOrderRef(body, id, request.order);
+  body.append("}");
+
+  const auto wait = _policies.timeout.trackCancel(id);
+
+  _client->post(std::string(endpoint), body,
+                guarded(_lifeline,
+                        [this, order = request.order, wait](std::string_view resp)
+                        {
+                          const VenueAck ack = readBitgetAck(resp);
+                          if (ack.accepted())
+                          {
+                            _policies.timeout.clearPending(order.localOrder.id);
+                            _orderTracker->onCanceled(order.localOrder.id, order.generation);
+                          }
+                          else
+                          {
+                            _policies.timeout.clear(wait);
+                            refuseCancel(order, ack.reason);
+                          }
+                        }),
+                guarded(_lifeline,
+                        [this, order = request.order, wait](std::string_view err)
+                        {
+                          _policies.timeout.clear(wait);
+                          refuseCancel(order, "transport error: " + std::string(err));
+                        }));
+}
+
+template <typename Policies>
+void BitgetOrderExecutorT<Policies>::refuseCancel(const OrderState& order,
+                                                  const std::string& reason)
+{
+  if (_orderTracker->onCancelRefused(order.localOrder.id, order.generation))
   {
-    body.append("\"orderId\":\"").append(st->exchangeOrderId).append("\"}");
+    publishCancelRejected(order.localOrder, reason);
   }
-  else
-  {
-    body.append("\"clientOid\":\"").append(std::to_string(id)).append("\"}");
-  }
-
-  _policies.timeout.trackCancel(id);
-
-  _client->post(
-      std::string(endpoint), body,
-      [this, id, target](std::string_view resp)
-      {
-        _policies.timeout.clearPending(id);
-
-        const BitgetAck ack = readBitgetAck(resp);
-        if (ack.ok)
-        {
-          _orderTracker->onCanceled(id);
-        }
-        else
-        {
-          publishCancelRejected(target, ack.reason);
-        }
-      },
-      [this, id, target](std::string_view err)
-      {
-        _policies.timeout.clearPending(id);
-        publishCancelRejected(target, "transport error: " + std::string(err));
-      });
 }
 
 template <typename Policies>
 void BitgetOrderExecutorT<Policies>::replaceOrder(OrderId oldId, const Order& newOrd)
 {
-  auto st = _orderTracker->get(oldId);
-  if (!st)
+  Order target = newOrd;
+  target.id = oldId;
+  if (const auto st = _orderTracker->get(oldId))
   {
-    LRVX_LOG_ERROR("[BitgetOE] replaceOrder: unknown id=" << oldId);
-    return;
+    target = st->localOrder;
   }
-
-  Order target = st->localOrder;
   _policies.rateLimit.gate(
       oldId,
       [this, oldId, newOrd]
@@ -825,37 +1020,62 @@ void BitgetOrderExecutorT<Policies>::replaceOrder(OrderId oldId, const Order& ne
 template <typename Policies>
 void BitgetOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldId, const Order& newOrd)
 {
-  auto st = _orderTracker->get(oldId);
+  const auto st = _orderTracker->get(oldId);
   if (!st)
   {
-    LRVX_LOG_ERROR("[BitgetOE] replaceOrder: unknown id=" << oldId);
+    Order unknown = newOrd;
+    unknown.id = oldId;
+    publishReplaceRejected(unknown, newOrd, kRejectUnknownOrder);
     return;
   }
 
   const Order target = st->localOrder;
+  // The venue takes a price and a size, and keeps the rest of the order.
+  const Order replacement = replacementOf(target, newOrd);
+  if (st->status == OrderEventStatus::REPLACED)
+  {
+    publishReplaceRejected(target, replacement, kRejectUnknownOrder);
+    return;
+  }
+  if (isHeld(oldId))
+  {
+    publishReplaceRejected(target, replacement,
+                           "the order is not sent yet: its leverage is being set");
+    return;
+  }
   auto info = _registry->getSymbolInfo(target.symbol);
   if (!info)
   {
-    publishReplaceRejected(target, newOrd, "no symbol info registered");
+    publishReplaceRejected(target, replacement, "no symbol info registered");
     return;
   }
-  if (venue_price::isOffTick(newOrd.price, *info))
+  if (const char* offTick = venue_price::offTickReason(replacement, *info))
   {
-    publishReplaceRejected(target, newOrd, kRejectPriceOffTick);
+    publishReplaceRejected(target, replacement, offTick);
     return;
   }
-  if (const char* offLot = venue_price::offLotReason(newOrd, *info))
+  if (const char* offLot = venue_price::offLotReason(replacement, *info))
   {
-    publishReplaceRejected(target, newOrd, offLot);
+    publishReplaceRejected(target, replacement, offLot);
+    return;
+  }
+  if (replacement.quantity <= Quantity{})
+  {
+    publishReplaceRejected(target, replacement, "order size is not positive");
     return;
   }
 
+  // A strategy's modify keeps the id of its order. To the venue the replacement
+  // is another order, with a clientOid of its own.
+  const std::string clientOid = newOrd.id == oldId
+                                    ? replacementClientOrderId(newOrd.id, ++_replaceSerial)
+                                    : std::to_string(newOrd.id);
+
   std::string body;
   body.reserve(256);
-  body.append("{\"orderId\":\"")
-      .append(st->exchangeOrderId)
-      .append("\",")
-      .append("\"symbol\":\"")
+  body.append("{");
+  appendOrderRef(body, oldId, *st);
+  body.append(",\"symbol\":\"")
       .append(info->symbol)
       .append("\",")
       .append("\"productType\":\"")
@@ -865,36 +1085,70 @@ void BitgetOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldId, const Order
       .append(_params.marginCoin)
       .append("\",")
       .append("\"newPrice\":\"")
-      .append(venue_price::wireDecimal(newOrd.price))
+      .append(venue_price::wireDecimal(replacement.price))
       .append("\",")
       .append("\"newSize\":\"")
-      .append(newOrd.quantity.toString())
+      .append(replacement.quantity.toString())
       .append("\",")
       .append("\"newClientOid\":\"")
-      .append(std::to_string(newOrd.id))
+      .append(clientOid)
       .append("\"}");
 
-  _policies.timeout.trackReplace(oldId);
+  const auto sent =
+      _sent.openReplace(oldId, replacement, clientOid,
+                        {{std::string(kPathDetail), lookupQuery(*info, _params, clientOid)}});
+  if (!sent)
+  {
+    publishReplaceRejected(
+        target, replacement,
+        _orderTracker->exists(oldId) ? kRejectDuplicateOrderId : kRejectUnknownOrder);
+    return;
+  }
+  const auto wait = _policies.timeout.trackReplace(oldId);
 
-  _client->post(
-      std::string(kPathModify), body,
-      [this, oldId, newOrd, target](std::string_view resp)
-      {
-        _policies.timeout.clearPending(oldId);
+  const PostCall call;
+  _client->post(std::string(kPathModify), body,
+                guarded(_lifeline,
+                        [this, sent, wait](std::string_view resp)
+                        {
+                          onSubmitAnswer(sent, wait, readBitgetAck(resp));
+                        }),
+                guarded(_lifeline,
+                        [this, sent, wait, call](std::string_view err)
+                        {
+                          onSubmitAnswer(sent, wait, readSendError(err, call, readBitgetAck));
+                        }));
+  call.returned();
+}
 
-        const BitgetAck ack = readBitgetAck(resp);
-        if (!ack.ok)
-        {
-          publishReplaceRejected(target, newOrd, ack.reason);
-          return;
-        }
-        _orderTracker->onReplaced(oldId, newOrd, ack.orderId);
-      },
-      [this, oldId, newOrd, target](std::string_view err)
-      {
-        _policies.timeout.clearPending(oldId);
-        publishReplaceRejected(target, newOrd, "transport error: " + std::string(err));
-      });
+template <typename Policies>
+void BitgetOrderExecutorT<Policies>::onReplaceAnswer(const ReplaceAnswer& answer,
+                                                     const std::string* refusal)
+{
+  // Whoever hears of an event can destroy the executor.
+  const std::shared_ptr<Lifeline> life = _lifeline;
+  if (answer.isNews && refusal)
+  {
+    publishReplaceRejected(answer.order, answer.newOrder, *refusal);
+  }
+  else if (answer.isNews)
+  {
+    publishReplaced(answer.order, answer.newOrder);
+  }
+  if (answer.heldEnd && _orderBus && life->isOpen())
+  {
+    OrderEvent end = *answer.heldEnd;
+    end.publishNs = nowMonoNanos();
+    _orderBus->publish(std::move(end));
+  }
+  if (answer.isCancelRefused && life->isOpen())
+  {
+    publishCancelRejected(answer.newOrder, kRejectUnknownOrder);
+  }
+  if (answer.toCancel && life->isOpen())
+  {
+    cancelOrder(*answer.toCancel);
+  }
 }
 
 template <typename Policies>
@@ -940,6 +1194,11 @@ void BitgetOrderExecutorT<Policies>::sendPlacePosTpsl(SymbolId symbol, HoldSide 
     publishRejection(tracked, "placePosTpsl: holdSide must be Long or Short");
     return;
   }
+  if (slPrice <= 0 && tpPrice <= 0)
+  {
+    publishRejection(tracked, "placePosTpsl: neither slPrice nor tpPrice is set");
+    return;
+  }
   const Price slPx = slPrice > 0 ? Price::fromDouble(slPrice) : Price{};
   const Price tpPx = tpPrice > 0 ? Price::fromDouble(tpPrice) : Price{};
   if (venue_price::isOffTick(slPx, *info) || venue_price::isOffTick(tpPx, *info))
@@ -981,28 +1240,16 @@ void BitgetOrderExecutorT<Policies>::sendPlacePosTpsl(SymbolId symbol, HoldSide 
         .append("\",")
         .append("\"stopSurplusTriggerType\":\"mark_price\",");
   }
-  body.append("\"clientOid\":\"").append(std::to_string(localId)).append("\"}");
+  // This request has no clientOid of its own, only one for each leg.
+  body.append(slPrice > 0 ? "\"stopLossClientOid\":\"" : "\"stopSurplusClientOid\":\"")
+      .append(std::to_string(localId))
+      .append("\"}");
 
-  _client->post(
-      std::string(kPathPosTpsl), body,
-      [this, tracked](std::string_view resp)
-      {
-        const BitgetAck ack = readBitgetAck(resp);
-        if (!ack.ok)
-        {
-          publishRejection(tracked, "placePosTpsl: " + ack.reason);
-          return;
-        }
-        // /data is an array; the first orderId is the one tracked.
-        if (!ack.orderId.empty())
-        {
-          _orderTracker->onSubmitted(tracked, ack.orderId);
-        }
-      },
-      [this, tracked](std::string_view err)
-      {
-        publishRejection(tracked, "placePosTpsl: transport error: " + std::string(err));
-      });
+  const std::string query = lookupQuery(*info, _params, std::to_string(localId));
+  if (const auto sent = _sent.open(tracked, planLookups(query, "profit_loss")))
+  {
+    place(sent, std::string(kPathPosTpsl), body);
+  }
 }
 
 template <typename Policies>
@@ -1082,22 +1329,24 @@ void BitgetOrderExecutorT<Policies>::sendModifyPosTpsl(SymbolId symbol,
 
   _client->post(
       std::string(kPathModifyTpsl), body,
-      [this, current, moved, exchangeOrderId](std::string_view resp)
-      {
-        const BitgetAck ack = readBitgetAck(resp);
-        if (!ack.ok)
-        {
-          publishReplaceRejected(
-              current, moved,
-              "modifyPosTpsl: " + ack.reason + " (orderId=" + exchangeOrderId + ")");
-        }
-      },
-      [this, current, moved, exchangeOrderId](std::string_view err)
-      {
-        publishReplaceRejected(current, moved,
-                               "modifyPosTpsl: transport error: " + std::string(err) +
-                                   " (orderId=" + exchangeOrderId + ")");
-      });
+      guarded(_lifeline,
+              [this, current, moved, exchangeOrderId](std::string_view resp)
+              {
+                const VenueAck ack = readBitgetAck(resp);
+                if (!ack.accepted())
+                {
+                  publishReplaceRejected(
+                      current, moved,
+                      "modifyPosTpsl: " + ack.reason + " (orderId=" + exchangeOrderId + ")");
+                }
+              }),
+      guarded(_lifeline,
+              [this, current, moved, exchangeOrderId](std::string_view err)
+              {
+                publishReplaceRejected(current, moved,
+                                       "modifyPosTpsl: transport error: " + std::string(err) +
+                                           " (orderId=" + exchangeOrderId + ")");
+              }));
 }
 
 // Explicit instantiations

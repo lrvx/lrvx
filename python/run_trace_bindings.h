@@ -63,18 +63,21 @@ inline void bindRunTrace(py::module_& m)
   py::class_<TraceRecorder>(m, "TraceRecorder")
       .def(py::init([](const std::string& path, const std::string& strategy_id,
                        const std::string& strategy_hash, int64_t run_started_ns,
-                       const std::vector<TapeRef>& tape_refs)
+                       const std::vector<TapeRef>& tape_refs, bool overwrite, uint32_t flush_every)
                     {
              TraceRecorderOptions opts;
              opts.strategy_id = strategy_id;
              opts.strategy_hash = strategy_hash;
              opts.run_started_ns = run_started_ns;
              opts.tape_refs = tape_refs;
+             opts.overwrite = overwrite;
+             opts.flush_every = flush_every;
              return std::make_unique<TraceRecorder>(path, std::move(opts)); }),
            py::arg("path"), py::arg("strategy_id") = std::string{},
            py::arg("strategy_hash") = std::string{},
            py::arg("run_started_ns") = int64_t{0},
-           py::arg("tape_refs") = std::vector<TapeRef>{})
+           py::arg("tape_refs") = std::vector<TapeRef>{},
+           py::arg("overwrite") = false, py::arg("flush_every") = 1)
       .def(
           "write_signal",
           [](TraceRecorder& self, int64_t run_ts_ns, int64_t feed_ts_ns, uint64_t signal_id,

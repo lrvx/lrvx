@@ -177,27 +177,29 @@ MUTATIONS: list[Mutation] = [
     # ---- the three verbs (finding 23) --------------------------------------
     Mutation(
         name="kbuiltins-drops-set-account-risk-limits",
-        why="setAccountRiskLimits answers in handle() but is missing from kBuiltinMethods, so a "
+        why="setAccountRiskLimits answers in handle() but is missing from kControlVerbs, so a "
             "deployment can registerMethod over it and shadow the built-in for some requests",
         file=CONTROL_API,
-        old='"list", "setAccountRiskLimits", "adjustPosition", "forceClosePosition"};',
-        new='"list", "adjustPosition", "forceClosePosition"};',
+        old='    {"setAccountRiskLimits",\n'
+            '     {"symbol", "account", "maxOrderQty", "maxOrderNotional", "maxOpenOrders", '
+            '"maxPositionQty"}},\n',
+        new="",
         targets=CONTROL,
     ),
     Mutation(
         name="kbuiltins-drops-adjust-position",
         why="the same hole for adjustPosition",
         file=CONTROL_API,
-        old='"list", "setAccountRiskLimits", "adjustPosition", "forceClosePosition"};',
-        new='"list", "setAccountRiskLimits", "forceClosePosition"};',
+        old='    {"adjustPosition", {"symbol", "account", "qtyDelta", "entry", "reason", "note"}},\n',
+        new="",
         targets=CONTROL,
     ),
     Mutation(
         name="kbuiltins-drops-force-close-position",
         why="the same hole for forceClosePosition",
         file=CONTROL_API,
-        old='"list", "setAccountRiskLimits", "adjustPosition", "forceClosePosition"};',
-        new='"list", "setAccountRiskLimits", "adjustPosition"};',
+        old=',\n    {"forceClosePosition", {"symbol", "account", "qty"}}};',
+        new="};",
         targets=CONTROL,
     ),
     Mutation(
@@ -236,7 +238,7 @@ MUTATIONS: list[Mutation] = [
         old='      if (req.present("entry"))\n'
             "      {\n"
             "        Price entry{};\n"
-            '        if (!req.decimalField("entry", entry) || entry.raw() < 0)\n'
+            '        if (!req.nonNegativeField("entry", entry))\n'
             "        {\n"
             '          return err("bad_field");\n'
             "        }\n"
@@ -264,7 +266,7 @@ MUTATIONS: list[Mutation] = [
             "name one that contradicts [the position]'), but the negative-value guard is the "
             "only thing enforcing that -- and no acceptance test ever sends a negative qty",
         file=CONTROL_API,
-        old='        if (!req.decimalField("qty", q) || q.raw() < 0)\n'
+        old='        if (!req.nonNegativeField("qty", q))\n'
             "        {\n"
             '          return err("bad_field");\n'
             "        }",

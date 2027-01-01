@@ -23,7 +23,7 @@ def emit_a_signal():
 def trace_has_all_three():
     runner.stop()
     rec.close()
-    trace = lrvx.TraceReader("./run.lrvxrun")
+    trace = lrvx.TraceReader(trace_path)
     signal, = trace.read_all_signals()
     assert (signal["name"], signal["feed_ts_ns"]) == ("limit", T0)
     assert [f["order_id"] for f in trace.read_all_fills()] == [7]

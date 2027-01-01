@@ -61,8 +61,17 @@ class PyAmmCurve
   }
 
   static PyAmmCurve raydiumCp(const py::int_& reserve0, const py::int_& reserve1,
-                              uint64_t tradeFeeRate, uint64_t creatorFeeRate, bool creatorFeeOnInput)
+                              uint64_t tradeFeeRate, uint64_t creatorFeeRate, bool creatorFeeOnInput,
+                              uint64_t protocolFeeRate, uint64_t fundFeeRate)
   {
+    // Shares of the trade fee, over 1e6: together at most all of it.
+    if (protocolFeeRate > 1000000 || fundFeeRate > 1000000 ||
+        protocolFeeRate + fundFeeRate > 1000000)
+    {
+      throw py::value_error("raydium_cp: protocol_fee_rate is " + std::to_string(protocolFeeRate) +
+                            " and fund_fee_rate is " + std::to_string(fundFeeRate) +
+                            "; they are millionths of the trade fee and together at most 1000000");
+    }
     requireBelowOne("raydium_cp", "trade_fee_rate", tradeFeeRate);
     requireBelowOne("raydium_cp", "creator_fee_rate", creatorFeeRate);
     if (creatorFeeOnInput)
@@ -71,7 +80,8 @@ class PyAmmCurve
                       tradeFeeRate + creatorFeeRate);
     }
     return PyAmmCurve(std::make_unique<lrvx::RaydiumCpCurve>(
-        toU256(reserve0), toU256(reserve1), tradeFeeRate, creatorFeeRate, creatorFeeOnInput));
+        toU256(reserve0), toU256(reserve1), tradeFeeRate, creatorFeeRate, creatorFeeOnInput,
+        protocolFeeRate, fundFeeRate));
   }
 
   // ticks: a list of (sqrt_ratio: int, liquidity_net: int) for the initialized ticks,
@@ -189,7 +199,9 @@ inline void bindAmmCurve(py::module_& m)
                   py::arg("reserve1"), py::arg("fee_num") = 997, py::arg("fee_den") = 1000)
       .def_static("raydium_cp", &PyAmmCurve::raydiumCp, py::arg("reserve0"), py::arg("reserve1"),
                   py::arg("trade_fee_rate"), py::arg("creator_fee_rate") = 0,
-                  py::arg("creator_fee_on_input") = true)
+                  py::arg("creator_fee_on_input") = true,
+                  py::arg("protocol_fee_rate") = lrvx::RaydiumCpCurve::kDefaultProtocolFeeRate,
+                  py::arg("fund_fee_rate") = lrvx::RaydiumCpCurve::kDefaultFundFeeRate)
       .def_static("uniswap_v3", &PyAmmCurve::uniswapV3, py::arg("sqrt_price_x96"),
                   py::arg("liquidity"), py::arg("fee_pips"), py::arg("ticks") = py::list())
       .def("token_count", &PyAmmCurve::tokenCount)

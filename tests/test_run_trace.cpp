@@ -17,6 +17,11 @@
 
 #include <gtest/gtest.h>
 
+#ifndef _WIN32
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -581,6 +586,155 @@ std::string errorOf(const std::function<void()>& call)
 
 }  // namespace
 
+TEST(RunTrace, AnExistingTraceIsLeftAlone)
+{
+  using namespace lrvx::run;
+  const auto tmp = makeTmp("existing");
+  std::filesystem::create_directories(tmp);
+  for (const auto* name : {"manifest.json", "signals-000000.bin", "orders-000000.bin", "fills-000000.bin"})
+  {
+    SCOPED_TRACE(name);
+    std::ofstream(tmp / name) << "original";
+    const auto error = errorOf([&]
+                               { TraceRecorder rec(tmp.string(), {}); });
+    EXPECT_NE(error.find(tmp.string()), std::string::npos);
+    EXPECT_NE(error.find("overwrite"), std::string::npos);
+    std::string contents;
+    std::ifstream(tmp / name) >> contents;
+    EXPECT_EQ(contents, "original");
+    std::filesystem::remove(tmp / name);
+  }
+  std::filesystem::remove_all(tmp);
+}
+
+TEST(RunTrace, OverwriteRemovesOnlyThePreviousTrace)
+{
+  using namespace lrvx::run;
+  const auto tmp = makeTmp("overwrite");
+  TraceRecorder old(tmp.string(), {});
+  old.writeSignal({});
+  old.writeOrderEvent({});
+  old.writeFill({});
+  old.close();
+  std::ofstream(tmp / "other.bin") << "keep";
+  TraceRecorder next(tmp.string(), {.strategy_id = "new", .overwrite = true});
+  TraceReader empty(tmp.string());
+  EXPECT_EQ(empty.manifest().strategy_id, "new");
+  EXPECT_TRUE(empty.manifest().segments.empty());
+  EXPECT_FALSE(std::filesystem::exists(tmp / "signals-000000.bin"));
+  EXPECT_FALSE(std::filesystem::exists(tmp / "orders-000000.bin"));
+  EXPECT_FALSE(std::filesystem::exists(tmp / "fills-000000.bin"));
+  EXPECT_EQ(std::filesystem::file_size(tmp / "other.bin"), 4u);
+  next.close();
+  std::filesystem::remove_all(tmp);
+}
+
+TEST(RunTrace, OnlyAnUnfinishedSegmentCanEndInAPartialFrame)
+{
+  using namespace lrvx::run;
+  const auto tmp = makeTmp("interrupted");
+  const auto copy = makeTmp("copy");
+  std::filesystem::create_directories(copy);
+  TraceRecorder rec(tmp.string(), {});
+  for (uint64_t id = 1; id <= 3; ++id)
+  {
+    rec.writeSignal({.signal_id = id, .name = "entry", .symbol_ids = {1, 2}});
+    rec.writeOrderEvent({.order_id = id, .reason = "sent"});
+    rec.writeFill({.fill_id = id});
+  }
+
+  const auto check = [&](const char* name, auto read)
+  {
+    SCOPED_TRACE(name);
+    const auto path = copy / name;
+    std::filesystem::copy_file(tmp / name, path);
+    TraceReader reader(copy.string());
+    const auto size = std::filesystem::file_size(path);
+    ASSERT_GT(size, sizeof(RunSegmentHeader));
+    const auto frame = (size - sizeof(RunSegmentHeader)) / 3;
+    ASSERT_GT(frame, 0u);
+    for (auto cut = size;; --cut)
+    {
+      std::filesystem::resize_file(path, cut);
+      const auto count = cut < sizeof(RunSegmentHeader) ? 0u : (cut - sizeof(RunSegmentHeader)) / frame;
+      EXPECT_EQ((reader.*read)().size(), count) << cut;
+      if (cut == 0)
+      {
+        break;
+      }
+    }
+    std::filesystem::remove(path);
+  };
+  check("signals-000000.bin", &TraceReader::readAllSignals);
+  check("orders-000000.bin", &TraceReader::readAllOrderEvents);
+  check("fills-000000.bin", &TraceReader::readAllFills);
+
+  const auto fills = tmp / "fills-000000.bin";
+  const auto path = copy / "fills-000000.bin";
+  std::filesystem::copy_file(fills, path);
+  {
+    std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
+    f.seekp(-1, std::ios::end);
+    f.put(1);
+  }
+  EXPECT_THROW(TraceReader(copy.string()).readAllFills(), std::runtime_error);
+  rec.close();
+  std::filesystem::resize_file(fills, std::filesystem::file_size(fills) - 1);
+  EXPECT_THROW(TraceReader(tmp.string()).readAllFills(), std::runtime_error);
+  std::filesystem::remove_all(copy);
+  std::filesystem::remove_all(tmp);
+}
+
+TEST(RunTrace, SegmentsCanBeReadWithoutTheManifest)
+{
+  using namespace lrvx::run;
+  const auto tmp = makeTmp("no_manifest");
+  TraceRecorder rec(tmp.string(), {.strategy_id = "old"});
+  rec.writeSignal({.signal_id = 1});
+  rec.writeOrderEvent({.order_id = 2});
+  rec.writeFill({.fill_id = 3});
+  rec.close();
+  std::filesystem::remove(tmp / "manifest.json");
+  TraceReader reader(tmp.string());
+  EXPECT_TRUE(reader.manifest().strategy_id.empty());
+  EXPECT_EQ(reader.readAllSignals().at(0).signal_id, 1u);
+  EXPECT_EQ(reader.readAllOrderEvents().at(0).order_id, 2u);
+  EXPECT_EQ(reader.readAllFills().at(0).fill_id, 3u);
+  std::filesystem::remove_all(tmp);
+}
+
+#ifndef _WIN32
+
+TEST(RunTrace, AProcessCanExitBeforeClose)
+{
+  using namespace lrvx::run;
+  const auto tmp = makeTmp("stopped");
+  const auto child = fork();
+  ASSERT_NE(child, -1);
+  if (child == 0)
+  {
+    TraceRecorder rec(tmp.string(), {.strategy_id = "live"});
+    rec.writeSignal({.signal_id = 9});
+    rec.writeOrderEvent({.order_id = 10});
+    rec.writeFill({.fill_id = 11});
+    rec.addTapeRef({.path = "input.lrvx"});
+    _exit(0);
+  }
+  int status;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFEXITED(status));
+  ASSERT_EQ(WEXITSTATUS(status), 0);
+  TraceReader reader(tmp.string());
+  EXPECT_EQ(reader.manifest().strategy_id, "live");
+  EXPECT_EQ(reader.manifest().tape_refs.at(0).path, "input.lrvx");
+  EXPECT_EQ(reader.readAllSignals().at(0).signal_id, 9u);
+  EXPECT_EQ(reader.readAllOrderEvents().at(0).order_id, 10u);
+  EXPECT_EQ(reader.readAllFills().at(0).fill_id, 11u);
+  std::filesystem::remove_all(tmp);
+}
+
+#endif
+
 TEST(RunTrace, ARecorderSaysWhichDirectoryItCannotCreate)
 {
   const auto tmp = makeTmp("blocked");
@@ -594,6 +748,33 @@ TEST(RunTrace, ARecorderSaysWhichDirectoryItCannotCreate)
 }
 
 #ifndef _WIN32
+
+TEST(RunTrace, AFailedFirstManifestUpdateStillReportsTheLostRecordAtClose)
+{
+  using namespace lrvx::run;
+  const auto tmp = makeTmp("full_disk_open");
+  TraceRecorder rec(tmp.string(), {});
+  {
+    const lrvx::test_support::FileSizeCap full(sizeof(RunSegmentHeader));
+    ASSERT_TRUE(full.set());
+    const auto error = errorOf([&]
+                               { rec.writeFill({.fill_id = 1}); });
+    EXPECT_NE(error.find("cannot write manifest"), std::string::npos) << error;
+  }
+
+  EXPECT_TRUE(TraceReader(tmp.string()).manifest().segments.empty());
+  const auto error = errorOf([&]
+                             { rec.writeFill({.fill_id = 2}); });
+  EXPECT_NE(error.find("fills-000000.bin"), std::string::npos) << error;
+  rec.writeOrderEvent({.order_id = 3});
+  const auto closeError = errorOf([&]
+                                  { rec.close(); });
+  EXPECT_NE(closeError.find("fills-000000.bin"), std::string::npos) << closeError;
+  TraceReader reader(tmp.string());
+  EXPECT_TRUE(reader.readAllFills().empty());
+  EXPECT_EQ(reader.readAllOrderEvents().at(0).order_id, 3u);
+  std::filesystem::remove_all(tmp);
+}
 
 TEST(RunTrace, AFullDiskIsReportedByTheWritesAndByClose)
 {
@@ -649,12 +830,15 @@ TEST(RunTrace, WhatWasWrittenBeforeTheDiskWasFullCanBeRead)
       const uint64_t room = kHeader + whole * kFrame + rest;
       SCOPED_TRACE(room);
       const auto tmp = makeTmp("full_disk_room");
-      TraceRecorder rec(tmp.string(), {});
+      // Publish the first manifest before limiting the size of every file,
+      // but leave the first record in the stream buffer.
+      TraceRecorder rec(tmp.string(), {.flush_every = 0});
+      rec.writeFill({.run_ts_ns = 1001, .fill_id = 1});
       std::string error;
       {
         const lrvx::test_support::FileSizeCap full(room);
         ASSERT_TRUE(full.set());
-        for (uint64_t id = 1; id <= kRecords; ++id)
+        for (uint64_t id = 2; id <= kRecords; ++id)
         {
           errorOf([&]
                   { rec.writeFill({.run_ts_ns = static_cast<int64_t>(1000 + id), .fill_id = id}); });
@@ -698,7 +882,7 @@ TEST(RunTrace, RecordsLostFromTheBufferAreReportedByClose)
 {
   using namespace lrvx::run;
   const auto tmp = makeTmp("full_disk_at_close");
-  TraceRecorder rec(tmp.string(), {});
+  TraceRecorder rec(tmp.string(), {.flush_every = 0});
   for (uint64_t id = 1; id <= 20; ++id)
   {
     rec.writeFill({.run_ts_ns = id == 20 ? 0 : 1, .fill_id = id});
@@ -782,6 +966,7 @@ TEST(RunTrace, AManifestThatIsNotWrittenIsAnErrorAndTheDestructorLogsIt)
     dropped.reset();
   }
 
+  EXPECT_NO_THROW(TraceReader((tmp / "dropped").string())) << "the first manifest survived";
   EXPECT_NO_THROW(TraceReader((tmp / "closed").string())) << "the destructor tried again";
   const auto errors = log.errors();
   EXPECT_EQ(CapturedLog::mentioning(errors, "cannot write manifest"), 1u);

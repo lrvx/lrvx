@@ -822,7 +822,12 @@ bool MatchingEngine<Book>::beyondLuld(Side side, Price p, int64_t loRaw, int64_t
 template <class Book>
 void MatchingEngine<Book>::tripLuldHalt()
 {
-  applySession(engine::SessionEvent::LuldBreach, now_ + cfg_.luldHaltNs);
+  // A pause too long for the clock runs to the end of it. The plain sum would
+  // wrap into the past, and a pause that is already over does not pause.
+  const int64_t room = INT64_MAX - std::max<int64_t>(now_.raw(), 0);
+  const SeqNanos until = cfg_.luldHaltNs.count() > room ? SeqNanos::fromRaw(INT64_MAX)
+                                                        : now_ + cfg_.luldHaltNs;
+  applySession(engine::SessionEvent::LuldBreach, until);
 }
 
 }  // namespace lrvx::venue

@@ -214,7 +214,7 @@ Quantities are checked the same way when the symbol was registered with a quanti
 | `emit_limit_sell_tif(symbol, price, quantity, tif='gtc')` | `int` | Limit sell with an explicit time in force |
 | `emit_cancel(order_id)` | `None` | Cancel order |
 | `emit_cancel_all(symbol)` | `None` | Cancel all orders for symbol |
-| `emit_modify(order_id, new_price, new_quantity)` | `None` | Modify existing order |
+| `emit_modify(order_id, new_price, new_quantity)` | `None` | Change a live order; `new_quantity` is what is left to fill |
 | `emit_stop_market(symbol, side, trigger, quantity)` | `int` | Stop market order |
 | `emit_stop_limit(symbol, side, trigger, limit_price, quantity)` | `int` | Stop limit order |
 | `emit_take_profit_market(symbol, side, trigger, quantity)` | `int` | Take profit market |
