@@ -878,7 +878,13 @@ class EventModel
       }
       else if (const auto* a = std::get_if<OrderAccepted>(&events[i]))
       {
-        orders_.at(a->id).line.price = a->price;
+        // An order that was wholly held is first reported by the amend that
+        // takes it back, at the old price.
+        const auto* amend = std::get_if<ModifyOrder>(&command);
+        if (!(amend && amend->id == a->id && !amend->newPrice.isZero()))
+        {
+          orders_.at(a->id).line.price = a->price;
+        }
       }
       else if (const auto* m = std::get_if<OrderModified>(&events[i]))
       {

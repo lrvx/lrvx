@@ -115,8 +115,12 @@ TYPED_TEST(PaperSideOf, ASweepLeavesItAsItLeavesTheBook)
     const Side other = s == Side::BUY ? Side::SELL : Side::BUY;
     for (int i = pick(0, 12); i > 0; --i)
     {
-      const RestingOrder o = resting(static_cast<OrderId>(i), pick(0, 5) == 0 ? other : s,
-                                     100 + pick(0, 7), pick(1, 4), pick(0, 1) * pick(1, 9));
+      const Side of = pick(0, 5) == 0 ? other : s;
+      const int price = 100 + pick(0, 7);
+      const int shown = pick(1, 4);
+      const int some = pick(0, 1);
+      const int hidden = some * pick(1, 9);
+      const RestingOrder o = resting(static_cast<OrderId>(i), of, price, shown, hidden);
       ASSERT_EQ(swept.addResting(o.side, o), BookAddResult::Accepted);
       ASSERT_EQ(read.addResting(o.side, o), BookAddResult::Accepted);
     }

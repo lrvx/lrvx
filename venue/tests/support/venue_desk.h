@@ -590,12 +590,19 @@ struct RandomRun
   bool chance(int percent) { return pick(100) < percent; }
   double price() { return 100 + (pick(13) - 6) * 0.01; }
 
+  // Every draw has a statement of its own, here and in every random test: the
+  // arguments of one call are evaluated in an order the compiler chooses, and a
+  // seed has to give the same commands everywhere.
+
   // An old id is not given to a new order: what is left of an order that has
   // ended is not what these tests are about.
   NewOrder order(int64_t now)
   {
-    NewOrder o = limitOrder(nextId++, 1 + static_cast<uint64_t>(pick(5)),
-                            pick(2) == 0 ? Side::BUY : Side::SELL, price(), 1 + pick(4));
+    const auto account = 1 + static_cast<uint64_t>(pick(5));
+    const Side side = pick(2) == 0 ? Side::BUY : Side::SELL;
+    const double at = price();
+    const double size = 1 + pick(4);
+    NewOrder o = limitOrder(nextId++, account, side, at, size);
     o.lastLook = chance(45);
     o.clientOrderId = chance(30) ? o.id : 0;
     const int tif = pick(100);
@@ -648,12 +655,16 @@ struct RandomRun
                               { holds.emplace_back(h.id, h.makerAccount); });
       std::sort(holds.begin(), holds.end());
       const auto [id, maker] = holds[static_cast<size_t>(pick(static_cast<int>(holds.size())))];
-      return answerOf(id, chance(55), chance(95) ? maker : maker + 1);
+      const bool accept = chance(55);
+      return answerOf(id, accept, chance(95) ? maker : maker + 1);
     }
     if (what < 40)
     {
       const OrderId id = recentOrder();
-      return amendOf(id, actorFor(id), chance(80) ? price() : 0, 1 + pick(4));
+      const uint64_t actor = actorFor(id);
+      const double at = chance(80) ? price() : 0;
+      const double size = 1 + pick(4);
+      return amendOf(id, actor, at, size);
     }
     if (what < 47)
     {

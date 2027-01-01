@@ -468,15 +468,18 @@ TYPED_TEST(FillOrKillSweep, ItFillsExactlyWhenAnImmediateOrderFillsWhole)
     // a maker of the case with a hold.
     for (int i = shape.lastLook ? pick(0, 2) : 0; i > 0; --i)
     {
-      NewOrder o = limit(++id, side, at(0), pick(1, 4), static_cast<uint64_t>(pick(1, ACCOUNTS)));
+      const int size = pick(1, 4);
+      const auto account = static_cast<uint64_t>(pick(1, ACCOUNTS));
+      NewOrder o = limit(++id, side, at(0), size, account);
       o.lastLook = true;
       setup.push_back(o);
     }
     for (int i = pick(1, 8); i > 0; --i)
     {
       const int size = pick(1, 9);
-      NewOrder o = limit(++id, makers, at(pick(0, 2)), size,
-                         static_cast<uint64_t>(pick(1, ACCOUNTS)));
+      const int level = pick(0, 2);
+      const auto account = static_cast<uint64_t>(pick(1, ACCOUNTS));
+      NewOrder o = limit(++id, makers, at(level), size, account);
       if (size > 1 && oneIn(3))
       {
         o = iceberg(o, pick(1, size - 1));
@@ -502,7 +505,9 @@ TYPED_TEST(FillOrKillSweep, ItFillsExactlyWhenAnImmediateOrderFillsWhole)
         }
       }
     }
-    NewOrder taker = limit(TAKER, side, at(pick(0, 2)), pick(1, 16), OWN);
+    const int reach = pick(0, 2);
+    const int wanted = pick(1, 16);
+    NewOrder taker = limit(TAKER, side, at(reach), wanted, OWN);
     taker.type = oneIn(5) ? OrderType::MARKET : OrderType::LIMIT;
     taker.stp = oneIn(2) ? STPMode::None : static_cast<STPMode>(pick(1, 4));
     taker.reduceOnly = shape.perp && oneIn(6);

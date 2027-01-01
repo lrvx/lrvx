@@ -1093,8 +1093,11 @@ class Flow
 
   NewOrder order()
   {
-    NewOrder o = limit(++lastId_, pick(0, 1) == 0 ? BUY : SELL, near(), pick(1, 9),
-                       static_cast<uint64_t>(pick(1, static_cast<int>(ACCOUNTS))));
+    const Side side = pick(0, 1) == 0 ? BUY : SELL;
+    const double price = near();
+    const int size = pick(1, 9);
+    const auto account = static_cast<uint64_t>(pick(1, static_cast<int>(ACCOUNTS)));
+    NewOrder o = limit(++lastId_, side, price, size, account);
     o.stp = static_cast<STPMode>(pick(0, 4));
     if (pick(0, 9) < 4)
     {

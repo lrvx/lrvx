@@ -1615,8 +1615,11 @@ TYPED_TEST(VenuePegs, RandomCommandsMoveTheOrderOnlyWithoutHolds)
       const int what = pick(100);
       if (!alive && what < 50)
       {
-        subject = peggedOrder(next++, OWNER, pick(2) == 0 ? Side::BUY : Side::SELL,
-                              static_cast<PegRef>(1 + pick(3)), (pick(7) - 3) * kTick, 1 + pick(4));
+        const Side side = pick(2) == 0 ? Side::BUY : Side::SELL;
+        const auto ref = static_cast<PegRef>(1 + pick(3));
+        const auto offset = (pick(7) - 3) * kTick;
+        const int size = 1 + pick(4);
+        subject = peggedOrder(next++, OWNER, side, ref, offset, size);
         subject.lastLook = true;
         command = subject;
         touched = true;
@@ -1643,16 +1646,25 @@ TYPED_TEST(VenuePegs, RandomCommandsMoveTheOrderOnlyWithoutHolds)
       {
         if (const auto o = freeOrder())
         {
-          command = pick(2) == 0
-                        ? cancelOf(o->id, o->accountId)
-                        : amendOf(o->id, o->accountId, 100 + (pick(13) - 6) * kTick, 1 + pick(4));
+          if (pick(2) == 0)
+          {
+            command = cancelOf(o->id, o->accountId);
+          }
+          else
+          {
+            const auto price = 100 + (pick(13) - 6) * kTick;
+            const int size = 1 + pick(4);
+            command = amendOf(o->id, o->accountId, price, size);
+          }
         }
       }
       else if (what < 90)
       {
-        NewOrder o = limitOrder(next++, 3 + static_cast<uint64_t>(pick(4)),
-                                pick(2) == 0 ? Side::BUY : Side::SELL, 100 + (pick(13) - 6) * kTick,
-                                1 + pick(4));
+        const auto account = 3 + static_cast<uint64_t>(pick(4));
+        const Side side = pick(2) == 0 ? Side::BUY : Side::SELL;
+        const auto price = 100 + (pick(13) - 6) * kTick;
+        const int size = 1 + pick(4);
+        NewOrder o = limitOrder(next++, account, side, price, size);
         o.lastLook = pick(100) < 40;
         o.tif = pick(100) < 25 ? TimeInForce::IOC : TimeInForce::GTC;
         command = o;
