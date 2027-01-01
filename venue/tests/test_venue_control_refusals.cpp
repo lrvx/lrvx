@@ -24,10 +24,14 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <map>
+#include <optional>
+#include <random>
 #include <set>
 #include <string>
 #include <string_view>
@@ -78,7 +82,7 @@ std::string dump(const InstrumentRegistry& reg)
 // Instrument 1 is listed; 2 is free, 9 is never listed.
 struct Console
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   std::vector<InboundCommand> forwarded;
   std::vector<SymbolId> snapshots;
   ControlApi api;
@@ -746,7 +750,7 @@ TEST(VenueControlRefusals, TheUnknownFieldIsReportedBeforeAnyOtherRefusal)
     c.expectRefused(request(k.method, with(k.fields, "comment", "1")), unknownField("comment"));
   }
 
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   reg.listInstrument(listed(1));
   ControlApi noHook(reg);
   EXPECT_EQ(noHook.handle(R"({"method":"snapshotNow","symbol":1})"), ControlApi::err("unsupported"));
@@ -963,19 +967,31 @@ TEST(VenueControlRefusals, AWrittenZeroStaysZeroInEveryField)
                      } });
 }
 
-TEST(VenueControlRefusals, HalfOfTheLastDecimalIsRoundedUpInEveryField)
+TEST(VenueControlRefusals, DigitsPastTheLastDecimalAreRefusedInEveryField)
 {
   eachDecimalField([](const Verb& v, const std::string& field, const Fields& fields)
                    {
-                     for (const char* value : {"5e-9", "0.000000005", "6e-9", "1e-8", "1.4e-8"})
+                     for (const char* value : {"5e-9", "0.000000005", "6e-9", "1.4e-8", "0.000000014",
+                                               "1.000000005", "1000000005e-9", "1.00000001e-1"})
                      {
-                       const std::string req = request(v.method, with(fields, field, value));
-                       SCOPED_TRACE(req);
                        Console c;
-                       EXPECT_EQ(c.api.handle(req), ControlApi::ok());
-                       ASSERT_EQ(c.forwarded.size(), 1u);
-                       EXPECT_EQ(rawOf(c.forwarded.front(), field), 1);
+                       c.expectRefused(request(v.method, with(fields, field, value)), kBadField);
                      } });
+}
+
+TEST(VenueControlRefusals, AnExponentIsReadAsTheSameNumberWrittenOut)
+{
+  const std::pair<const char*, int64_t> cases[] = {
+      {"1e-8", 1}, {"0.00000001", 1}, {"0.1e0", 10'000'000}, {"12.34567891E0", 1'234'567'891}, {"1.15e2", 11'500'000'000}, {"100000000000e-3", 10'000'000'000'000'000}, {"1.0000000000000000000e-8", 1}};
+  for (const auto& [value, raw] : cases)
+  {
+    SCOPED_TRACE(value);
+    Console c;
+    const auto* r = c.accept<SetRiskLimits>(
+        request("setRiskLimits", {{"symbol", "1"}, {"maxPositionQty", value}}));
+    ASSERT_NE(r, nullptr);
+    EXPECT_EQ(r->maxPositionQty.raw(), raw);
+  }
 }
 
 TEST(VenueControlRefusals, ACorrectionThatRoundsToZeroIsNotAMissingOne)
@@ -1001,14 +1017,16 @@ TEST(VenueControlRefusals, ARegisteredMethodReadsDecimalsByTheSameRule)
         Price op{};
         Quantity oq{};
         Volume ov{};
+        // `value` by reference: arguments are evaluated in no fixed order, and the
+        // read fills it.
         const auto show = [&seen](bool read, const auto& value)
         { seen += read ? std::to_string(value.raw()) + "|" : "refused|"; };
-        show(req.decimalField("x", p), p);
-        show(req.decimalField("x", q), q);
-        show(req.decimalField("x", v), v);
-        show(req.optionalDecimalField("x", op), op);
-        show(req.optionalDecimalField("x", oq), oq);
-        show(req.optionalDecimalField("x", ov), ov);
+        show(req.decimalField("x", p, SymbolScale{}.price), p);
+        show(req.decimalField("x", q, SymbolScale{}.qty), q);
+        show(req.decimalField("x", v, kMoneyScale), v);
+        show(req.optionalDecimalField("x", op, SymbolScale{}.price), op);
+        show(req.optionalDecimalField("x", oq, SymbolScale{}.qty), oq);
+        show(req.optionalDecimalField("x", ov, kMoneyScale), ov);
         return ControlApi::ok(); }));
 
   const auto read = [&](const std::string& value)
@@ -1032,9 +1050,10 @@ TEST(VenueControlRefusals, ARegisteredMethodReadsDecimalsByTheSameRule)
   {
     EXPECT_EQ(read(value), sixTimes("0|")) << value;
   }
-  EXPECT_EQ(read("5e-9"), sixTimes("1|"));
+  EXPECT_EQ(read("5e-9"), sixTimes("refused|"));
+  EXPECT_EQ(read("1e-8"), sixTimes("1|"));
   // Only the limits of the built-in commands refuse a sign.
-  EXPECT_EQ(read("-5e-9"), sixTimes("-1|"));
+  EXPECT_EQ(read("-1e-8"), sixTimes("-1|"));
   EXPECT_EQ(read("-1"), sixTimes("-100000000|"));
 
   seen.clear();
@@ -1090,14 +1109,14 @@ TEST(VenueControlRefusals, NegativeValuesOutsideTheLimitsAreTakenAsBefore)
   EXPECT_EQ(f->nextFundingNs.raw(), -5);
 
   const auto* b = c.accept<SetBands>(
-      R"({"method":"setBand","symbol":1,"minPrice":-40.5,"maxPrice":-5e-9})");
+      R"({"method":"setBand","symbol":1,"minPrice":-40.5,"maxPrice":-1e-8})");
   ASSERT_NE(b, nullptr);
   EXPECT_EQ(b->minPrice, px(-40.5));
   EXPECT_EQ(b->maxPrice.raw(), -1);
   EXPECT_EQ(c.reg.get(1)->minPrice, px(-40.5));
 
   const auto* a = c.accept<AdjustPosition>(
-      R"({"method":"adjustPosition","symbol":1,"account":11,"qtyDelta":-5e-9,"reason":"manual"})");
+      R"({"method":"adjustPosition","symbol":1,"account":11,"qtyDelta":-1e-8,"reason":"manual"})");
   ASSERT_NE(a, nullptr);
   EXPECT_EQ(a->qtyDeltaRaw, -1);
 }
@@ -1117,7 +1136,7 @@ struct Venue
 {
   Ledger ledger;
   std::vector<OutboundEvent> events;
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   MatchingEngine<MatchingBook> engine;
   ControlApi api;
   int64_t now{0};
@@ -1567,9 +1586,9 @@ TEST(VenueControlRefusals, ARefusedNumberLeavesTheVariableAsItWas)
       {
         decimal = optional = limit = qty(7);
         number = 7;
-        EXPECT_FALSE(req.decimalField("x", decimal));
-        EXPECT_FALSE(req.optionalDecimalField("x", optional));
-        EXPECT_FALSE(req.nonNegativeField("x", limit));
+        EXPECT_FALSE(req.decimalField("x", decimal, SymbolScale{}.qty));
+        EXPECT_FALSE(req.optionalDecimalField("x", optional, SymbolScale{}.qty));
+        EXPECT_FALSE(req.nonNegativeField("x", limit, SymbolScale{}.qty));
         EXPECT_FALSE(req.doubleField("nan", number));
         EXPECT_FALSE(req.doubleField("inf", number));
         EXPECT_FALSE(req.doubleField("tiny", number));
@@ -1589,7 +1608,7 @@ TEST(VenueControlRefusals, ARefusedNumberLeavesTheVariableAsItWas)
   ASSERT_TRUE(c.api.registerMethod("readLimit", [&](const ControlRequest& req)
                                    {
                                      limit = qty(7);
-                                     EXPECT_FALSE(req.nonNegativeField("x", limit));
+                                     EXPECT_FALSE(req.nonNegativeField("x", limit, SymbolScale{}.qty));
                                      return ControlApi::ok(); }));
   EXPECT_EQ(c.api.handle(request("readLimit", {{"x", "-1"}})), ControlApi::ok());
   EXPECT_EQ(limit, qty(7));
@@ -2126,4 +2145,360 @@ TEST(VenueControlRefusals, AValueWithoutQuotesEndsAtAQuoteOrABracket)
                   kBadJson);
   c.expectRefused(R"({"method":"halt","halted":true,"id":x{"a":1,"symbol":1})", kBadJson);
   c.expectRefused(R"({"method":"halt","symbol":1"halted":true})", kBadJson);
+}
+
+// ---------------------------------------------------------------------------
+// The ways to write a number
+
+namespace
+{
+
+// Reads one decimal at any scale; nullopt is a refusal.
+struct DecimalReader
+{
+  Console c;
+  int64_t scale{1};
+  std::optional<int64_t> raw;
+
+  DecimalReader()
+  {
+    EXPECT_TRUE(c.api.registerMethod("readAt", [this](const ControlRequest& req)
+                                     {
+                                       Price p{};
+                                       raw.reset();
+                                       if (!req.decimalField("x", p, scale))
+                                       {
+                                         return ControlApi::err("bad_field");
+                                       }
+                                       raw = p.raw();
+                                       return ControlApi::ok(); }));
+  }
+
+  std::optional<int64_t> operator()(const std::string& value, int64_t at)
+  {
+    scale = at;
+    const std::string answer = c.api.handle(request("readAt", {{"x", value}}));
+    EXPECT_EQ(answer, raw ? ControlApi::ok() : kBadField);
+    return raw;
+  }
+};
+
+constexpr int64_t kScales[] = {1, 10'000, 100'000'000, 1'000'000'000'000};
+
+// An unsigned number: its digits, and how many of them stand before the point.
+// Below zero there are zeros between the point and the first digit.
+struct Number
+{
+  std::string digits;
+  int whole{0};
+};
+
+std::string writtenOut(const Number& n)
+{
+  const int size = static_cast<int>(n.digits.size());
+  if (n.whole <= 0)
+  {
+    return "0." + std::string(static_cast<size_t>(-n.whole), '0') + n.digits;
+  }
+  if (n.whole >= size)
+  {
+    return n.digits + std::string(static_cast<size_t>(n.whole - size), '0');
+  }
+  return n.digits.substr(0, static_cast<size_t>(n.whole)) + "." + n.digits.substr(static_cast<size_t>(n.whole));
+}
+
+// The raw of a number that is written out, by long arithmetic.
+std::optional<int64_t> rawOfWrittenOut(const std::string& text, int64_t scale)
+{
+  const size_t point = std::min(text.find('.'), text.size());
+  std::string fraction = point < text.size() ? text.substr(point + 1) : "";
+  __int128 raw = 0;
+  const auto take = [&raw](char digit)
+  {
+    raw = raw * 10 + (digit - '0');
+    return raw <= kInt64Max;
+  };
+  for (const char digit : text.substr(0, point))
+  {
+    if (!take(digit))
+    {
+      return std::nullopt;
+    }
+  }
+  size_t used = 0;
+  for (int64_t unit = scale; unit > 1; unit /= 10)
+  {
+    if (!take(used < fraction.size() ? fraction[used] : '0'))
+    {
+      return std::nullopt;
+    }
+    ++used;
+  }
+  if (used < fraction.size() && fraction.find_first_not_of('0', used) != std::string::npos)
+  {
+    return std::nullopt;
+  }
+  return static_cast<int64_t>(raw);
+}
+
+struct Dice
+{
+  std::mt19937_64 rng{20'270'101};
+
+  int roll(int low, int high)
+  {
+    return low + static_cast<int>(rng() % static_cast<uint64_t>(high - low + 1));
+  }
+  bool coin() { return roll(0, 1) == 1; }
+
+  // Around the edges of what a scale carries: up to 20 digits, the last of them
+  // from three places above the last one of the scale to two places below it.
+  Number number(int64_t scale)
+  {
+    Number n;
+    n.digits = std::string(static_cast<size_t>(roll(0, 2)), '0');
+    const int size = roll(1, 20);
+    for (int i = 0; i < size; ++i)
+    {
+      n.digits += static_cast<char>('0' + roll(0, 9));
+    }
+    n.digits += std::string(static_cast<size_t>(coin() ? 0 : roll(0, 4)), '0');
+    int places = 0;
+    for (; scale > 1; scale /= 10)
+    {
+      ++places;
+    }
+    n.whole = static_cast<int>(n.digits.size()) - roll(-3, places + 2);
+    return n;
+  }
+
+  // The same number with the point anywhere and the exponent that puts it back.
+  std::string withExponent(const Number& n)
+  {
+    const int size = static_cast<int>(n.digits.size());
+    const int point = roll(0, size);
+    std::string out = n.digits.substr(0, static_cast<size_t>(point));
+    if (point == 0 && coin())
+    {
+      out += "0";
+    }
+    if (point < size || coin())
+    {
+      out += "." + n.digits.substr(static_cast<size_t>(point));
+    }
+    const int exponent = n.whole - point;
+    if (exponent == 0 && coin())
+    {
+      return out;
+    }
+    out += coin() ? "e" : "E";
+    out += exponent < 0 ? "-" : coin() ? "+"
+                                       : "";
+    return out + std::string(static_cast<size_t>(roll(0, 2)), '0') + std::to_string(std::abs(exponent));
+  }
+};
+
+}  // namespace
+
+TEST(VenueControlRefusals, EverySpellingOfANumberIsReadAsTheNumberWrittenOut)
+{
+  DecimalReader read;
+  Dice dice;
+  for (const int64_t scale : kScales)
+  {
+    int taken = 0;
+    int refused = 0;
+    for (int i = 0; i < 20'000; ++i)
+    {
+      const Number n = dice.number(scale);
+      const std::string plain = writtenOut(n);
+      std::optional<int64_t> expected = rawOfWrittenOut(plain, scale);
+      const std::string sign = dice.coin() ? "-" : dice.coin() ? "+"
+                                                               : "";
+      if (expected && sign == "-")
+      {
+        *expected = -*expected;
+      }
+      ++(expected ? taken : refused);
+      SCOPED_TRACE(sign + plain + " at " + std::to_string(scale));
+      EXPECT_EQ(read(sign + plain, scale), expected);
+      for (int spelling = 0; spelling < 3; ++spelling)
+      {
+        const std::string text = sign + dice.withExponent(n);
+        EXPECT_EQ(read(text, scale), expected) << text;
+      }
+      ASSERT_FALSE(HasFailure());
+    }
+    EXPECT_GT(taken, 4'000) << scale;
+    EXPECT_GT(refused, 4'000) << scale;
+  }
+}
+
+TEST(VenueControlRefusals, TheLastDigitOfALongNumberIsKept)
+{
+  struct Case
+  {
+    const char* text;
+    int64_t scale;
+    std::optional<int64_t> raw;
+  };
+  const std::optional<int64_t> refused;
+  const Case cases[] = {
+      {"9.007199254740993e7", 100'000'000, 9'007'199'254'740'993},
+      {"1234567.1234567891e1", 100'000'000, refused},
+      {"1234567.123456789e1", 100'000'000, 1'234'567'123'456'789},
+      {"1234567.1234567890e1", 100'000'000, 1'234'567'123'456'789},
+      {"92233720368.54775807", 100'000'000, kInt64Max},
+      {"9223372036854775807e-8", 100'000'000, kInt64Max},
+      {"9.223372036854775807E+10", 100'000'000, kInt64Max},
+      {".00092233720368547758070000e14", 100'000'000, kInt64Max},
+      {"-9.223372036854775807e10", 100'000'000, -kInt64Max},
+      {"9223372036854775806e-8", 100'000'000, kInt64Max - 1},
+      {"92233720368.54775808", 100'000'000, refused},
+      {"9223372036854775808e-8", 100'000'000, refused},
+      {"9.223372036854775808e10", 100'000'000, refused},
+      {"9.3e10", 100'000'000, refused},
+      {"9.2e10", 100'000'000, 9'200'000'000'000'000'000},
+      {"1e11", 100'000'000, refused},
+      {"1e10", 100'000'000, 1'000'000'000'000'000'000},
+      {"18446744073709551617e-8", 100'000'000, refused},
+      {"9.223372036854775807e18", 1, kInt64Max},
+      {"9.223372036854775808e18", 1, refused},
+      {"1e18", 1, 1'000'000'000'000'000'000},
+      {"1e19", 1, refused},
+      {"15e-1", 1, refused},
+      {"150e-1", 1, 15},
+      {"1.5e1", 1, 15},
+      {"9223372.036854775807", 1'000'000'000'000, kInt64Max},
+      {"9.223372036854775807e6", 1'000'000'000'000, kInt64Max},
+      {"9.223372036854775808e6", 1'000'000'000'000, refused},
+      {"1e-12", 1'000'000'000'000, 1},
+      {"1e-13", 1'000'000'000'000, refused},
+      {"10e-13", 1'000'000'000'000, 1},
+  };
+  DecimalReader read;
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.text) + " at " + std::to_string(c.scale));
+    EXPECT_EQ(read(c.text, c.scale), c.raw);
+  }
+}
+
+TEST(VenueControlRefusals, AHugeExponentOrALongNumberIsAnsweredAtOnce)
+{
+  const std::string nines(5'000, '9');
+  const std::string zeros(5'000, '0');
+  const std::string refused[] = {
+      "1e2147483647",
+      "-1e2147483647",
+      "1e-2147483648",
+      "1e2147483648",
+      "1e-2147483649",
+      "1e99999999999",
+      "1e-99999999999",
+      "1e9223372036854775808",
+      "1e" + nines,
+      "1e-" + nines,
+      "1." + zeros + "1e2147483647",
+      "0." + zeros + "1e-2147483648",
+      nines,
+      nines + "e-4990",
+      "0." + nines,
+      "0." + nines + "e2147483647",
+      "1" + zeros + "e-5013",
+      "1" + zeros,
+  };
+  const std::string zero[] = {
+      "0e5",
+      "0.000e-400",
+      "0e2147483647",
+      "-0e-2147483648",
+      "0." + zeros,
+      zeros + "." + zeros + "e-2147483648",
+      zeros + "e2147483647",
+  };
+  const std::string one[] = {
+      "1" + zeros + "e-5000",
+      "1" + zeros + "." + zeros + "e-5000",
+      "0." + zeros + "1e5001",
+      zeros + "1",
+      zeros + "1." + zeros,
+      "1e" + zeros,
+      "1e-" + zeros,
+      "0." + zeros + "1e" + zeros + "5001",
+  };
+  DecimalReader read;
+  const auto start = std::chrono::steady_clock::now();
+  for (int round = 0; round < 50; ++round)
+  {
+    for (const int64_t scale : kScales)
+    {
+      for (const std::string& text : refused)
+      {
+        ASSERT_EQ(read(text, scale), std::nullopt) << text.substr(0, 40) << " at " << scale;
+      }
+      for (const std::string& text : zero)
+      {
+        ASSERT_EQ(read(text, scale), 0) << text.substr(0, 40) << " at " << scale;
+      }
+      for (const std::string& text : one)
+      {
+        ASSERT_EQ(read(text, scale), scale) << text.substr(0, 40) << " at " << scale;
+      }
+    }
+  }
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
+}
+
+// Nought is nought, also with an exponent that no number of 32 bits holds.
+TEST(VenueControlRefusals, AZeroIsZeroWhateverItsExponent)
+{
+  DecimalReader read;
+  for (const char* text : {"0e2147483648", "0e99999999999", "0.00e-99999999999", "-0e99999999999999999999"})
+  {
+    EXPECT_EQ(read(text, 100'000'000), 0) << text;
+  }
+}
+
+TEST(VenueControlRefusals, WhatIsNotANumberIsRefusedInEveryField)
+{
+  const std::vector<std::string> notNumbers = {
+      "e5", ".", "1e", "1e+", "1e-", "1e+-2", "1e-+2", "1e--2", "1e++2", "1e2.5", "1e2e3", "1.2.3", "..5", "--1",
+      "+-1", "-+1", "++1", "-", "+", "-.", ".e5", "1e5x", "x1", "1x", "1_000", "0x10", "0x1p4", "nan", "-nan", "inf",
+      "+inf", "infinity", "true", "null"};
+  eachDecimalField([&](const Verb& v, const std::string& field, const Fields& fields)
+                   {
+                     for (const std::string& text : notNumbers)
+                     {
+                       Console c;
+                       c.expectRefused(request(v.method, with(fields, field, text)), kBadField);
+                       c.expectRefused(request(v.method, with(fields, field, quoted(text))), kBadField);
+                     }
+                     Console c;
+                     c.expectRefused(request(v.method, with(fields, field, "\"\"")), kBadField); });
+
+  DecimalReader read;
+  for (const int64_t scale : kScales)
+  {
+    for (const std::string& text : notNumbers)
+    {
+      EXPECT_EQ(read(text, scale), std::nullopt) << text;
+    }
+  }
+}
+
+TEST(VenueControlRefusals, APointWithNothingOnOneSideAndASignedExponentAreNumbers)
+{
+  const std::pair<const char*, int64_t> tenths[] = {
+      {".5", 5}, {"5.", 50}, {"+1.5", 15}, {"1E2", 1'000}, {"1e+2", 1'000}, {"-.5", -5}, {"-5.", -50}, {"+.5", 5}, {"5.e1", 500}, {".5E+1", 50}, {"50e-2", 5}, {"1e0", 10}, {"1e-0", 10}, {"1e+02", 1'000}, {"007", 70}};
+  DecimalReader read;
+  for (const int64_t scale : {int64_t{10}, int64_t{10'000}, int64_t{100'000'000}, int64_t{1'000'000'000'000}})
+  {
+    for (const auto& [text, value] : tenths)
+    {
+      SCOPED_TRACE(std::string(text) + " at " + std::to_string(scale));
+      EXPECT_EQ(read(text, scale), value * (scale / 10));
+      EXPECT_EQ(read(quoted(text), scale), value * (scale / 10));
+    }
+  }
 }

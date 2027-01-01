@@ -152,12 +152,45 @@ Amount MatchingEngine<Book>::imForRaw(int64_t qtyRaw, int64_t priceRaw) const
 template <class Book>
 bool MatchingEngine<Book>::reserveFunds(const NewOrder& o)
 {
-  // A market order an auction collects waits at a level of the book, and the
-  // band can reach past the last one.
-  const Price top = session_.auction() && o.type == OrderType::MARKET
-                        ? marketRestPrice(Side::BUY, o.price)
-                        : Price{};
-  return credit_.reserveFunds(o, cfg_, ledger_, top);
+  std::optional<Price> highest;
+  if (ledger_ != nullptr && o.type == OrderType::MARKET)
+  {
+    if (!session_.auction())
+    {
+      // The band does not stop a match: with none set, or one narrowed over
+      // orders that rest already, a print can be above it.
+      highest = std::max(cfg_.maxPrice, matcher_.highestPrice(o, book_));
+    }
+    else if (cfg_.maxPrice.raw() > 0 || o.price.raw() > 0)
+    {
+      // An auction trades it no higher than the level it waits at. At zero it
+      // pays any price.
+      const Price rest = marketRestPrice(Side::BUY, o.price);
+      highest = rest.raw() > 0 ? std::optional<Price>{rest} : std::nullopt;
+    }
+  }
+  else if (ledger_ != nullptr && cfg_.linearPerp && o.side == Side::SELL && !o.postOnly &&
+           !session_.auction())
+  {
+    highest = matcher_.highestPrice(o, book_);
+  }
+  return credit_.reserveFunds(o, cfg_, ledger_, highest);
+}
+
+// The part of an order that came to rest needs no more than its own price asks
+// for. While last look holds another part of it, that part settles out of the
+// same reservation at the price the whole was reserved at, so nothing goes back
+// before the last hold resolves. A market order of the auction has no price of
+// its own.
+template <class Book>
+void MatchingEngine<Book>::releaseAboveRestingPrice(OrderId id)
+{
+  const RestingOrder* o = book_.find(id);
+  if (o == nullptr || hasHoldsFor(id) || auctionMarket_.contains(id))
+  {
+    return;
+  }
+  credit_.lowerReservation(id, o->leaves + o->hidden, o->price, cfg_, ledger_);
 }
 
 // Deposits/withdrawals are sequenced commands, not direct Ledger calls, so
@@ -263,7 +296,8 @@ void MatchingEngine<Book>::releaseReservationExceptHeld(OrderId id)
 }
 
 // After the last hold on an order resolves: if the order is gone from the
-// book (and the stop book), free any leftover reservation and drop tracking.
+// book (and the stop book), free any leftover reservation and drop tracking. If
+// it rests, free what only the held part could need.
 // Complements the emit_ wrapper, which defers this cleanup while holds are
 // open (see the complete-with-holds note there).
 template <class Book>
@@ -271,6 +305,7 @@ void MatchingEngine<Book>::cleanupOrderIfDone(OrderId id)
 {
   if (book_.contains(id) || stops_.contains(id) || hasHoldsFor(id))
   {
+    releaseAboveRestingPrice(id);
     return;
   }
   releaseReservation(id);

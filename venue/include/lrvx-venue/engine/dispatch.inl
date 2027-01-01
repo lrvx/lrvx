@@ -36,8 +36,8 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
       clearing_(cfg_, sink_,
                 engine::Clearing::Hooks{
                     this,
-                    [](void* c, OrderId id, int64_t qtyRaw)
-                    { return static_cast<MatchingEngine*>(c)->consumeOrderIM(id, qtyRaw); },
+                    [](void* c, OrderId id, int64_t qtyRaw, int64_t priceRaw)
+                    { return static_cast<MatchingEngine*>(c)->consumeOrderIM(id, qtyRaw, priceRaw); },
                     [](void* c, OrderId id, int64_t qtyRaw, uint64_t acct)
                     { static_cast<MatchingEngine*>(c)->releaseOrderIM(id, qtyRaw, acct); },
                     [](void* c, uint64_t acct)
@@ -81,6 +81,8 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
           engine::LastLook::Sweep sweep{taker, leaves};
           return resolveHoldsFor(resting, &sweep);
         });
+    matcher_.setRestingHeldHook([this](OrderId resting)
+                                { return lastLook_.heldQtyFor(resting); });
   }
 
   // An STP decrement trims a resting order in place. Freeing the reservation

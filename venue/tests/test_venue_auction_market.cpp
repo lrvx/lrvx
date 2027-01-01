@@ -1426,7 +1426,7 @@ TYPED_TEST(VenueAuctionMarket, AFixReplaceWithoutAPriceLeavesItAMarketOrder)
     Venue<TypeParam> v;
     v.preOpen();
     v.all(fromFix(market(1, BUY, 5)));
-    const auto c = FixCodec::decode(fixReplace(1, size, ""));
+    const auto c = FixCodec::decode(SymbolScales{}, fixReplace(1, size, ""));
     ASSERT_TRUE(c.has_value());
     EXPECT_EQ(v.send(*c), (Log{amended(1, 140, size, size < 5)}));
     v.all(limit(2, SELL, 100, 1));
@@ -1440,7 +1440,7 @@ TYPED_TEST(VenueAuctionMarket, AFixReplaceWithAPriceMakesItALimitOrder)
   Venue<TypeParam> v;
   v.preOpen();
   v.all(fromFix(market(1, BUY, 5)));
-  const auto c = FixCodec::decode(fixReplace(1, 5, "100"));
+  const auto c = FixCodec::decode(SymbolScales{}, fixReplace(1, 5, "100"));
   ASSERT_TRUE(c.has_value());
   EXPECT_EQ(v.send(*c), (Log{amended(1, 100, 5, false)}));
   v.all(market(2, SELL, 1));

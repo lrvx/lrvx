@@ -423,6 +423,12 @@ class BacktestRunner : public ISignalHandler
   [[nodiscard]] BacktestResult result() const;
   [[nodiscard]] BacktestResult extractResult();
 
+  /// Sets the price the results value an open position of `symbol` at: the
+  /// last one this run replayed, a trade's price or a bar's close. Book
+  /// records do not move it. The runs call this themselves; a caller that
+  /// feeds executor() trade by trade instead has to call it for every trade.
+  void noteLastPrice(SymbolId symbol, Price price);
+
   // ISignalHandler
   void onSignal(const Signal& signal) override;
 
@@ -538,9 +544,6 @@ class BacktestRunner : public ISignalHandler
   // Hands the venue's fee ladder (when there is one) to a result before it
   // replays the fills, so the fills are priced at the venue's tier.
   void attachFeeSchedule(BacktestResult& res) const;
-  // The last price this run replayed for `symbol`: a trade's price, or a
-  // bar's close on bar replay. Book records do not move it.
-  void noteLastPrice(SymbolId symbol, Price price);
   bool hasLastPrice(SymbolId symbol) const;
   // Marks every open position in `res` at the last price the run saw for
   // its symbol.

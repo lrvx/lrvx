@@ -132,7 +132,7 @@ extern "C" int close(int fd)
 
 TEST(VenueConnectionLifecycle, ControlServerClosesEachDescriptorOnce)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   ControlApi api(reg);
   TcpControlServer srv(api);
   const int port = srv.start(0);

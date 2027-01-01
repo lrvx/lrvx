@@ -923,7 +923,7 @@ class ConnectionsOfOneClient : public ::testing::Test
   };
 
   SessionRegistry registry;
-  FixSessionHost host;
+  FixSessionHost host{SymbolScales{}};
 };
 
 TEST_F(ConnectionsOfOneClient, AReplacedOneCannotLogOnAnyMore)

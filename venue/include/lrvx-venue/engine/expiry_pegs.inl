@@ -70,13 +70,15 @@ std::optional<Price> MatchingEngine<Book>::bestQuoted(Side side, std::optional<O
 }
 
 // Peg price for `side` tracking `ref` (+ signed offset), tick-aligned, clamped
-// to not cross the opposite touch and to stay inside the price band. The order
+// to not cross the opposite touch and to stay inside the price band. Nothing when
+// no price does both: the opposite touch rests at the edge of the band or beyond
+// it. An auction accumulates a crossed book, so there the edge will do. The order
 // itself (`self`) is left out of the market it is priced from: a peg that is the
 // touch would otherwise reference itself and step one tick toward the opposite
 // side on every command.
 template <class Book>
-int64_t MatchingEngine<Book>::pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw,
-                                           OrderId self) const
+std::optional<int64_t> MatchingEngine<Book>::pegTargetRaw(Side side, PegRef ref,
+                                                          int64_t offsetRaw, OrderId self) const
 {
   const auto bb = bestQuoted(Side::BUY, self);
   const auto ba = bestQuoted(Side::SELL, self);
@@ -89,14 +91,21 @@ int64_t MatchingEngine<Book>::pegTargetRaw(Side side, PegRef ref, int64_t offset
   m.tickRaw = cfg_.tickSize.raw();
   m.minPriceRaw = cfg_.minPrice.raw();
   m.maxPriceRaw = cfg_.maxPrice.raw();
-  return PegBook::targetRaw(side, ref, offsetRaw, m);
+  const int64_t target = PegBook::targetRaw(side, ref, offsetRaw, m);
+  const bool crosses = side == Side::BUY ? m.hasAsk && target >= m.askRaw
+                                         : m.hasBid && target <= m.bidRaw;
+  if (crosses && !session_.auction())
+  {
+    return std::nullopt;
+  }
+  return target;
 }
 
 // Re-price pegged orders to track the book at each submit boundary. An order
 // whose target has not changed is not touched and keeps its place in the queue.
 // Repricing re-queues the order (time priority resets) and, for real-money
 // settlement, re-reserves buying power at the new price (cancels the peg if
-// unaffordable).
+// unaffordable). A peg with no price to stand at is canceled too.
 template <class Book>
 void MatchingEngine<Book>::repeg()
 {
@@ -106,6 +115,98 @@ void MatchingEngine<Book>::repeg()
   }
   std::vector<OrderId> ids;
   pegs_.sortedIds(ids);  // which pegs are repriced, and in what order
+  dropPegsWithoutPrice(ids);
+  std::vector<OrderId> waiting;
+  repricePegs(ids, waiting, bandOfOnePrice());
+  if (!waiting.empty())
+  {
+    // What leaves a peg without a price can be another peg, which gives way once
+    // it is priced with this one at the edge of the band. So all are asked again.
+    repricePegs(ids, waiting, true);
+    const auto gone = [this](OrderId id)
+    { return pegs_.find(id) == nullptr; };
+    if (std::any_of(waiting.begin(), waiting.end(), gone))
+    {
+      // The others were priced with it still on the book.
+      waiting.clear();
+      repricePegs(ids, waiting, true);
+    }
+  }
+}
+
+// In such a band no order can give way to one on the other side.
+template <class Book>
+bool MatchingEngine<Book>::bandOfOnePrice() const
+{
+  return cfg_.maxPrice.raw() > 0 && cfg_.minPrice >= cfg_.maxPrice;
+}
+
+// Cancel the pegs that have no price whatever the other pegs do: an order that
+// stays where it is rests on the other side at the edge of the band or beyond
+// it. They go before any peg is priced, so that none moves because of an order
+// that leaves.
+template <class Book>
+void MatchingEngine<Book>::dropPegsWithoutPrice(const std::vector<OrderId>& ids)
+{
+  if (session_.auction())
+  {
+    return;
+  }
+  for (Side side : {Side::BUY, Side::SELL})
+  {
+    const Side other = side == Side::BUY ? Side::SELL : Side::BUY;
+    const Price edge = side == Side::BUY ? cfg_.minPrice : cfg_.maxPrice;
+    const auto inTheWay = [&](Price p)
+    { return side == Side::BUY ? p <= edge : p >= edge; };
+    const auto best = bestQuoted(other);
+    if (edge.raw() <= 0 || !best || !inTheWay(*best))
+    {
+      continue;
+    }
+    std::vector<OrderId> pegs;
+    for (OrderId id : ids)
+    {
+      const PegBook::Peg* spec = pegs_.find(id);
+      if (spec != nullptr && spec->side == side && !hasHoldsFor(id))
+      {
+        pegs.push_back(id);
+      }
+    }
+    if (pegs.empty())
+    {
+      continue;  // the book is walked only for somebody
+    }
+    bool stays = bandOfOnePrice();
+    if (!stays)
+    {
+      book_.forEachOrder(
+          [&](const RestingOrder& o)
+          {
+            stays = stays || (o.side == other && inTheWay(o.price) &&
+                              (pegs_.find(o.id) == nullptr || hasHoldsFor(o.id)));
+          });
+    }
+    if (!stays)
+    {
+      continue;
+    }
+    for (OrderId id : pegs)
+    {
+      if (const auto o = book_.cancel(id))
+      {
+        dropPeg(*o, CancelReason::BookRefused);
+      }
+    }
+  }
+}
+
+// One pass over the pegs in the order of `ids`. Without a price a peg waits at
+// the edge of the band, where the others see it, and its id goes to `waiting`.
+// Nobody is told: the `last` pass gives it a price or cancels it.
+template <class Book>
+void MatchingEngine<Book>::repricePegs(const std::vector<OrderId>& ids,
+                                       std::vector<OrderId>& waiting, bool last)
+{
   for (OrderId id : ids)
   {
     const PegBook::Peg* spec = pegs_.find(id);
@@ -126,55 +227,79 @@ void MatchingEngine<Book>::repeg()
       pegs_.erase(id);
       continue;  // already filled / gone
     }
-    const int64_t target = pegTargetRaw(spec->side, spec->ref, spec->offsetRaw, id);
-    if (resting->price.raw() == target)
+    const std::optional<int64_t> target = pegTargetRaw(spec->side, spec->ref, spec->offsetRaw, id);
+    const bool waited = last && std::binary_search(waiting.begin(), waiting.end(), id);
+    if (target == resting->price.raw() && !waited)
     {
       continue;
     }
-    const auto ro = book_.cancel(id);
-    // The reprice is re-funded whether or not a ledger is bound: with no
-    // ledger reserveFunds still consults the setCreditCheck hook, and
-    // skipping the whole block here was the one path where a repriced peg
-    // escaped a check that submit and stop-trigger both apply.
+    RestingOrder o = *book_.cancel(id);
+    if (target)
     {
-      releaseReservation(id);  // no-op without a ledger
-      NewOrder synth;
-      synth.id = id;
-      synth.symbol = cfg_.id;
-      synth.side = ro->side;
-      synth.type = OrderType::LIMIT;
-      synth.price = Price::fromRaw(target);
-      synth.quantity = Quantity::fromRaw(ro->leaves.raw() + ro->hidden.raw());
-      synth.accountId = ro->accountId;
-      if (!reserveFunds(synth))  // cannot fund the reprice -> drop the peg
+      repricePeg(o, Price::fromRaw(*target));
+      continue;
+    }
+    if (!last)
+    {
+      o.price = o.side == Side::BUY ? cfg_.minPrice : cfg_.maxPrice;
+      if (restOnBook(o.side, o) == RejectReason::None)
       {
-        forgetOrder(id);
-        pegs_.erase(id);
-        sink_(OrderCanceled{id, cfg_.id, CancelReason::UserRequested, ro->accountId,
-                            ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
+        waiting.push_back(id);
         continue;
       }
     }
-    RestingOrder nr = *ro;
-    nr.price = Price::fromRaw(target);
-    // The peg target is computed from the touch and is not bounded by the
-    // ladder, so a reference that ran past the band gives a price with no
-    // level. The order is already off the book at this point: cancel it
-    // rather than leave the owner an OrderModified for nothing.
-    if (restOnBook(nr.side, nr) != RejectReason::None)
-    {
-      releaseReservation(id);
-      forgetOrder(id);
-      pegs_.erase(id);
-      sink_(OrderCanceled{id, cfg_.id, CancelReason::BookRefused, nr.accountId, nr.clientOrderId,
-                          nr.leaves + nr.hidden, nr.cumQty});
-      continue;
-    }
-    // nr is a copy of the canceled resting order (*ro), so nr.cumQty is
-    // already its real running total -- a reprice never trades.
-    sink_(OrderModified{id, cfg_.id, Price::fromRaw(target), nr.leaves + nr.hidden, false, nr.accountId,
-                        nr.clientOrderId, nr.cumQty, nr.leaves});
+    // Left at its old price it would no longer track anything.
+    dropPeg(o, CancelReason::BookRefused);
   }
+}
+
+// Put a peg that is off the book back at `price`.
+template <class Book>
+void MatchingEngine<Book>::repricePeg(RestingOrder o, Price price)
+{
+  // The reprice is re-funded whether or not a ledger is bound: with no
+  // ledger reserveFunds still consults the setCreditCheck hook, and
+  // skipping the whole block here was the one path where a repriced peg
+  // escaped a check that submit and stop-trigger both apply.
+  releaseReservation(o.id);  // no-op without a ledger
+  NewOrder synth;
+  synth.id = o.id;
+  synth.symbol = cfg_.id;
+  synth.side = o.side;
+  synth.type = OrderType::LIMIT;
+  synth.price = price;
+  synth.quantity = Quantity::fromRaw(o.leaves.raw() + o.hidden.raw());
+  synth.accountId = o.accountId;
+  if (!reserveFunds(synth))  // cannot fund the reprice -> drop the peg
+  {
+    dropPeg(o, CancelReason::UserRequested);
+    return;
+  }
+  o.price = price;
+  // The peg target is computed from the touch and is not bounded by the
+  // ladder, so a reference that ran past the band gives a price with no
+  // level. The order is already off the book at this point: cancel it
+  // rather than leave the owner an OrderModified for nothing.
+  if (restOnBook(o.side, o) != RejectReason::None)
+  {
+    dropPeg(o, CancelReason::BookRefused);
+    return;
+  }
+  // o is a copy of the order that was on the book, so o.cumQty is already its
+  // real running total -- a reprice never trades.
+  sink_(OrderModified{o.id, cfg_.id, price, o.leaves + o.hidden, false, o.accountId,
+                      o.clientOrderId, o.cumQty, o.leaves});
+}
+
+// The end of a peg that is off the book already.
+template <class Book>
+void MatchingEngine<Book>::dropPeg(const RestingOrder& o, CancelReason reason)
+{
+  releaseReservation(o.id);
+  forgetOrder(o.id);
+  pegs_.erase(o.id);
+  sink_(OrderCanceled{o.id, cfg_.id, reason, o.accountId, o.clientOrderId, o.leaves + o.hidden,
+                      o.cumQty});
 }
 
 // OCO: after matching, cancel the losing siblings of every group that had a

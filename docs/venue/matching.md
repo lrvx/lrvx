@@ -443,7 +443,9 @@ profile does not allow.
 `NewOrder` carries the full venue vocabulary:
 
 - **Types**: `LIMIT`, `MARKET`, `STOP_MARKET`, `STOP_LIMIT`, `TAKE_PROFIT*`,
-  `TRAILING_STOP`.
+  `TRAILING_STOP`. A stop-limit or a take-profit-limit that fires and rests is the
+  order it would be if it were sent at that moment: last look, post-only,
+  reduce-only and the iceberg peak included.
 - **TIF**: `GTC`, `IOC`, `FOK`, `GTD` (with `expiryNs`), `POST_ONLY`.
 - **Iceberg.** `visibleQuantity` shows a peak and hides the rest; the hidden
   reserve is real liquidity for matching and stays out of the public feed.
@@ -461,6 +463,17 @@ profile does not allow.
   bid == ask and nobody could trade out of it. The reason is its own rather
   than `TickSizeViolation`: no price the client could send would help, because
   what is missing belongs to the instrument.
+  The price band can leave a peg no price at all: with a top of 101 and a buy
+  resting at 101 or above, every price a pegged sell may have is at or through
+  that buy. The resting peg is canceled with `BookRefused` before any other peg
+  is priced, and a new one is refused with `InvalidPrice`. If the order in the
+  way is a peg itself, the resting one is kept: the other gives way first, and
+  both are then priced. Two cases leave no room for that. A peg with an open
+  last-look hold does not give way. In a band of one price nobody can, so the
+  pegs of one side only are kept: the side that is at that price or through it
+  already, or else the side of the peg with the lowest id, leaving aside pegs
+  with an open hold. In an auction, where the book may cross, the peg stands at
+  the edge of the band instead.
 - **OCO.** `ocoGroup`; a fill on one leg cancels its siblings. The cancels
   come as soon as the order that traded has finished matching, ahead of any stop
   the new price sets off, so a price that runs through two stops of one group
@@ -1148,7 +1161,7 @@ canceled with `MarketResidual`: it does not stay for continuous trading.
 
 Until the uncross the order rests on the book at the edge of the price band
 (`maxPrice` for a buy, `minPrice` for a sell). That is the price `OrderAccepted`
-reports, the price a buy is funded at, and the worst the order can trade at.
+reports, the price the order is funded at, and the worst it can trade at.
 Pegged orders and the last-look reference price look past it to the best limit
 order. An amend that names no price, or that same one, leaves it a market order;
 an amend to another price makes it a limit order. An amend that adds to it is
@@ -1156,9 +1169,16 @@ refused (`InvalidPrice`) when the band has moved to where a `LadderBook` has no
 level for it to wait at.
 
 Without a price band a market sell waits at zero. A market buy waits at the price
-it carries, which is what a ledger reserved for it; one that carries none is
-refused when a ledger has to fund it, and otherwise trades at whatever price the
-uncross clears at.
+it carries, which is what a ledger reserved for it. One that carries none, or one
+below the first level of a `LadderBook` that starts at zero, is refused when a
+ledger has to fund it, and otherwise trades at whatever price the uncross clears
+at.
+
+A sell order of a linear perp can clear above the price it is funded at, and
+then needs more margin. The uncross takes it from the account's free balance. If
+that is short, the order trades what the money covers and the rest is canceled
+with `InsufficientFunds` (see
+[Margin of a perp sale](clearing.md#margin-of-a-perp-sale)).
 
 ## Order paths and the gates on them
 
@@ -1232,7 +1252,7 @@ leg goes through that path.
 | modify | yes | - | yes | yes | yes | yes | yes | - | yes |
 | quote (per leg) | yes, and once for the whole quote before the replace | yes | yes, and for both legs before the replace | yes | yes | yes | yes | - | yes |
 | peg reprice | - | - | yes | yes | yes | yes | yes | - | waits |
-| auction uncross | - | - | - | yes | - | - | yes | yes | yes |
+| auction uncross | - | - | - | yes | - | a perp sale above its price | yes | yes | yes |
 | hold accept | - | - | - | - | - | - | - | yes | yes |
 
 Self-trade prevention applies under both matching policies and in the auction,
@@ -1249,9 +1269,10 @@ before anything else happens on those paths -- see
 
 Two blanks in the table are intentional. A peg reprice does not re-check
 instrument state: it only runs on a submit, and that submit is rejected first
-when trading is stopped. The auction uncross does not re-validate prices or
-take collateral, because every order in the book passed both on admission and
-the uncross only picks the clearing price. Both cases are covered by tests.
+when trading is stopped. The auction uncross does not re-validate prices, because
+every order in the book passed that on admission and the uncross only picks the
+clearing price. For the same reason it takes no collateral, except for a perp sale
+that clears above its own price. These cases are covered by tests.
 
 `test_venue_gate_coverage.cpp` asserts these as properties rather than as a
 list: each admission path must ask the credit hook for the order it admits,

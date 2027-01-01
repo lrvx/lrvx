@@ -448,7 +448,7 @@ MUTATIONS: list[Mutation] = [
         old="""      if (has(44))
       {
         int64_t pr;
-        if (!fix(44, pr))
+        if (!fix(44, pr, scale.price))
         {
           return refuse("Price", 44, "not a plain decimal price");
         }
@@ -457,7 +457,7 @@ MUTATIONS: list[Mutation] = [
         new="""      if (has(44))
       {
         int64_t pr;
-        if (fix(44, pr))
+        if (fix(44, pr, scale.price))
         {
           m.newPrice = Price::fromRaw(pr);
         }

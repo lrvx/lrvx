@@ -127,24 +127,28 @@ holds a core. An idle bus costs no measurable CPU at any threshold.
 
 ### The publish seam
 
-One window in the publish path cannot be reached from outside the bus: the
-instant after `publish()` has read "is the bus running" and before it claims a
-sequence. It is the window the stop contract above is built around -- a
-publisher preempted there comes back with an arbitrarily old answer -- so a
-test needs a way into it.
+Two windows in the publish path cannot be reached from outside the bus, and a
+test needs a way into them. The first is the instant after `publish()` has read
+"is the bus running" and before it claims a sequence. The stop contract above is
+built around it: a publisher preempted there comes back with an arbitrarily old
+answer. The second is the instant after `tryPublish()` has seen room in the ring
+and before it claims a sequence: the bus can be stopped and started in between,
+and then the room was in the ring of the previous run.
 
 ```cpp
 struct NoPublishSeam
 {
   static void beforeClaim() noexcept {}
+  static void beforeBoundedClaim() noexcept {}
 };
 ```
 
-Pass a type of the same shape as the fourth template argument and its
-`beforeClaim()` runs at that instant, on `publish()`, `tryPublish()` and
-`publishBatch()` alike. The default does nothing and compiles to nothing, so a
-production bus carries no branch, no member and no call for it; a bus with a
-seam is a distinct type from the bus the engine builds.
+Pass a type derived from it as the fourth template argument, with its own
+version of either function. `beforeClaim()` runs in the first window, on
+`publish()`, `tryPublish()` and `publishBatch()` alike, `beforeBoundedClaim()`
+in the second, on `tryPublish()`. The default does nothing and compiles to
+nothing, so a production bus carries no branch, no member and no call for it; a
+bus with a seam is a distinct type from the bus the engine builds.
 
 ## CPU Affinity (when `LRVX_CPU_AFFINITY_ENABLED`)
 
@@ -284,23 +288,24 @@ bus.subscribe(&loggingHandler, false);   // optional
 | Aspect | Required Consumer | Optional Consumer |
 |--------|-------------------|-------------------|
 | **Gating** | Blocks `waitConsumed()` and `flush()` | Does not block these methods |
-| **Backpressure** | Can cause publisher to wait | Never causes backpressure |
-| **Event delivery** | Always receives all events | Always receives all events |
-| **Reclaim** | Events reclaimed after processing | Events reclaimed after **all** consumers process |
+| **Backpressure** | A slow one makes the publisher wait | A slow one makes the publisher wait, unless `dropBehindOptional` is set |
+| **Event delivery** | Receives all events | Receives all events. With `dropBehindOptional`, skips ahead when it falls too far behind |
+| **Reclaim** | Events reclaimed after **all** live consumers process | Same |
+| **Handler throws** | The bus stops: `publish()` blocks once the ring is full, `flush()` does not return until `stop()` | The bus goes on without it |
 
 ### Key guarantee
 
-**All consumers (required and optional) are guaranteed to receive every event**, even during ring buffer wrap-around. The bus ensures events are not destroyed until all consumers have processed them.
+**An event is not destroyed until every live consumer, required or optional, has processed it or skipped it under `dropBehindOptional`**, even during ring buffer wrap-around. A consumer whose handler threw is out of service: it gets no more events until the next `start()`, and the log says so. See [Degradation modes and consumer health](../../../../explanation/disruptor.md#degradation-modes-and-consumer-health).
 
 ### Use cases
 
 * **Required**: Strategy handlers, risk managers, order routers - anything that must process every event
-* **Optional**: Logging, metrics, debugging tools - where occasional delays shouldn't block the main flow
+* **Optional**: Logging, metrics, debugging tools - whose failure must not stop the main flow. Set `dropBehindOptional` if their delays must not hold it either
 
 ## Notes
 
 * Capacity must be a power of 2 for efficient masking.
-* Optional consumers don't block `waitConsumed()` or `flush()`, but still receive all events.
+* Optional consumers don't block `waitConsumed()` or `flush()`.
 * `subscribe()` must be called before `start()` - returns false otherwise.
 * `enableDrainOnStop()` should be called before `start()` if drain behavior is needed.
 * CPU affinity features require `LRVX_CPU_AFFINITY_ENABLED` compile flag.

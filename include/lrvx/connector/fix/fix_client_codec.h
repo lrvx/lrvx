@@ -37,13 +37,33 @@
 #include <charconv>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
 namespace lrvx::fix
 {
+
+// Raw units in one unit of an instrument's price and of its quantity, powers of
+// ten: the priceScale and the qtyScale of its SymbolInfo. The wire carries
+// decimals, so both ends have to know them, each for its own raws.
+struct InstrumentScale
+{
+  int64_t price{Price::Scale};
+  int64_t qty{Quantity::Scale};
+};
+
+// An instrument that is not here is counted at 1e8.
+using InstrumentScales = std::unordered_map<SymbolId, InstrumentScale>;
+
+inline InstrumentScale scaleOf(const InstrumentScales& scales, SymbolId symbol)
+{
+  const auto it = scales.find(symbol);
+  return it != scales.end() ? it->second : InstrumentScale{};
+}
 
 // ---- outbound: what a client sends -----------------------------------------
 
@@ -136,9 +156,15 @@ struct ExecutionReport
   Price avgPx{};            // 6
   Quantity leavesQty{};     // 151
   Price price{};            // 44
-  std::string text;         // 58
-  uint64_t heldId{};        // 20001 -- last-look hold identity
-  uint64_t makerId{};       // 20002
+  // Which of the five decimals above came and could not be read, by tag: more
+  // digits than the scale of the instrument carries, a sign, not a number, or a
+  // report that does not name its instrument by number in a session where the
+  // scales differ. Zero in the field of such a tag is not what the counterparty
+  // said.
+  std::vector<int> unread;
+  std::string text;    // 58
+  uint64_t heldId{};   // 20001 -- last-look hold identity
+  uint64_t makerId{};  // 20002
 };
 
 struct CancelReject
@@ -186,7 +212,8 @@ class ClientCodec
   // injects 34/49/56/52. The bare form exists for the same reason the venue's
   // does -- embedded and test callers that own their own framing. Empty for an
   // order type FIX 4.4 has no OrdType for: take-profit and trailing orders.
-  static std::string encode(const NewOrderRequest& o)
+  // `scale` is the one of the instrument the request names.
+  static std::string encode(const NewOrderRequest& o, const InstrumentScale& scale = {})
   {
     const char* ordType = ordTypeStr(o.type);
     if (ordType == nullptr)
@@ -202,19 +229,19 @@ class ClientCodec
     }
     add(b, 55, std::to_string(o.symbol));
     add(b, 54, o.side == Side::SELL ? "2" : "1");
-    add(b, 38, qtyStr(o.quantity));
+    add(b, 38, decimal(o.quantity.raw(), scale.qty));
     add(b, 40, ordType);
     if (o.type != OrderType::MARKET)
     {
-      add(b, 44, pxStr(o.price));
+      add(b, 44, decimal(o.price.raw(), scale.price));
     }
     if (o.triggerPrice.raw() != 0)
     {
-      add(b, 99, pxStr(o.triggerPrice));
+      add(b, 99, decimal(o.triggerPrice.raw(), scale.price));
     }
     if (o.visibleQuantity.raw() != 0)
     {
-      add(b, 111, qtyStr(o.visibleQuantity));  // MaxFloor -> iceberg peak
+      add(b, 111, decimal(o.visibleQuantity.raw(), scale.qty));  // MaxFloor -> iceberg peak
     }
     add(b, 59, tifStr(o.tif));
     // ExecInst (18) is a multi-value field: '6' ParticipateDoNotInitiate is
@@ -236,7 +263,7 @@ class ClientCodec
     return frame(b);
   }
 
-  static std::string encode(const CancelRequest& c)
+  static std::string encode(const CancelRequest& c, const InstrumentScale& scale = {})
   {
     std::string b;
     add(b, 35, "F");
@@ -250,12 +277,12 @@ class ClientCodec
     add(b, 54, c.side == Side::SELL ? "2" : "1");
     if (c.quantity.raw() != 0)
     {
-      add(b, 38, qtyStr(c.quantity));
+      add(b, 38, decimal(c.quantity.raw(), scale.qty));
     }
     return frame(b);
   }
 
-  static std::string encode(const CancelReplaceRequest& r)
+  static std::string encode(const CancelReplaceRequest& r, const InstrumentScale& scale = {})
   {
     const char* ordType = ordTypeStr(r.type);
     if (ordType == nullptr)
@@ -272,11 +299,11 @@ class ClientCodec
     }
     add(b, 55, std::to_string(r.symbol));
     add(b, 54, r.side == Side::SELL ? "2" : "1");
-    add(b, 38, qtyStr(r.quantity));
+    add(b, 38, decimal(r.quantity.raw(), scale.qty));
     add(b, 40, ordType);
     if (r.type != OrderType::MARKET)
     {
-      add(b, 44, pxStr(r.price));
+      add(b, 44, decimal(r.price.raw(), scale.price));
     }
     return frame(b);
   }
@@ -320,9 +347,10 @@ class ClientCodec
                                      const std::string& senderCompId,
                                      const std::string& targetCompId,
                                      const std::string& sendingTimeStr, bool possDup = false,
-                                     const std::string& origSendingTime = {})
+                                     const std::string& origSendingTime = {},
+                                     const InstrumentScale& scale = {})
   {
-    return reframe(encode(r), seq, senderCompId, targetCompId, sendingTimeStr, possDup,
+    return reframe(encode(r, scale), seq, senderCompId, targetCompId, sendingTimeStr, possDup,
                    origSendingTime);
   }
 
@@ -330,7 +358,8 @@ class ClientCodec
   // An application message from the counterparty. std::nullopt = a bad
   // checksum, or a MsgType outside the four this codec speaks. Session-layer
   // traffic (0/1/2/4/5/A) is the initiator's business, not the codec's.
-  static std::optional<InboundReport> decode(const std::string& msg)
+  static std::optional<InboundReport> decode(const std::string& msg,
+                                             const InstrumentScales& scales = {})
   {
     if (!checksumValid(msg))
     {
@@ -340,7 +369,7 @@ class ClientCodec
     const std::string type = str(f, 35);
     if (type == "8")
     {
-      return InboundReport{decodeExecReport(f)};
+      return InboundReport{decodeExecReport(f, scales)};
     }
     if (type == "9")
     {
@@ -423,17 +452,10 @@ class ClientCodec
     b += std::to_string(tag) + "=" + v + kSoh;
   }
 
-  static std::string pxStr(Price p)
+  static std::string decimal(int64_t raw, int64_t scale)
   {
     std::string s;
-    decwire::append(s, p.raw());
-    return s;
-  }
-
-  static std::string qtyStr(Quantity q)
-  {
-    std::string s;
-    decwire::append(s, q.raw());
+    decwire::append(s, raw, scale);
     return s;
   }
 
@@ -481,14 +503,18 @@ class ClientCodec
     }
   }
 
-  static ExecutionReport decodeExecReport(Fields& f)
+  static ExecutionReport decodeExecReport(Fields& f, const InstrumentScales& scales)
   {
     ExecutionReport e;
     e.orderId = u64(f, 37);
     e.clOrdId = u64(f, 11);
     e.origClOrdId = u64(f, 41);
     e.hasName = !str(f, 11).empty() || !str(f, 41).empty();
-    e.symbol = static_cast<SymbolId>(u64(f, 55));
+    // An instrument this client can name, or none. A truncated number would be
+    // another instrument.
+    uint64_t symbol = 0;
+    const bool named = number(f, 55, symbol) && symbol <= (std::numeric_limits<SymbolId>::max)();
+    e.symbol = named ? static_cast<SymbolId>(symbol) : SymbolId{0};
     const std::string side = str(f, 54);
     if (side == "1" || side == "2")
     {
@@ -498,11 +524,33 @@ class ClientCodec
     e.execTypeRaw = str(f, 150);
     e.execType = execTypeOf(e.execTypeRaw);
     e.ordStatus = str(f, 39);
-    e.lastQty = Quantity::fromRaw(dec(f, 32));
-    e.lastPx = Price::fromRaw(dec(f, 31));
-    e.avgPx = Price::fromRaw(dec(f, 6));
-    e.leavesQty = Quantity::fromRaw(dec(f, 151));
-    e.price = Price::fromRaw(dec(f, 44));
+    const InstrumentScale scale = scaleOf(scales, e.symbol);
+    // Without a Symbol (55) it can read, the client does not know whose decimals
+    // these are, unless every instrument of the session is at 1e8. A zero is a
+    // zero for all of them.
+    const bool known = scales.empty() || named;
+    // A decimal field as a raw value at `unit`. Absent or unreadable is zero,
+    // and the second is noted in `unread`: an exec report is a report, and
+    // dropping the whole message because one optional decimal is malformed would
+    // lose a fill the venue believes it told us about. The strict path is the
+    // other direction -- what we SEND is built from fixed-point and cannot be
+    // malformed.
+    const auto dec = [&](int tag, int64_t unit) -> int64_t
+    {
+      const auto it = f.find(tag);
+      int64_t v = 0;
+      if (it != f.end() && (!decwire::parse(it->second, v, unit) || (v != 0 && !known)))
+      {
+        e.unread.push_back(tag);
+        return 0;
+      }
+      return v;
+    };
+    e.lastQty = Quantity::fromRaw(dec(32, scale.qty));
+    e.lastPx = Price::fromRaw(dec(31, scale.price));
+    e.avgPx = Price::fromRaw(dec(6, scale.price));
+    e.leavesQty = Quantity::fromRaw(dec(151, scale.qty));
+    e.price = Price::fromRaw(dec(44, scale.price));
     e.text = str(f, 58);
     e.heldId = u64(f, 20001);
     e.makerId = u64(f, 20002);
@@ -519,37 +567,27 @@ class ClientCodec
   // digits an alphanumeric one begins with may be another order.
   static uint64_t u64(Fields& f, int tag)
   {
+    uint64_t v = 0;
+    return number(f, tag, v) ? v : 0;
+  }
+
+  // The whole of the field as a number. False when it is absent or is not one.
+  static bool number(Fields& f, int tag, uint64_t& out)
+  {
     const auto it = f.find(tag);
     if (it == f.end())
     {
-      return 0;
+      return false;
     }
     const char* end = it->second.data() + it->second.size();
-    uint64_t v = 0;
-    const auto [ptr, ec] = std::from_chars(it->second.data(), end, v);
-    return ec == std::errc{} && ptr == end ? v : 0;
+    const auto [ptr, ec] = std::from_chars(it->second.data(), end, out);
+    return ec == std::errc{} && ptr == end;
   }
 
   static int i32(Fields& f, int tag)
   {
     const auto it = f.find(tag);
     return it != f.end() ? std::atoi(it->second.c_str()) : 0;
-  }
-
-  // A decimal field as a fixed-point raw value. Absent or unparseable reads as
-  // zero: an exec report is a report, and dropping the whole message because
-  // one optional decimal is malformed would lose a fill the venue believes it
-  // told us about. The strict path is the other direction -- what we SEND is
-  // built from fixed-point and cannot be malformed.
-  static int64_t dec(Fields& f, int tag)
-  {
-    const auto it = f.find(tag);
-    int64_t v = 0;
-    if (it != f.end() && decwire::parse(it->second, v))
-    {
-      return v;
-    }
-    return 0;
   }
 };
 

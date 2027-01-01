@@ -1434,7 +1434,9 @@ struct BalanceUpdate
 {
   uint64_t account{};
   AssetId asset{};
-  int64_t availableRaw{};  // kMoneyScale units after this event
+  // After this event, in the units of the asset: an instrument's base asset is
+  // counted at its qtyScale, money at kMoneyScale.
+  int64_t availableRaw{};
   int64_t reservedRaw{};
   BalanceReason reason{};
 };

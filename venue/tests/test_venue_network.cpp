@@ -524,7 +524,7 @@ void test_websocket()
 void test_control_server()
 {
   std::printf("test_control_server\n");
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   ControlApi api(reg);
   ControlServer srv(api);
   std::istringstream in(std::string(R"({"method":"listInstrument","symbol":1,"tick":0.01})") + "\n" +
@@ -539,7 +539,7 @@ void test_control_server()
 void test_tcp_control()
 {
   std::printf("test_tcp_control\n");
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   ControlApi api(reg);
   TcpControlServer srv(api);
   const int port = srv.start(0);
@@ -671,12 +671,12 @@ void test_ws_gateway()
   WsGateway::Responder currentResp;
   MatchingEngine<MatchingBook> eng(cfg(), [&](const OutboundEvent& e)
                                    {
-                                     const std::string j = RestJson::encode(e);
+                                     const std::string j = RestJson::encode(SymbolScales{}, e);
                                      if (!j.empty() && currentResp){
                                        currentResp(reinterpret_cast<const uint8_t*>(j.data()), j.size());
 } });
   WsGateway gw([](const uint8_t* p, size_t n)
-               { return RestJson::decode(std::string(reinterpret_cast<const char*>(p), n)); });
+               { return RestJson::decode(SymbolScales{}, std::string(reinterpret_cast<const char*>(p), n)); });
   const int port = gw.start(0, [&](const InboundCommand& c, const WsGateway::Responder& r, int64_t)
                             {
                               std::lock_guard<std::mutex> lk(m);
@@ -813,12 +813,12 @@ void test_ws_cancel_on_disconnect()
   MatchingEngine<MatchingBook> eng(cfg(), [&](const OutboundEvent& e)
                                    {
                                      events.push_back(e);
-                                     const std::string j = RestJson::encode(e);
+                                     const std::string j = RestJson::encode(SymbolScales{}, e);
                                      if (!j.empty() && currentResp){
                                        currentResp(reinterpret_cast<const uint8_t*>(j.data()), j.size());
 } });
   WsGateway gw([](const uint8_t* p, size_t n)
-               { return RestJson::decode(std::string(reinterpret_cast<const char*>(p), n)); });
+               { return RestJson::decode(SymbolScales{}, std::string(reinterpret_cast<const char*>(p), n)); });
   gw.setCancelOnDisconnect(true);
   const int port = gw.start(0, [&](const InboundCommand& c, const WsGateway::Responder& r, int64_t)
                             {

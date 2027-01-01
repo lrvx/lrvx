@@ -26,13 +26,13 @@ stp_group_auction_uncross              54ab0aada1b6482e  fc19dd0073f69048  00cf1
 auction_preopen_continuous             debf7f777e48ba14  fc19dd0073f69048  c126367cf1a77a65
 auction_uncross_residual_cancel        9f9c3fb182417705  fc19dd0073f69048  7fdd602cc22beef2
 session_status_transitions             5785927eec928ec0  fc19dd0073f69048  0a0e613715f6b76f
-perp_funding_liquidation               2b6de1f3c781243c  fc19dd0070df52c3  7df5fafba8f0e1a0
+perp_funding_liquidation               4ef72b329ef34a08  fc19dd0070df52c3  2734dd7020089541
 perp_adl_bankruptcy                    c4c97f9d9e4e17ee  fc19dd0070f0868e  a09ce9ed67be8275
 perp_adl_scripted                      17a056ea7a73878a  fc19dd0070f0868e  68471ffa3b5e1a5b
 account_limits_tightened_across_checkpoint 2c2841da98e32bbb  fc19dd0070df52c3  7162e10946768a51
 snapshot_midstream_spot                a4c9c477054e356a  fc19dd0073f69048  635892449aa5642b
 snapshot_midstream_lastlook            97ed459711a416e3  fc19236df12ef7b3  150355d67d47e2ea
-snapshot_midstream_perp                94d927fb0671d400  fc19dd0070df52c3  6347ee6f5a56d13f
+snapshot_midstream_perp                f46647952850a05a  fc19dd0070df52c3  6347ee6f5a56d13f
 snapshot_midstream_delisted            7868af69d1a0fe9b  fc19dd0073f69048  e8ece1429e0bf7b3
 snapshot_midstream_held_clordid        ca56f6ad2a0d0996  8052ef67ccdd52af  7223b670235afbbe
 quote_ladder_replace                   38a988827c07be87  fc19dd0073f69048  df8c1194cd3473ad

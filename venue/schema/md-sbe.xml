@@ -80,7 +80,9 @@
       <validValue name="Buy">0</validValue>
       <validValue name="Sell">1</validValue>
     </enum>
-    <!-- price and qty are the engine's fixed-point raw values (scale 1e-8). -->
+    <!-- price and qty are the engine's fixed-point raw values, at the
+         priceScale and qtyScale of the instrument (1e-8 unless the venue says
+         otherwise). -->
     <type name="Seq"     primitiveType="uint64"/>
     <type name="Symbol"  primitiveType="uint32"/>
     <type name="OrderId" primitiveType="uint64"/>
@@ -90,8 +92,8 @@
     <type name="Count"   primitiveType="uint32"/>
     <type name="Flags"   primitiveType="uint8"/>   <!-- Subscribe: bit 0 = snapshotOnly -->
     <type name="TimeNs"  primitiveType="int64"/>   <!-- nanoseconds; engine = sequencer time, send = wall clock -->
-    <!-- Funding rate as a raw fixed-point value at the SAME scale prices and
-         quantities use (1e-8): a rate never travels as a float. -->
+    <!-- Funding rate as a raw fixed-point value, always at 1e-8 whatever the
+         scale of the instrument: a rate never travels as a float. -->
     <type name="RateRaw" primitiveType="int64"/>
     <enum name="RejectReason" encodingType="uint8">
       <validValue name="UnknownSymbol">0</validValue>

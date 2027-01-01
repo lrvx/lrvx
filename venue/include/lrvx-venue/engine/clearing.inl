@@ -130,16 +130,17 @@ int64_t MatchingEngine<Book>::iabs64(int64_t v)
 // Move reserved IM for `qtyRaw` from the order reservation to position margin
 // (stays reserved in the ledger; returns the amount). Called back from
 // clearing on the opening leg of a perp fill: the reservation is the engine's
-// state, not clearing's.
+// state, not clearing's. A sale the auction cleared above the price it reserved
+// at has had the difference added by fundAuctionSale().
 template <class Book>
-Amount MatchingEngine<Book>::consumeOrderIM(OrderId orderId, int64_t qtyRaw)
+Amount MatchingEngine<Book>::consumeOrderIM(OrderId orderId, int64_t qtyRaw, int64_t priceRaw)
 {
   Reservation* r = credit_.find(orderId);
   if (r == nullptr)
   {
     return 0;
   }
-  Amount im = imForRaw(qtyRaw, r->limitPriceRaw);
+  Amount im = imForRaw(qtyRaw, std::max(r->limitPriceRaw, priceRaw));
   if (im > r->reservedRaw)
   {
     im = r->reservedRaw;

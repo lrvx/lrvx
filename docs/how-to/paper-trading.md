@@ -61,6 +61,8 @@ strategy ──► signal ──► BacktestRunner.onSignal ──► SimulatedE
 
 `start()` builds the runner and opens a live session on it (`BacktestRunner.begin_session`). Each `observe_trade` moves the runner's clock to the trade's `ts_ns`, lets the simulator match resting and conditional orders against it, then shows it to the strategy — the order a tick replay uses. A signal the strategy emits goes to the runner's own signal handler, so it is turned into an order and gated exactly as in a backtest. Every order event comes back through the runner's listener chain: the position tracker first, then attached listeners, then the strategy's `on_order_update` / `on_fill` / `on_queue_position_change` / `on_market_position_change`. No network call, no exchange. `stop()` ends the session and returns its stats in `run_tape`'s shape; `fills_list()` reads the simulator's fills.
 
+The numbers in the stats are the ones `run_tape` has for the same trades. A position that is still open is valued at the last observed trade of its symbol: that is its `unrealized_pnl`, and `final_equity` includes it. Book snapshots do not move that price.
+
 Because it is the same run, a strategy fed the same trades produces the same order events (status, fields, order), the same `ctx.position` and `position()` inside each callback, and the same final position in paper mode as in `run_tape`. `python/tests/test_paper_backtest_equivalence.py` holds that against a strategy that arms a stop and a take-profit from `on_fill`, modifies and cancels a resting limit, and sends an off-tick limit.
 
 `ts_ns` is the simulator's clock, and the clock that ack latency, time-in-force expiry and order timestamps run on: pass the venue's trade time.
