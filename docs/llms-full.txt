@@ -4843,27 +4843,29 @@ Set up trading across multiple exchanges with position aggregation and smart rou
 - Multiple exchange connectors configured
 - SymbolRegistry with registered exchanges
 
+The C++ of sections 1, 3, 4 and 5 is from [`cpp_multi_exchange.cpp`](https://github.com/lrvx/lrvx/blob/main/docs/examples/cpp_multi_exchange.cpp), a program that CI builds and runs:
+
+```bash
+cmake -B build -DLRVX_BUILD_DEMO=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target cpp_multi_exchange
+./build/demo/cpp_multi_exchange
+```
+
 ## 1. Register Exchanges and Symbols
 
 ```cpp
-#include "lrvx/engine/symbol_registry.h"
-
-SymbolRegistry registry;
-
-// Register exchanges
-ExchangeId binance = registry.registerExchange("Binance");
-ExchangeId bybit = registry.registerExchange("Bybit");
-ExchangeId kraken = registry.registerExchange("Kraken");
-
-// Register symbols per exchange
-SymbolId btcBinance = registry.registerSymbol(binance, "BTCUSDT");
-SymbolId btcBybit = registry.registerSymbol(bybit, "BTCUSDT");
-SymbolId btcKraken = registry.registerSymbol(kraken, "XBTUSDT");
-
-// Map equivalent symbols
-std::array<SymbolId, 3> btcSymbols = {btcBinance, btcBybit, btcKraken};
-registry.mapEquivalentSymbols(btcSymbols);
+--8<-- "examples/cpp_multi_exchange.cpp:registry"
 ```
+
+BTC on three exchanges is three symbols with three ids, and a connector publishes its books and fills under the id of its own exchange. `CompositeBookMatrix`, `AggregatedPositionTracker` and `OrderRouter` compare exchanges within one id, and they do not read the links that `mapEquivalentSymbols` makes. Books given to them under three ids are three instruments to them: the best bid over all exchanges is then the best bid of one.
+
+So the instrument gets one id for these classes. Here it is the first symbol of its group:
+
+```cpp
+--8<-- "examples/cpp_multi_exchange.cpp:instrument"
+```
+
+On the way in, a book or a fill is moved from the exchange's symbol to that id. On the way out, an order is moved back to the symbol of the exchange it goes to. The next sections do this. The lookup takes the registry's shared lock, so a strategy with a tight latency budget can read the ids once at startup and keep them.
 
 ## 2. Set Up Clock Synchronization
 
@@ -4891,84 +4893,62 @@ if (clockSync.hasReliableSync(binance)) {
 ## 3. Aggregate Order Books
 
 ```cpp
-#include "lrvx/book/composite_book_matrix.h"
-
-CompositeBookMatrix<4> books;
-
-// Subscribe to BookUpdateEvents from all exchanges
-// Each event updates one exchange's slot
-
-// Query best prices (lock-free reads; price and qty are independent atomics,
-// so a reader may see a price from update N with the qty from update N+1 --
-// not a single-quote atomic snapshot). Use for signals, re-check before acting.
-auto bestBid = books.bestBid(btcBinance);  // Best bid across all exchanges
-auto bestAsk = books.bestAsk(btcBinance);  // Best ask across all exchanges
-
-if (bestBid.valid && bestAsk.valid) {
-  int64_t spread = bestAsk.priceRaw - bestBid.priceRaw;
-  // bestBid.exchange, bestAsk.exchange tell you where
-}
-
-// Check for arbitrage
-if (books.hasArbitrageOpportunity(btcBinance)) {
-  // bestBid.priceRaw > bestAsk.priceRaw across different exchanges
-}
+--8<-- "examples/cpp_multi_exchange.cpp:books"
 ```
+
+Subscribe `InstrumentBooks` to the book bus in place of the matrix. Each event must name its exchange in `sourceExchange`; the matrix drops one that does not.
+
+Then ask for the best prices by the instrument's id:
+
+```cpp
+--8<-- "examples/cpp_multi_exchange.cpp:quotes"
+```
+
+With Binance at 50000 / 50010, Bybit at 50100 / 50110 and Kraken at 49900 / 49910 this prints:
+
+```text
+Best bid: 50100 on Bybit
+Best ask: 49910 on Kraken
+Arbitrage: 190
+```
+
+The reads are lock-free. Price and quantity are independent atomics, so a reader may see a price from one update with the quantity from the next. Use them for signals and check again before acting.
 
 ## 4. Track Positions
 
 ```cpp
-#include "lrvx/position/aggregated_position_tracker.h"
+--8<-- "examples/cpp_multi_exchange.cpp:positions"
+```
 
-AggregatedPositionTracker<8> positions;
+Subscribe `InstrumentFills` to the order execution bus. The exchange of a fill is the one its order's symbol is registered on.
 
-// Update on fills (writer thread)
-positions.onFill(binance, btcBinance,
-    Quantity::fromDouble(1.0).raw(),      // Buy 1 BTC
-    Price::fromDouble(50000.0).raw());    // @ $50,000
+Positions are read by the same id, for one exchange or for all of them:
 
-positions.onFill(bybit, btcBybit,
-    Quantity::fromDouble(-0.3).raw(),     // Sell 0.3 BTC
-    Price::fromDouble(50100.0).raw());    // @ $50,100
+```cpp
+--8<-- "examples/cpp_multi_exchange.cpp:total"
+```
 
-// Query positions (reader thread, lock-free)
-auto binancePos = positions.position(binance, btcBinance);
-auto totalPos = positions.totalPosition(btcBinance);  // Aggregated across exchanges
+After a buy of 1 at 49910 on Kraken and a sell of 0.3 at 50100 on Bybit:
 
-Price currentPrice = Price::fromDouble(50200.0);
-int64_t pnlRaw = positions.unrealizedPnlRaw(btcBinance, currentPrice.raw());
-double pnl = Price::fromRaw(pnlRaw).toDouble();  // Convert to readable value
+```text
+Position on Kraken: 1
+Position on all exchanges: 0.7
+PnL at 50200: 260
 ```
 
 ## 5. Configure Order Routing
 
+The router sends through an `IRoutableExecutor` for each exchange. This one puts the exchange's own symbol into the order and hands it to the executor of the connector:
+
 ```cpp
-#include "lrvx/execution/order_router.h"
-
-OrderRouter<4> router;
-
-// Register executors
-router.registerExecutor(binance, &binanceExecutor);
-router.registerExecutor(bybit, &bybitExecutor);
-router.registerExecutor(kraken, &krakenExecutor);
-
-// Configure strategy
-router.setCompositeBook(&books);
-router.setClockSync(&clockSync);
-router.setRoutingStrategy(RoutingStrategy::BestPrice);
-router.setFailoverPolicy(FailoverPolicy::FailoverToBest);
-
-// Route orders
-ExchangeId routed;
-auto err = router.route(btcBinance, Side::BUY, price, quantity, orderId, &routed);
-
-if (err == RoutingError::Success) {
-  // Order sent to 'routed' exchange
-}
-
-// Or route explicitly
-router.routeTo(binance, btcBinance, Side::BUY, price, quantity, orderId);
+--8<-- "examples/cpp_multi_exchange.cpp:orders"
 ```
+
+```cpp
+--8<-- "examples/cpp_multi_exchange.cpp:router"
+```
+
+To let the router pick by `LowestLatency`, give it the clock of section 2 with `router.setClockSync(&clockSync)`.
 
 ## 6. Track Split Orders
 
