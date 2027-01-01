@@ -134,6 +134,18 @@ Where is the close relative to the recent high-low range?
 
 Ranges 0–100. Common levels: 80 overbought, 20 oversold. The %D line smooths %K. Main signals are the %K/%D crossover and divergence between price and the indicator.
 
+### Aroon
+
+How long ago were the highest high and the lowest low? The window is the current bar and the `period` bars before it.
+
+```
+up         = 100 × (period − bars since the highest high) / period
+down       = 100 × (period − bars since the lowest low) / period
+oscillator = up − down
+```
+
+`up` and `down` range 0–100: 100 when the current bar holds the extreme, 0 when the oldest bar of the window does. Of two equal highs or lows the later one counts. An `up` near 100 with a `down` near 0 points to an uptrend, and the reverse to a downtrend. All three lines are NaN for the first `period` bars and while a NaN is in the window of the highs or of the lows. The smallest period is 1.
+
 ### CCI
 
 Distance of the typical price from its SMA, divided by mean absolute deviation.
