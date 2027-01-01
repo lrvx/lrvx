@@ -140,7 +140,7 @@ struct Desk
     Reports out;
     for (const auto& e : events)
     {
-      const std::string msg = FixCodec::encode(e);
+      const std::string msg = FixCodec::encode(SymbolScales{}, e);
       if (msg.empty())
       {
         continue;
@@ -172,7 +172,7 @@ struct Desk
   Reports fix(const std::string& msg)
   {
     std::string reason;
-    const std::optional<InboundCommand> c = FixCodec::decode(msg, &reason);
+    const std::optional<InboundCommand> c = FixCodec::decode(SymbolScales{}, msg, &reason);
     if (!c)
     {
       ADD_FAILURE() << "not decoded: " << reason;
@@ -504,7 +504,7 @@ InboundCommand throughJson(double price, double quantity)
   {
     body += R"(,"price":)" + std::to_string(price);
   }
-  return *RestJson::decode(body + "}");
+  return *RestJson::decode(SymbolScales{}, body + "}");
 }
 
 TEST(VenueFixReplace, TheSameNumberInAnSbeOrAJsonAmendIsWhatStaysOpen)
@@ -540,7 +540,7 @@ TEST(VenueFixReplace, OnlyTheFixCodecMarksAnAmendAsTheWholeOrder)
   EXPECT_EQ(std::get<ModifyOrder>(throughJson(0, 80)).qtyMeans, AmendQty::Remaining);
   for (const char* price : {"", "101"})
   {
-    const auto m = std::get<ModifyOrder>(*FixCodec::decode(replace("80", price)));
+    const auto m = std::get<ModifyOrder>(*FixCodec::decode(SymbolScales{}, replace("80", price)));
     EXPECT_EQ(m.qtyMeans, AmendQty::WholeOrder);
     EXPECT_EQ(m.newQty, qty(80));
   }

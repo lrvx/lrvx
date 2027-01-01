@@ -57,6 +57,8 @@ class PegBook
 
   // Peg price for `side` tracking `ref` (+ signed offset), tick-aligned,
   // clamped to not cross the opposite touch and to stay inside the price band.
+  // The band has the last word: when the opposite touch rests beyond it, the
+  // result is through that touch, and the caller has to ask.
   static int64_t targetRaw(Side side, PegRef ref, int64_t offsetRaw, const Market& m)
   {
     int64_t refRaw;

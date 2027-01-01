@@ -67,7 +67,7 @@ NewOrder limit(OrderId id, SymbolId sym, Side s, double p, double q)
 TEST(ControlPlane, EngineSuite)
 {
   std::printf("test_control_plane\n");
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   CHECK(reg.listInstrument(mk(1)));
   CHECK(reg.listInstrument(mk(2)));
   CHECK(!reg.listInstrument(mk(1)));  // duplicate id rejected
@@ -116,7 +116,7 @@ TEST(ControlPlane, EngineSuite)
 
   // Control-plane API (the gRPC surface): JSON request -> JSON result.
   std::printf("test_control_api\n");
-  InstrumentRegistry reg2;
+  InstrumentRegistry reg2{SymbolScales{}};
   ControlApi api(reg2);
   auto has = [](const std::string& s, const char* sub)
   { return s.find(sub) != std::string::npos; };
@@ -137,7 +137,7 @@ TEST(ControlPlane, EngineSuite)
   // reach the WAL and replay on restart (InstrumentRegistry::apply consumes
   // the same records). Failed mutations must NOT forward.
   std::printf("test_control_api_command_sink\n");
-  InstrumentRegistry reg3;
+  InstrumentRegistry reg3{SymbolScales{}};
   std::vector<InboundCommand> forwarded;
   ControlApi api2(reg3, [&](const InboundCommand& c)
                   { forwarded.push_back(c); });
@@ -233,7 +233,7 @@ TEST(ControlPlane, EngineSuite)
 
   // Replaying the forwarded commands into a FRESH registry reproduces the
   // configuration -- the stream is the configuration store.
-  InstrumentRegistry reg4;
+  InstrumentRegistry reg4{SymbolScales{}};
   for (const auto& c : forwarded)
   {
     CHECK(reg4.apply(c));

@@ -146,7 +146,7 @@ TEST(LeavesCumQty, FixCodecWritesBothTagsFromTheEventOnOrderCanceled)
   c.leavesQty = qty(3);
   c.cumQty = qty(2);
 
-  const std::string wire = FixCodec::encode(OutboundEvent{c});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{c});
   EXPECT_EQ(tag(wire, 150), "4") << "ExecType Canceled";
   EXPECT_EQ(tag(wire, 39), "4") << "OrdStatus Canceled";
   EXPECT_EQ(tag(wire, 151), "3") << "LeavesQty: the residual this cancel killed";
@@ -163,7 +163,7 @@ TEST(LeavesCumQty, FixCodecWritesZerosWhenTheOrderNeverFilled)
   c.leavesQty = qty(5);
   c.cumQty = qty(0);
 
-  const std::string wire = FixCodec::encode(OutboundEvent{c});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{c});
   EXPECT_EQ(tag(wire, 151), "5");
   EXPECT_EQ(tag(wire, 14), "0") << "14 is present and explicitly 0, not omitted";
 }
@@ -177,7 +177,7 @@ TEST(LeavesCumQty, FixCodecWritesCumQtyOnOrderRejectedAndLeavesQtyIsAlwaysZero)
   j.account = 1;
   j.cumQty = qty(0);  // every call site in this engine reports 0 here today
 
-  const std::string wire = FixCodec::encode(OutboundEvent{j});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{j});
   EXPECT_EQ(tag(wire, 150), "8") << "ExecType Rejected";
   EXPECT_EQ(tag(wire, 39), "8") << "OrdStatus Rejected";
   EXPECT_EQ(tag(wire, 151), "0") << "a rejected order is never left resting";
@@ -281,7 +281,7 @@ TEST(LeavesCumQty, IocResidualCancelReports151AsTheUnfilledRemainderAnd14AsWhatF
   EXPECT_EQ(canceled->leavesQty, qty(3)) << "5 requested - 2 filled = 3 killed";
   EXPECT_EQ(canceled->cumQty, qty(2)) << "2 filled before the residual was killed";
 
-  const std::string wire = FixCodec::encode(OutboundEvent{*canceled});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*canceled});
   EXPECT_EQ(tag(wire, 151), "3");
   EXPECT_EQ(tag(wire, 14), "2");
 
@@ -316,7 +316,7 @@ TEST(LeavesCumQty, PlainCancelOfAPartiallyFilledRestingOrderReportsTheRunningCum
   EXPECT_EQ(canceled->leavesQty, qty(3)) << "5 - 2 already filled = 3 still resting at cancel time";
   EXPECT_EQ(canceled->cumQty, qty(2)) << "the 2 that filled before this cancel";
 
-  const std::string wire = FixCodec::encode(OutboundEvent{*canceled});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*canceled});
   EXPECT_EQ(tag(wire, 151), "3");
   EXPECT_EQ(tag(wire, 14), "2");
 }
@@ -406,7 +406,7 @@ TEST(LeavesCumQty, AuctionUncrossPartialFillThenCancelReportsRunningCumQty)
   EXPECT_EQ(canceled->cumQty, qty(2))
       << "2 filled via MatchingBook::consumeById during the uncross, not fillFront";
 
-  const std::string wire = FixCodec::encode(OutboundEvent{*canceled});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*canceled});
   EXPECT_EQ(tag(wire, 151), "1");
   EXPECT_EQ(tag(wire, 14), "2");
 }
@@ -437,7 +437,7 @@ TEST(LeavesCumQty, ProRataPartialFillThenCancelReportsRunningCumQty)
   EXPECT_EQ(canceled->leavesQty, qty(6)) << "10 - 4 filled pro-rata = 6 left resting";
   EXPECT_EQ(canceled->cumQty, qty(4)) << "4 filled via MatchingBook::consumeById (crossProRata)";
 
-  const std::string wire = FixCodec::encode(OutboundEvent{*canceled});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*canceled});
   EXPECT_EQ(tag(wire, 151), "6");
   EXPECT_EQ(tag(wire, 14), "4");
 }
@@ -518,7 +518,7 @@ TEST(LeavesCumQty, FixCodecWritesTag14OnOrderAccepted)
   a.account = 1;
   a.cumQty = qty(2);
 
-  const std::string wire = FixCodec::encode(OutboundEvent{a});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{a});
   EXPECT_EQ(tag(wire, 14), "2");
 }
 
@@ -558,7 +558,7 @@ TEST(LeavesCumQty, FixCodecWritesTag14OnOrderExecuted)
   x.account = 1;
   x.cumQty = qty(5);
 
-  const std::string wire = FixCodec::encode(OutboundEvent{x});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{x});
   EXPECT_EQ(tag(wire, 14), "5");
 }
 
@@ -596,7 +596,7 @@ TEST(LeavesCumQty, FixCodecWritesTag14OnOrderModified)
   m.account = 1;
   m.cumQty = qty(4);
 
-  const std::string wire = FixCodec::encode(OutboundEvent{m});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{m});
   EXPECT_EQ(tag(wire, 14), "4");
 }
 
@@ -631,7 +631,7 @@ TEST(LeavesCumQty, FixCodecWritesTag14OnFillHeldAndFillRejected)
   fh.price = px(100.0);
   fh.qty = qty(3);
   fh.cumQty = qty(2);
-  EXPECT_EQ(tag(FixCodec::encode(OutboundEvent{fh}), 14), "2");
+  EXPECT_EQ(tag(FixCodec::encode(SymbolScales{}, OutboundEvent{fh}), 14), "2");
 
   FillRejected fr;
   fr.heldId = 5;
@@ -641,7 +641,7 @@ TEST(LeavesCumQty, FixCodecWritesTag14OnFillHeldAndFillRejected)
   fr.price = px(100.0);
   fr.qty = qty(3);
   fr.cumQty = qty(2);
-  EXPECT_EQ(tag(FixCodec::encode(OutboundEvent{fr}), 14), "2");
+  EXPECT_EQ(tag(FixCodec::encode(SymbolScales{}, OutboundEvent{fr}), 14), "2");
 }
 
 TEST(LeavesCumQty, SbeCodecWritesCumQtyOnFillHeldAndFillRejectedAfterClOrdId)
@@ -706,7 +706,7 @@ TEST(LeavesCumQty, OrderAcceptedAfterAPartialFillOnEntryCarriesCumQty)
   EXPECT_EQ(accepted->cumQty, qty(3)) << "3 filled of itself before this residual rests";
   EXPECT_TRUE(accepted->restingOnBook);
 
-  const std::string wire = FixCodec::encode(OutboundEvent{*accepted});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*accepted});
   EXPECT_EQ(tag(wire, 151), "2");
   EXPECT_EQ(tag(wire, 14), "3");
 
@@ -763,7 +763,7 @@ TEST(LeavesCumQty, OrderAcceptedAfterATriggeredStopPartiallyFillsCarriesCumQty)
   EXPECT_GT(accepted->cumQty.raw(), 0) << "acceptance criteria: 14 > 0";
   EXPECT_EQ(accepted->cumQty, qty(2));
 
-  const std::string wire = FixCodec::encode(OutboundEvent{*accepted});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*accepted});
   EXPECT_EQ(tag(wire, 14), "2");
 }
 
@@ -792,7 +792,7 @@ TEST(LeavesCumQty, OrderExecutedOnTheSecondPartialFillCarriesTheAccumulatedCumQt
   EXPECT_EQ(makerFills[0]->cumQty, qty(3)) << "first fill: running total is just this fill";
   EXPECT_EQ(makerFills[1]->cumQty, qty(5)) << "second fill: 3 + 2 accumulated";
 
-  const std::string wire = FixCodec::encode(OutboundEvent{*makerFills[1]});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*makerFills[1]});
   EXPECT_EQ(tag(wire, 14), "5");
 
   // The taker leg of the second fill: a fresh order, so its own cumQty is
@@ -831,7 +831,7 @@ TEST(LeavesCumQty, OrderModifiedReduceInPlaceKeepsTheCumQtyFromBeforeTheModify)
   EXPECT_EQ(modified->leavesQty, qty(5));
   EXPECT_EQ(modified->cumQty, qty(4)) << "unaffected by a reduce, which never trades";
 
-  const std::string wire = FixCodec::encode(OutboundEvent{*modified});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*modified});
   EXPECT_EQ(tag(wire, 14), "4");
 }
 
@@ -862,7 +862,7 @@ TEST(LeavesCumQty, OrderModifiedReenterAddsThisCrosssFillsOnTopOfThePriorCumQty)
   EXPECT_EQ(modified->leavesQty, qty(3)) << "6 - 3 filled against order 150";
   EXPECT_EQ(modified->cumQty, qty(7)) << "4 from before the modify + 3 from this re-entering cross";
 
-  const std::string wire = FixCodec::encode(OutboundEvent{*modified});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*modified});
   EXPECT_EQ(tag(wire, 14), "7");
 
   // The re-rested order's own RestingOrder::cumQty must also carry the 7
@@ -904,7 +904,7 @@ TEST(LeavesCumQty, FillHeldCarriesTheTakersConfirmedCumQtyFromEarlierInTheSweep)
   EXPECT_EQ(held->qty, qty(4));
   EXPECT_EQ(held->cumQty, qty(2)) << "confirmed against order 90 before this hold opened";
 
-  const std::string heldWire = FixCodec::encode(OutboundEvent{*held});
+  const std::string heldWire = FixCodec::encode(SymbolScales{}, OutboundEvent{*held});
   EXPECT_EQ(tag(heldWire, 14), "2");
 
   // Rejecting the hold must report the SAME cumQty on FillRejected, and on
@@ -915,7 +915,7 @@ TEST(LeavesCumQty, FillHeldCarriesTheTakersConfirmedCumQtyFromEarlierInTheSweep)
   const auto* rejected = cap.first<FillRejected>();
   ASSERT_NE(rejected, nullptr);
   EXPECT_EQ(rejected->cumQty, qty(2));
-  EXPECT_EQ(tag(FixCodec::encode(OutboundEvent{*rejected}), 14), "2");
+  EXPECT_EQ(tag(FixCodec::encode(SymbolScales{}, OutboundEvent{*rejected}), 14), "2");
 
   const auto* rebuiltAccept = cap.firstWhere<OrderAccepted>(
       +[](const OrderAccepted& x)
@@ -955,7 +955,7 @@ TEST(LeavesCumQty, FillRejectedIocResidualCancelCarriesTheTakersCumQty)
   ASSERT_NE(canceled, nullptr);
   EXPECT_EQ(canceled->leavesQty, qty(4)) << "the held residual, now killed (IOC never rests)";
   EXPECT_EQ(canceled->cumQty, qty(2)) << "this used to be left at 0; now it threads the hold-time snapshot";
-  EXPECT_EQ(tag(FixCodec::encode(OutboundEvent{*canceled}), 14), "2");
+  EXPECT_EQ(tag(FixCodec::encode(SymbolScales{}, OutboundEvent{*canceled}), 14), "2");
 }
 
 // A maker that filled for real, THEN had a slice held and REJECTED, must not

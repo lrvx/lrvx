@@ -9,12 +9,15 @@
 #pragma once
 
 #include "lrvx-venue/control_plane.h"
+#include "lrvx-venue/decimal_wire.h"
 #include "lrvx-venue/fixed_point_text.h"
+#include "lrvx-venue/symbol_scales.h"
 #include "lrvx/util/c_locale_number.h"
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -79,10 +82,11 @@ class ControlRequest
   // never named a price. The REST codec next door states the rule these follow:
   // a field is what the caller wrote, never a guessed default.
   //
-  // The same accessors also bound the value. A double past the fixed-point
+  // The same accessors also bound the value. A number past the fixed-point
   // range has no representable answer, so it is rejected at the perimeter
-  // rather than saturated into a limit nobody asked for. So is one that rounds
-  // to zero: a zero limit means no limit, a zero size the whole position.
+  // rather than saturated into a limit nobody asked for. So is one finer than
+  // the last digit: the smallest would round to zero, and a zero limit means no
+  // limit, a zero size the whole position.
 
   bool doubleField(const char* k,
                    double& out) const
@@ -108,35 +112,34 @@ class ControlRequest
     return true;
   }
 
+  // At `scale`, which for a price or a quantity is the one of its instrument. A
+  // number with more digits than the instrument carries fails: rounding it would
+  // set a limit nobody wrote.
   template <class D>
-  bool decimalField(const char* k,
-                    D& out) const
+  bool decimalField(const char* k, D& out, int64_t scale) const
   {
-    double v = 0.0;
-    if (!doubleField(k, v))
+    const auto it = fields_.find(k);
+    if (it == fields_.end())
     {
       return false;
     }
-    const double scaled = v * static_cast<double>(D::Scale);
-    if (!(scaled > -9223372036854775808.0 && scaled < 9223372036854775808.0))
+    const bool negative = it->second.starts_with('-');
+    const bool sign = negative || it->second.starts_with('+');
+    int64_t raw = 0;
+    if (!exactRaw(std::string_view(it->second).substr(sign ? 1 : 0), raw, scale))
     {
       return false;
     }
-    const D value = D::fromDouble(v);
-    if (value.isZero() && v != 0.0)
-    {
-      return false;
-    }
-    out = value;
+    out = D::fromRaw(negative ? -raw : raw);
     return true;
   }
 
   // A size or a limit: a decimal that is not below zero.
   template <class D>
-  bool nonNegativeField(const char* k, D& out) const
+  bool nonNegativeField(const char* k, D& out, int64_t scale) const
   {
     D value{};
-    if (!decimalField(k, value) || value.raw() < 0)
+    if (!decimalField(k, value, scale) || value.raw() < 0)
     {
       return false;
     }
@@ -147,9 +150,17 @@ class ControlRequest
   // Present-and-valid, or absent. Only a present-but-unparseable value fails,
   // which keeps the documented "omitted means unset" fields working.
   template <class D>
-  bool optionalDecimalField(const char* k, D& out) const
+  bool optionalDecimalField(const char* k, D& out, int64_t scale) const
   {
-    return !present(k) || decimalField(k, out);
+    return !present(k) || decimalField(k, out, scale);
+  }
+
+  // The scales of a listed instrument; of one nobody listed, which the command
+  // is then refused for, the usual ones.
+  SymbolScale scaleOf(SymbolId symbol) const
+  {
+    const SymbolConfig* c = reg_.get(symbol);
+    return c == nullptr ? SymbolScale{} : SymbolScale{c->priceScale, c->qtyScale};
   }
 
   bool i64Field(const char* k,
@@ -230,6 +241,78 @@ class ControlRequest
   }
 
  private:
+  // An unsigned number at `scale`, digit by digit: a double in between would
+  // round the last ones. Reads what decwire reads, and the other ways to write a
+  // number: an exponent, and a point with nothing on one side of it.
+  static bool exactRaw(std::string_view t, int64_t& raw, int64_t scale)
+  {
+    std::string digits;
+    int64_t power = decwire::fracDigitsOf(scale);  // the raw is digits * 10^power
+    bool number = false;
+    bool point = false;
+    size_t i = 0;
+    for (; i < t.size(); ++i)
+    {
+      if (t[i] == '.' && !point)
+      {
+        point = true;
+        continue;
+      }
+      if (t[i] < '0' || t[i] > '9')
+      {
+        break;
+      }
+      number = true;
+      power -= point ? 1 : 0;
+      if (t[i] != '0' || !digits.empty())
+      {
+        digits += t[i];
+      }
+    }
+    if (!number)
+    {
+      return false;
+    }
+    if (i < t.size())
+    {
+      if (t[i] != 'e' && t[i] != 'E')
+      {
+        return false;
+      }
+      std::string_view e = t.substr(i + 1);
+      if (e.starts_with('+') && !e.starts_with("+-"))
+      {
+        e.remove_prefix(1);
+      }
+      int32_t exponent = 0;
+      const auto [end, ec] = std::from_chars(e.data(), e.data() + e.size(), exponent);
+      if (ec == std::errc::invalid_argument || end != e.data() + e.size())
+      {
+        return false;
+      }
+      if (ec == std::errc::result_out_of_range && !digits.empty())
+      {
+        return false;  // only a zero is the same number under any exponent
+      }
+      power += exponent;
+    }
+    for (; power < 0 && digits.ends_with('0'); ++power)
+    {
+      digits.pop_back();
+    }
+    if (digits.empty())
+    {
+      raw = 0;
+      return true;
+    }
+    if (power < 0 || static_cast<int64_t>(digits.size()) + power > decwire::kMaxFracDigits + 1)
+    {
+      return false;  // digits the scale does not carry, or past the range
+    }
+    digits.append(static_cast<size_t>(power), '0');
+    return std::from_chars(digits.data(), digits.data() + digits.size(), raw).ec == std::errc{};
+  }
+
   const Fields& fields_;
   InstrumentRegistry& reg_;
   const CommandSink& sink_;
@@ -353,9 +436,18 @@ class ControlApi
     if (method == "listInstrument")
     {
       SymbolConfig c;
-      if (!req.symbolField("symbol", c.id) || !req.optionalDecimalField("tick", c.tickSize) ||
-          !req.optionalDecimalField("minPrice", c.minPrice) ||
-          !req.optionalDecimalField("maxPrice", c.maxPrice))
+      if (!req.symbolField("symbol", c.id))
+      {
+        return err("bad_field");
+      }
+      // The engine of the instrument and every codec were started with its
+      // scales, so a request has no field for them.
+      const SymbolScale scale = reg_.scales().of(c.id);
+      c.priceScale = scale.price;
+      c.qtyScale = scale.qty;
+      if (!req.optionalDecimalField("tick", c.tickSize, scale.price) ||
+          !req.optionalDecimalField("minPrice", c.minPrice, scale.price) ||
+          !req.optionalDecimalField("maxPrice", c.maxPrice, scale.price))
       {
         return err("bad_field");
       }
@@ -430,8 +522,12 @@ class ControlApi
       SymbolId sym{};
       Price lo{};
       Price hi{};
-      if (!req.symbolField("symbol", sym) || !req.decimalField("minPrice", lo) ||
-          !req.decimalField("maxPrice", hi))
+      if (!req.symbolField("symbol", sym))
+      {
+        return err("bad_field");
+      }
+      const int64_t scale = req.scaleOf(sym).price;
+      if (!req.decimalField("minPrice", lo, scale) || !req.decimalField("maxPrice", hi, scale))
       {
         return err("bad_field");
       }
@@ -520,8 +616,8 @@ class ControlApi
       }
       if (req.present("maxOrderQty") || req.present("maxOrderNotional"))
       {
-        if (!req.nonNegativeField("maxOrderQty", r.maxOrderQty) ||
-            !req.nonNegativeField("maxOrderNotional", r.maxOrderNotional))
+        if (!req.nonNegativeField("maxOrderQty", r.maxOrderQty, req.scaleOf(sym).qty) ||
+            !req.nonNegativeField("maxOrderNotional", r.maxOrderNotional, kMoneyScale))
         {
           return err("bad_field");
         }
@@ -539,7 +635,7 @@ class ControlApi
       }
       if (req.present("maxPositionQty"))
       {
-        if (!req.nonNegativeField("maxPositionQty", r.maxPositionQty))
+        if (!req.nonNegativeField("maxPositionQty", r.maxPositionQty, req.scaleOf(sym).qty))
         {
           return err("bad_field");
         }
@@ -593,8 +689,8 @@ class ControlApi
       uint64_t maxOpenOrders = 0;
       if (req.present("maxOrderQty") || req.present("maxOrderNotional"))
       {
-        if (!req.nonNegativeField("maxOrderQty", r.maxOrderQty) ||
-            !req.nonNegativeField("maxOrderNotional", r.maxOrderNotional))
+        if (!req.nonNegativeField("maxOrderQty", r.maxOrderQty, req.scaleOf(sym).qty) ||
+            !req.nonNegativeField("maxOrderNotional", r.maxOrderNotional, kMoneyScale))
         {
           return err("bad_field");
         }
@@ -612,7 +708,7 @@ class ControlApi
       }
       if (req.present("maxPositionQty"))
       {
-        if (!req.nonNegativeField("maxPositionQty", r.maxPositionQty))
+        if (!req.nonNegativeField("maxPositionQty", r.maxPositionQty, req.scaleOf(sym).qty))
         {
           return err("bad_field");
         }
@@ -728,7 +824,7 @@ class ControlApi
       if (req.present("qtyDelta"))
       {
         Quantity delta{};
-        if (!req.decimalField("qtyDelta", delta))
+        if (!req.decimalField("qtyDelta", delta, req.scaleOf(sym).qty))
         {
           return err("bad_field");
         }
@@ -737,7 +833,7 @@ class ControlApi
       if (req.present("entry"))
       {
         Price entry{};
-        if (!req.nonNegativeField("entry", entry))
+        if (!req.nonNegativeField("entry", entry, req.scaleOf(sym).price))
         {
           return err("bad_field");
         }
@@ -790,7 +886,7 @@ class ControlApi
       if (req.present("qty"))
       {
         Quantity q{};
-        if (!req.nonNegativeField("qty", q))
+        if (!req.nonNegativeField("qty", q, req.scaleOf(sym).qty))
         {
           return err("bad_field");
         }

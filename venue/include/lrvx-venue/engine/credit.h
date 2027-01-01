@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -271,12 +272,16 @@ class Credit
     return notional * cfg.initialMarginBps / 10000;
   }
 
-  // `top` is the highest price the order can trade at when the caller knows one
-  // below the band's; zero when it does not.
-  bool reserveFunds(const NewOrder& o, const SymbolConfig& cfg, Ledger* ledger, Price top = {})
+  // `highest` is the highest price the order can trade at, zero when it has
+  // nothing to trade with. A caller that does not know it leaves a market order
+  // to the top of the band, and with no band it is refused; a limit order to its
+  // own price. The price a market order carries is not a limit: the match does
+  // not read it.
+  bool reserveFunds(const NewOrder& o, const SymbolConfig& cfg, Ledger* ledger,
+                    std::optional<Price> highest = std::nullopt)
   {
-    const auto reachable = [top](Price limit)
-    { return top.raw() > 0 && top < limit ? top : limit; };
+    const Price bound = o.type == OrderType::LIMIT ? std::max(o.price, highest.value_or(o.price))
+                                                   : highest.value_or(cfg.maxPrice);
     // Permission first, funding second. An external risk owner answers a
     // question the engine cannot ("is this account good for it across every
     // instrument it holds?"), so it has to be asked whether or not this engine
@@ -297,8 +302,10 @@ class Credit
       // Derivatives: reserve initial margin in quote collateral (reduce-only
       // reserves nothing -- it frees position margin instead).
       //
-      // An unpriced (market / triggered-stop) order is bounded by the price
-      // band, and for a linear perp that bound is the band's TOP on BOTH sides.
+      // An unpriced (market / triggered-stop) order is bounded from ABOVE on
+      // BOTH sides: by the band's top, or by a print the band no longer covers.
+      // So is a limit sale: its price is the lowest it takes, and it trades at
+      // that of the bid it meets.
       // Nothing is delivered here: the exposure is notional, and notional --
       // hence initial margin -- grows with price whether the account is long or
       // short. Bounding a perp SELL at minPrice (which is the correct worst case
@@ -306,11 +313,10 @@ class Credit
       // with price -- see the spot branch below) under-reserves it by the whole
       // maxPrice/minPrice ratio, and consumeOrderIM then caps the position's
       // margin at that under-reserved number.
-      const int64_t limitRaw = (o.type == OrderType::LIMIT) ? o.price.raw() : reachable(cfg.maxPrice).raw();
-      // A market/stop order with no price band (limitRaw == 0) cannot be bounded
-      // for margin: reserving 0 IM would let it open a position with no
-      // collateral. Reject rather than admit an uncollateralized fill.
-      if (!o.reduceOnly && o.type != OrderType::LIMIT && limitRaw <= 0)
+      const int64_t limitRaw = bound.raw();
+      // With no price band a market/stop order is refused: the position it
+      // opens keeps the margin reserved here.
+      if (!o.reduceOnly && o.type != OrderType::LIMIT && cfg.maxPrice.raw() <= 0)
       {
         return false;
       }
@@ -329,18 +335,16 @@ class Credit
       int64_t limitRaw;
       if (o.side == Side::BUY)
       {
-        const Price px = reachable(
-            (o.type == OrderType::LIMIT || cfg.maxPrice.raw() == 0) ? o.price : cfg.maxPrice);
-        // A market/stop buy with no price band (px == 0) cannot bound its quote
-        // spend, so reserving amountOf(0) would gate nothing and let the fill
-        // drive the account's reserved balance negative. Reject it instead.
-        if (px.raw() <= 0)
+        // A market/stop buy nobody can bound: reserving nothing would gate
+        // nothing and let the fill drive the account's reserved balance
+        // negative. Reject it instead.
+        if (bound.raw() <= 0 && !highest)
         {
           return false;
         }
         asset = cfg.quoteAsset;
-        amt = notionalRaw(px.raw(), o.quantity.raw(), cfg.priceScale, cfg.qtyScale);
-        limitRaw = px.raw();
+        amt = notionalRaw(bound.raw(), o.quantity.raw(), cfg.priceScale, cfg.qtyScale);
+        limitRaw = bound.raw();
       }
       else
       {
@@ -430,6 +434,23 @@ class Credit
       ledger->release(it->second.account, it->second.asset, rel);
       it->second.reservedRaw = keep;
     }
+  }
+
+  // An order that rests trades at its own price from then on: what it reserved
+  // for a better one it could meet on its way in is the account's again.
+  void lowerReservation(OrderId id, Quantity rests, Price price, const SymbolConfig& cfg,
+                        Ledger* ledger)
+  {
+    auto it = reserve_.find(id);
+    if (ledger == nullptr || it == reserve_.end() || it->second.limitPriceRaw <= price.raw())
+    {
+      return;
+    }
+    Reservation& r = it->second;
+    r.limitPriceRaw = price.raw();
+    const Amount keep = std::min(r.reservedRaw, backingFor(r, rests, cfg));
+    ledger->release(r.account, r.asset, r.reservedRaw - keep);
+    r.reservedRaw = keep;
   }
 
   // Free the reservation covering the quantity an order just lost. Any path

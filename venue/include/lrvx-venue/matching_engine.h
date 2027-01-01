@@ -232,6 +232,9 @@ class MatchingEngine
   void openContinuous();
   void runAuction();
   bool uncrossPass();
+  Quantity fundAuctionSale(const RestingOrder& ask, uint64_t buyer, Price at, Quantity want,
+                           std::vector<OrderId>& unfunded);
+  void cancelInAuction(OrderId id, CancelReason reason);
   Price marketRestPrice(Side side, Price named) const;
   void quotedLevels(Side side, std::vector<std::pair<Price, Quantity>>& out,
                     std::optional<OrderId> except = {}) const;
@@ -323,6 +326,33 @@ class MatchingEngine
       ro.hidden = ro.leaves - peak;
       ro.leaves = peak;
     }
+  }
+  // An order that shows itself whole is not an iceberg. Asked once its size is
+  // final: a reduce-only order may have been cut to its position first.
+  static void settlePeak(NewOrder& o)
+  {
+    if (o.visibleQuantity.raw() < 0 || o.visibleQuantity >= o.quantity)
+    {
+      o.visibleQuantity = Quantity{};
+    }
+  }
+  // What `leaves` of an order goes into the book as, whichever way it gets
+  // there: everything it was sent with comes along.
+  RestingOrder asResting(const NewOrder& o, Price price, Quantity leaves, Quantity filled) const
+  {
+    RestingOrder ro{o.id, o.accountId, price, leaves, o.side};
+    ro.clientOrderId = o.clientOrderId;
+    ro.reduceOnly = o.reduceOnly;
+    ro.postOnly = o.postOnly;
+    ro.lastLook = o.lastLook && cfg_.lastLookWindowNs.count() > 0;  // window 0 = feature off
+    // What it has filled of itself on the way in: a later report must not
+    // start its total over at 0.
+    ro.cumQty = filled;
+    if (o.visibleQuantity.raw() > 0)
+    {
+      showPeak(ro, o.visibleQuantity);
+    }
+    return ro;
   }
   int64_t restingReduceOnlyRaw(uint64_t account, Side side, OrderId exclude) const;
 
@@ -423,6 +453,7 @@ class MatchingEngine
   // decides anything.
   Amount imForRaw(int64_t qtyRaw, int64_t priceRaw) const;
   bool reserveFunds(const NewOrder& o);
+  void releaseAboveRestingPrice(OrderId id);
 
   // ---- journaled balance genesis ----
   void onDeposit(const Deposit& d);
@@ -445,7 +476,7 @@ class MatchingEngine
 
   // engine/clearing.inl
   static int64_t iabs64(int64_t v);
-  Amount consumeOrderIM(OrderId orderId, int64_t qtyRaw);
+  Amount consumeOrderIM(OrderId orderId, int64_t qtyRaw, int64_t priceRaw);
   void releaseOrderIM(OrderId orderId, int64_t qtyRaw, uint64_t acct);
   void onAdjustPosition(const AdjustPosition& a);
 
@@ -543,8 +574,14 @@ class MatchingEngine
   // engine/expiry_pegs.inl
   void expireOrders();
   std::optional<Price> bestQuoted(Side side, std::optional<OrderId> self = {}) const;
-  int64_t pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw, OrderId self) const;
+  std::optional<int64_t> pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw,
+                                      OrderId self) const;
   void repeg();
+  bool bandOfOnePrice() const;
+  void dropPegsWithoutPrice(const std::vector<OrderId>& ids);
+  void repricePegs(const std::vector<OrderId>& ids, std::vector<OrderId>& waiting, bool last);
+  void repricePeg(RestingOrder o, Price price);
+  void dropPeg(const RestingOrder& o, CancelReason reason);
   void processOco();
   void cancelOcoSibling(OrderId id);
 

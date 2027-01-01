@@ -29,10 +29,13 @@
 #include <cstdio>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -3133,4 +3136,509 @@ TEST(FixClientCodec, AnIdentifierThatIsNotWhollyANumberReadsAsZero)
                 text != nullptr && *text != '\0');
     }
   }
+}
+
+// ---- decimals at the scale of the instrument ---------------------------------
+
+namespace
+{
+struct Written
+{
+  int64_t raw;
+  const char* text;
+};
+
+struct Instrument
+{
+  SymbolId id;
+  fix::InstrumentScale scale;
+  Written prices[3];
+  Written quantities[2];
+};
+
+constexpr SymbolId kNotListed = 9;
+
+const Instrument kInstruments[] = {
+    {1,
+     {1'000'000'000'000, 10'000},
+     {{12'345'678, "0.000012345678"}, {9'000'000'000'001, "9.000000000001"}, {1'500'000'000'000, "1.5"}},
+     {{123'456'789, "12345.6789"}, {10'001, "1.0001"}}},
+    {2,
+     {10'000, 10'000'000'000},
+     {{1'234'567, "123.4567"}, {1'230'001, "123.0001"}, {1, "0.0001"}},
+     {{25'000'000'001, "2.5000000001"}, {5, "0.0000000005"}}},
+    {3, {1, 1}, {{7'000'000, "7000000"}, {6'999'999, "6999999"}, {1, "1"}}, {{42, "42"}, {10, "10"}}},
+    {4,
+     {1'000'000'000'000'000'000, 1'000'000'000'000'000'000},
+     {{INT64_MAX, "9.223372036854775807"}, {1, "0.000000000000000001"}, {2'000'000'000'000'000'000, "2"}},
+     {{1'000'000'000'000'000'001, "1.000000000000000001"}, {500'000'000'000'000'000, "0.5"}}},
+    {5,
+     {1'000'000'000'000'000, 100},
+     {{1'000'000'000'000'001, "1.000000000000001"}, {999, "0.000000000000999"}, {INT64_MAX, "9223.372036854775807"}},
+     {{1'050, "10.5"}, {INT64_MAX, "92233720368547758.07"}}},
+    {kNotListed,
+     {},
+     {{10'025'000'000, "100.25"}, {1, "0.00000001"}, {INT64_MAX, "92233720368.54775807"}},
+     {{500'000'000, "5"}, {250'000'001, "2.50000001"}}},
+};
+
+fix::InstrumentScales listedScales()
+{
+  fix::InstrumentScales out;
+  for (const Instrument& i : kInstruments)
+  {
+    if (i.id != kNotListed)
+    {
+      out[i.id] = i.scale;
+    }
+  }
+  return out;
+}
+
+fix::FixInitiatorConfig scaledConfig(fix::InstrumentScales scales = listedScales())
+{
+  fix::FixInitiatorConfig c = Harness::defaults();
+  c.scales = std::move(scales);
+  return c;
+}
+
+fix::NewOrderRequest orderFor(const Instrument& i, uint64_t id)
+{
+  fix::NewOrderRequest o;
+  o.clOrdId = id;
+  o.symbol = i.id;
+  o.type = OrderType::STOP_LIMIT;
+  o.price = Price::fromRaw(i.prices[0].raw);
+  o.triggerPrice = Price::fromRaw(i.prices[1].raw);
+  o.quantity = Quantity::fromRaw(i.quantities[0].raw);
+  o.visibleQuantity = Quantity::fromRaw(i.quantities[1].raw);
+  return o;
+}
+
+fix::CancelRequest cancelFor(const Instrument& i, uint64_t id)
+{
+  fix::CancelRequest c;
+  c.origClOrdId = 1;
+  c.clOrdId = id;
+  c.symbol = i.id;
+  c.quantity = Quantity::fromRaw(i.quantities[0].raw);
+  return c;
+}
+
+fix::CancelReplaceRequest replaceFor(const Instrument& i, uint64_t id)
+{
+  fix::CancelReplaceRequest r;
+  r.origClOrdId = 1;
+  r.clOrdId = id;
+  r.symbol = i.id;
+  r.price = Price::fromRaw(i.prices[2].raw);
+  r.quantity = Quantity::fromRaw(i.quantities[1].raw);
+  return r;
+}
+
+// The message made by one of the three functions above.
+void expectDecimalsOf(const Instrument& i, const std::string& msg)
+{
+  SCOPED_TRACE(msg);
+  EXPECT_TRUE(fix::checksumValid(msg));
+  fix::Fields f = fix::parseFields(msg);
+  EXPECT_EQ(f[55], std::to_string(i.id));
+  if (f[35] == "D")
+  {
+    EXPECT_EQ(f[38], i.quantities[0].text);
+    EXPECT_EQ(f[111], i.quantities[1].text);
+    EXPECT_EQ(f[44], i.prices[0].text);
+    EXPECT_EQ(f[99], i.prices[1].text);
+  }
+  else if (f[35] == "F")
+  {
+    EXPECT_EQ(f[38], i.quantities[0].text);
+    EXPECT_EQ(f.count(44), 0u);
+  }
+  else
+  {
+    EXPECT_EQ(f[35], "G");
+    EXPECT_EQ(f[38], i.quantities[1].text);
+    EXPECT_EQ(f[44], i.prices[2].text);
+  }
+}
+
+using Tags = std::vector<std::pair<int, std::string>>;
+
+Tags fillOf(const Instrument& i)
+{
+  return {{37, "70"}, {11, "7"}, {55, std::to_string(i.id)}, {150, "F"}, {39, "1"}, {32, i.quantities[0].text}, {31, i.prices[0].text}, {6, i.prices[1].text}, {151, i.quantities[1].text}, {44, i.prices[2].text}};
+}
+
+void expectRawsOf(const Instrument& i, const fix::ExecutionReport& e)
+{
+  SCOPED_TRACE(i.id);
+  EXPECT_EQ(e.symbol, i.id);
+  EXPECT_EQ(e.lastQty.raw(), i.quantities[0].raw);
+  EXPECT_EQ(e.lastPx.raw(), i.prices[0].raw);
+  EXPECT_EQ(e.avgPx.raw(), i.prices[1].raw);
+  EXPECT_EQ(e.leavesQty.raw(), i.quantities[1].raw);
+  EXPECT_EQ(e.price.raw(), i.prices[2].raw);
+  EXPECT_EQ(e.unread, std::vector<int>{});
+}
+
+fix::ExecutionReport readReport(const Tags& tags, const fix::InstrumentScales& scales)
+{
+  const auto r = fix::ClientCodec::decode(
+      fix::encodeAdmin("8", 2, "VENUE", "CLIENT", fix::sendingTime(0), tags), scales);
+  return std::get<fix::ExecutionReport>(r.value());
+}
+
+constexpr int kDecimalTags[] = {32, 31, 6, 151, 44};
+
+int64_t rawOf(const fix::ExecutionReport& e, int tag)
+{
+  return tag == 32    ? e.lastQty.raw()
+         : tag == 31  ? e.lastPx.raw()
+         : tag == 6   ? e.avgPx.raw()
+         : tag == 151 ? e.leavesQty.raw()
+                      : e.price.raw();
+}
+
+// Prices have four digits after the point, quantities two.
+const fix::InstrumentScales kFourAndTwo = {{1, {10'000, 100}}};
+
+const std::map<int, Written> kGoodDecimals = {
+    {32, {250, "2.5"}}, {31, {1'002'500, "100.25"}}, {6, {995'000, "99.5"}}, {151, {700, "7"}}, {44, {1'010'001, "101.0001"}}};
+
+// A fill whose decimals are kGoodDecimals but for `changed`; nullptr leaves the
+// tag out.
+Tags fillWith(const std::map<int, const char*>& changed)
+{
+  Tags tags{{37, "70"}, {11, "7"}, {41, "6"}, {55, "1"}, {54, "2"}, {150, "F"}, {39, "1"}, {58, "note"}, {20001, "31"}, {20002, "32"}};
+  for (const auto& [tag, good] : kGoodDecimals)
+  {
+    const auto it = changed.find(tag);
+    const char* text = it != changed.end() ? it->second : good.text;
+    if (text != nullptr)
+    {
+      tags.emplace_back(tag, text);
+    }
+  }
+  return tags;
+}
+
+// Everything in the report but the decimals in `changed`, which are zero.
+void expectTheRestOfTheFill(const fix::ExecutionReport& e, const std::map<int, const char*>& changed)
+{
+  EXPECT_EQ(e.orderId, 70u);
+  EXPECT_EQ(e.clOrdId, 7u);
+  EXPECT_EQ(e.origClOrdId, 6u);
+  EXPECT_TRUE(e.hasName);
+  EXPECT_EQ(e.symbol, 1u);
+  EXPECT_TRUE(e.hasSide);
+  EXPECT_EQ(e.side, Side::SELL);
+  EXPECT_EQ(e.execType, fix::ExecType::Trade);
+  EXPECT_EQ(e.ordStatus, "1");
+  EXPECT_EQ(e.text, "note");
+  EXPECT_EQ(e.heldId, 31u);
+  EXPECT_EQ(e.makerId, 32u);
+  for (const auto& [tag, good] : kGoodDecimals)
+  {
+    EXPECT_EQ(rawOf(e, tag), changed.count(tag) != 0 ? 0 : good.raw) << tag;
+  }
+}
+
+std::vector<int> sorted(std::vector<int> v)
+{
+  std::sort(v.begin(), v.end());
+  return v;
+}
+}  // namespace
+
+TEST(FixInstrumentScale, RequestsOfOneSessionArePrintedEachAtItsOwnScale)
+{
+  Harness h{scaledConfig()};
+  Peer p;
+  h.logon(p);
+  uint64_t id = 100;
+  for (int round = 0; round < 2; ++round)
+  {
+    for (const Instrument& i : kInstruments)
+    {
+      ASSERT_TRUE(h.initiator.submit(orderFor(i, ++id), 0));
+      expectDecimalsOf(i, h.sent.back());
+      ASSERT_TRUE(h.initiator.cancel(cancelFor(i, ++id), 0));
+      expectDecimalsOf(i, h.sent.back());
+    }
+    for (const Instrument& i : kInstruments)
+    {
+      ASSERT_TRUE(h.initiator.replace(replaceFor(i, ++id), 0));
+      expectDecimalsOf(i, h.sent.back());
+    }
+  }
+}
+
+TEST(FixInstrumentScale, ReportsOfOneSessionAreReadEachAtItsOwnScale)
+{
+  Harness h{scaledConfig()};
+  Peer p;
+  h.logon(p);
+  for (int round = 0; round < 2; ++round)
+  {
+    for (const Instrument& i : kInstruments)
+    {
+      h.reports.clear();
+      h.initiator.onFrame(p.admin("8", fillOf(i)), 0);
+      ASSERT_EQ(h.reports.size(), 1u);
+      expectRawsOf(i, std::get<fix::ExecutionReport>(h.reports[0]));
+    }
+  }
+}
+
+TEST(FixInstrumentScale, AReplayCarriesTheSameDecimals)
+{
+  Harness h{scaledConfig()};
+  Peer p;
+  h.logon(p);
+  std::vector<std::pair<const Instrument*, std::string>> originals;
+  uint64_t id = 100;
+  for (const Instrument& i : kInstruments)
+  {
+    ASSERT_TRUE(h.initiator.submit(orderFor(i, ++id), 0));
+    originals.emplace_back(&i, h.sent.back());
+    ASSERT_TRUE(h.initiator.cancel(cancelFor(i, ++id), 0));
+    originals.emplace_back(&i, h.sent.back());
+    ASSERT_TRUE(h.initiator.replace(replaceFor(i, ++id), 0));
+    originals.emplace_back(&i, h.sent.back());
+  }
+  const size_t from = h.sent.size();
+  h.initiator.onFrame(p.admin("2", {{7, "2"}, {16, "0"}}), kSec);
+  ASSERT_EQ(h.sent.size(), from + originals.size());
+  for (size_t n = 0; n < originals.size(); ++n)
+  {
+    fix::Fields f = fix::parseFields(h.sent[from + n]);
+    EXPECT_EQ(f[43], "Y");
+    EXPECT_EQ(f[11], fix::parseFields(originals[n].second)[11]);
+    expectDecimalsOf(*originals[n].first, h.sent[from + n]);
+  }
+}
+
+TEST(FixInstrumentScale, TheCodecTakesTheScaleAsAnArgument)
+{
+  const std::string now52 = fix::sendingTime(0);
+  for (const Instrument& i : kInstruments)
+  {
+    const auto check = [&](const auto& request)
+    {
+      expectDecimalsOf(i, fix::ClientCodec::encode(request, i.scale));
+      expectDecimalsOf(i, fix::ClientCodec::encodeSequenced(request, 7, "CLIENT", "VENUE", now52, false, {},
+                                                            i.scale));
+      const std::string again =
+          fix::ClientCodec::encodeSequenced(request, 7, "CLIENT", "VENUE", now52, true, now52, i.scale);
+      expectDecimalsOf(i, again);
+      EXPECT_EQ(fix::parseFields(again)[43], "Y");
+      EXPECT_EQ(fix::parseFields(again)[122], now52);
+    };
+    check(orderFor(i, 11));
+    check(cancelFor(i, 12));
+    check(replaceFor(i, 13));
+    expectRawsOf(i, readReport(fillOf(i), listedScales()));
+  }
+}
+
+TEST(FixInstrumentScale, WithoutAScaleTheCodecCountsAt1e8)
+{
+  const Instrument& plain = kInstruments[std::size(kInstruments) - 1];
+  ASSERT_EQ(plain.id, kNotListed);
+  const std::string now52 = fix::sendingTime(0);
+  const auto check = [&](const auto& request)
+  {
+    const std::string bare = fix::ClientCodec::encode(request);
+    expectDecimalsOf(plain, bare);
+    EXPECT_EQ(bare, fix::ClientCodec::encode(request, {100'000'000, 100'000'000}));
+    const std::string framed = fix::ClientCodec::encodeSequenced(request, 7, "CLIENT", "VENUE", now52);
+    expectDecimalsOf(plain, framed);
+    EXPECT_EQ(framed, fix::ClientCodec::encodeSequenced(request, 7, "CLIENT", "VENUE", now52, false, {},
+                                                        {100'000'000, 100'000'000}));
+  };
+  check(orderFor(plain, 11));
+  check(cancelFor(plain, 12));
+  check(replaceFor(plain, 13));
+  const auto r = fix::ClientCodec::decode(
+      fix::encodeAdmin("8", 2, "VENUE", "CLIENT", now52, fillOf(plain)));
+  ASSERT_TRUE(r.has_value());
+  expectRawsOf(plain, std::get<fix::ExecutionReport>(*r));
+}
+
+TEST(FixInstrumentScale, ADecimalThatCannotBeReadIsNamedInUnread)
+{
+  for (const int tag : kDecimalTags)
+  {
+    for (const char* text : {"1.00001", "0.000012345678", "-1", "-0.5", "+1", "", "abc", "1e3", "1,5", "1.5x", " 1",
+                             "1 ", "1.2.3", "nan", ".", "-", "0x10", "92233720368547758.08",
+                             "922337203685477580700", "99999999999999999999999999"})
+    {
+      SCOPED_TRACE(std::to_string(tag) + "=" + text);
+      const std::map<int, const char*> changed{{tag, text}};
+      const fix::ExecutionReport e = readReport(fillWith(changed), kFourAndTwo);
+      EXPECT_EQ(e.unread, std::vector<int>{tag});
+      expectTheRestOfTheFill(e, changed);
+    }
+  }
+}
+
+TEST(FixInstrumentScale, TheDigitsOfAPriceAndOfAQuantityAreLimitedSeparately)
+{
+  const std::map<int, const char*> changed{{32, "1.001"}, {31, "1.001"}, {6, "1.001"}, {151, "1.001"}, {44, "1.001"}};
+  const fix::ExecutionReport e = readReport(fillWith(changed), kFourAndTwo);
+  EXPECT_EQ(sorted(e.unread), (std::vector<int>{32, 151}));
+  EXPECT_EQ(e.lastQty.raw(), 0);
+  EXPECT_EQ(e.leavesQty.raw(), 0);
+  EXPECT_EQ(e.lastPx.raw(), 10'010);
+  EXPECT_EQ(e.avgPx.raw(), 10'010);
+  EXPECT_EQ(e.price.raw(), 10'010);
+
+  // The same text is a price or not by the instrument it is the price of.
+  const Tags fill{{55, "1"}, {150, "F"}, {31, "0.000012345678"}};
+  EXPECT_EQ(readReport(fill, {}).unread, std::vector<int>{31});
+  EXPECT_EQ(readReport(fill, {}).lastPx.raw(), 0);
+  EXPECT_EQ(readReport(fill, listedScales()).unread, std::vector<int>{});
+  EXPECT_EQ(readReport(fill, listedScales()).lastPx.raw(), 12'345'678);
+}
+
+TEST(FixInstrumentScale, OnlyWhatCameAndCouldNotBeReadIsNamed)
+{
+  const std::map<int, const char*> allBad{{32, "x"}, {31, "x"}, {6, "x"}, {151, "x"}, {44, "x"}};
+  const fix::ExecutionReport bad = readReport(fillWith(allBad), kFourAndTwo);
+  EXPECT_EQ(sorted(bad.unread), (std::vector<int>{6, 31, 32, 44, 151}));
+  expectTheRestOfTheFill(bad, allBad);
+
+  const std::map<int, const char*> none{{32, nullptr}, {31, nullptr}, {6, nullptr}, {151, nullptr}, {44, nullptr}};
+  const fix::ExecutionReport absent = readReport(fillWith(none), kFourAndTwo);
+  EXPECT_EQ(absent.unread, std::vector<int>{});
+  expectTheRestOfTheFill(absent, none);
+
+  for (const int tag : kDecimalTags)
+  {
+    for (const char* text : {static_cast<const char*>(nullptr), "0", "0.0", "0.00000000000000000000000", "000"})
+    {
+      SCOPED_TRACE(std::to_string(tag) + "=" + (text == nullptr ? "(absent)" : text));
+      const std::map<int, const char*> changed{{tag, text}};
+      const fix::ExecutionReport e = readReport(fillWith(changed), kFourAndTwo);
+      EXPECT_EQ(e.unread, std::vector<int>{});
+      expectTheRestOfTheFill(e, changed);
+    }
+    // Zeros past the last digit of the scale say nothing new.
+    const fix::ExecutionReport e = readReport(fillWith({{tag, "1.50000000000000000000000"}}), kFourAndTwo);
+    EXPECT_EQ(e.unread, std::vector<int>{});
+    EXPECT_EQ(rawOf(e, tag), tag == 32 || tag == 151 ? 150 : 15'000);
+  }
+}
+
+TEST(FixInstrumentScale, AReportThatDoesNotNameItsInstrumentIsNotCountedAt1e8)
+{
+  const Tags cancel{{37, "7"}, {11, "51"}, {150, "4"}, {39, "4"}, {32, "0"}, {151, "4.5"}, {44, "1.25"}};
+  const fix::ExecutionReport e = readReport(cancel, kFourAndTwo);
+  EXPECT_EQ(e.execType, fix::ExecType::Canceled);
+  EXPECT_EQ(sorted(e.unread), (std::vector<int>{44, 151}));
+  EXPECT_EQ(e.leavesQty.raw(), 0);
+  EXPECT_EQ(e.price.raw(), 0);
+
+  const fix::ExecutionReport standard = readReport(cancel, {});
+  EXPECT_EQ(standard.unread, std::vector<int>{});
+  EXPECT_EQ(standard.leavesQty.raw(), 450'000'000);
+  EXPECT_EQ(standard.price.raw(), 125'000'000);
+}
+
+// 4294967297 is 1 in 32 bits. Instrument 0 and 1 have scales here, so a number
+// read at either of them would be wrong without a sign of it.
+TEST(FixInstrumentScale, ASymbolThatIsNotAnInstrumentNumberIsNoInstrument)
+{
+  const fix::InstrumentScales scales{{0, {100, 100}}, {1, {1'000, 1'000}}};
+  for (const char* symbol : {"BTCUSD", "1BTC", "1 ", " 1", "-1", "+1", "1.0", "", "4294967296", "4294967297",
+                             "18446744073709551617"})
+  {
+    SCOPED_TRACE(symbol);
+    const Tags fill{{37, "7"}, {11, "51"}, {55, symbol}, {150, "F"}, {39, "1"}, {32, "0.5"}, {31, "1.25"}, {151, "0"}};
+    const fix::ExecutionReport e = readReport(fill, scales);
+    EXPECT_EQ(e.symbol, 0u);
+    EXPECT_EQ(e.execType, fix::ExecType::Trade);
+    EXPECT_EQ(sorted(e.unread), (std::vector<int>{31, 32}));
+    EXPECT_EQ(e.lastQty.raw(), 0);
+    EXPECT_EQ(e.lastPx.raw(), 0);
+
+    const fix::ExecutionReport standard = readReport(fill, {});
+    EXPECT_EQ(standard.symbol, 0u);
+    EXPECT_EQ(standard.unread, std::vector<int>{});
+    EXPECT_EQ(standard.lastQty.raw(), 50'000'000);
+    EXPECT_EQ(standard.lastPx.raw(), 125'000'000);
+  }
+
+  for (const auto& [symbol, id, qty] : std::vector<std::tuple<const char*, SymbolId, int64_t>>{
+           {"0", 0, 50}, {"1", 1, 500}, {"01", 1, 500}, {"4294967295", 4294967295u, 50'000'000}})
+  {
+    SCOPED_TRACE(symbol);
+    const fix::ExecutionReport e =
+        readReport({{37, "7"}, {11, "51"}, {55, symbol}, {150, "F"}, {39, "1"}, {32, "0.5"}, {151, "0"}}, scales);
+    EXPECT_EQ(e.symbol, id);
+    EXPECT_EQ(e.unread, std::vector<int>{});
+    EXPECT_EQ(e.lastQty.raw(), qty);
+  }
+}
+
+TEST(FixInstrumentScale, AReportWithAnUnreadDecimalIsDeliveredLikeAnyOther)
+{
+  Harness h{scaledConfig(kFourAndTwo)};
+  Peer p;
+  h.logon(p);
+  const std::map<int, const char*> changed{{31, "1.00001"}, {151, "-7"}};
+  h.initiator.onFrame(p.admin("8", fillWith(changed)), 0);
+  h.initiator.onFrame(p.admin("8", fillWith({})), 0);
+  ASSERT_EQ(h.reports.size(), 2u);
+  EXPECT_EQ(h.initiator.seqState().expectedIn, 4u);
+  EXPECT_TRUE(h.initiator.loggedOn());
+  EXPECT_EQ(h.count("3") + h.count("j"), 0u);
+
+  const auto& first = std::get<fix::ExecutionReport>(h.reports[0]);
+  EXPECT_EQ(sorted(first.unread), (std::vector<int>{31, 151}));
+  expectTheRestOfTheFill(first, changed);
+  const auto& second = std::get<fix::ExecutionReport>(h.reports[1]);
+  EXPECT_EQ(second.unread, std::vector<int>{});
+  expectTheRestOfTheFill(second, {});
+}
+
+TEST(FixInstrumentScale, AScaleThatIsNotAPowerOfTenIsRefusedWithTheInstrumentNamed)
+{
+  constexpr SymbolId kBad = 4711;
+  for (const int64_t scale : {int64_t{0}, int64_t{-1}, int64_t{-10}, int64_t{-100'000'000}, INT64_MIN, int64_t{2},
+                              int64_t{3}, int64_t{20}, int64_t{250}, int64_t{100'000'001}, INT64_MAX})
+  {
+    for (const fix::InstrumentScale& bad :
+         {fix::InstrumentScale{scale, 100}, fix::InstrumentScale{100, scale}, fix::InstrumentScale{scale, scale}})
+    {
+      SCOPED_TRACE(std::to_string(bad.price) + " and " + std::to_string(bad.qty));
+      try
+      {
+        fix::FixInitiator i{scaledConfig({{8203, {1'000, 10}}, {kBad, bad}, {8204, {}}})};
+        ADD_FAILURE() << "taken";
+      }
+      catch (const std::invalid_argument& e)
+      {
+        EXPECT_NE(std::string(e.what()).find("4711"), std::string::npos) << e.what();
+        EXPECT_EQ(std::string(e.what()).find("820"), std::string::npos) << e.what();
+      }
+    }
+  }
+}
+
+TEST(FixInstrumentScale, EveryPowerOfTenIsAScale)
+{
+  int64_t scale = 1;
+  for (int digits = 0; digits <= 18; ++digits)
+  {
+    SCOPED_TRACE(scale);
+    EXPECT_NO_THROW(fix::FixInitiator{scaledConfig({{1, {scale, 1}}, {2, {1, scale}}})});
+    if (digits < 18)
+    {
+      scale *= 10;
+    }
+  }
+  EXPECT_EQ(scale, 1'000'000'000'000'000'000);
+  EXPECT_NO_THROW(fix::FixInitiator{scaledConfig({})});
 }

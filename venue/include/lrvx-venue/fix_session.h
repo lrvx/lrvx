@@ -87,6 +87,7 @@
 #include "lrvx-venue/fix_codec.h"
 #include "lrvx-venue/fix_field_parse.h"
 #include "lrvx-venue/session_registry.h"
+#include "lrvx-venue/symbol_scales.h"
 
 #include "lrvx/util/crc32.h"
 
@@ -132,9 +133,13 @@ struct FixSessionConfig
 class FixSessionHost
 {
  public:
-  explicit FixSessionHost(FixSessionConfig cfg = {}) : cfg_(std::move(cfg)) {}
+  explicit FixSessionHost(SymbolScales scales, FixSessionConfig cfg = {})
+      : scales_(std::move(scales)), cfg_(std::move(cfg))
+  {
+  }
 
   const FixSessionConfig& config() const noexcept { return cfg_; }
+  const SymbolScales& scales() const noexcept { return scales_; }
 
   struct AccountState
   {
@@ -235,6 +240,7 @@ class FixSessionHost
     out.insert(out.end(), b, b + n);
   }
 
+  const SymbolScales scales_;
   FixSessionConfig cfg_;
   std::mutex m_;
   std::unordered_map<uint64_t, std::shared_ptr<AccountState>> states_;
@@ -600,7 +606,8 @@ class FixConnection
   // `writer` is what registry.attach(..., held = true) returned for `account`.
   FixConnection(FixSessionHost& host, SessionRegistry& registry, uint64_t account,
                 std::shared_ptr<SessionWriter> writer, int64_t nowNs)
-      : cfg_(host.config()),
+      : scales_(host.scales()),
+        cfg_(host.config()),
         registry_(registry),
         account_(account),
         writer_(std::move(writer)),
@@ -929,7 +936,7 @@ class FixConnection
                        for (const auto& logged : events)
                        {
                          const std::string m = FixCodec::encode(
-                             logged.event, logged.seq, cfg_.senderCompId, cfg_.targetCompId, now52,
+                             scales_, logged.event, logged.seq, cfg_.senderCompId, cfg_.targetCompId, now52,
                              /*possDup*/ true, FixSession::sendingTime(logged.tsNs), logged.text);
                          if (m.empty())
                          {
@@ -990,7 +997,7 @@ class FixConnection
       fixfield::parseU32(f[55], sym);
     }
     std::string reason;
-    const auto cmd = FixCodec::decode(msg, &reason);
+    const auto cmd = FixCodec::decode(scales_, msg, &reason);
     if (!cmd || !std::holds_alternative<QuoteLadder>(*cmd))
     {
       // The codec's own reason, not "malformed": it names the tag the maker
@@ -1085,6 +1092,7 @@ class FixConnection
     return std::vector<uint8_t>(m.begin(), m.end());
   }
 
+  SymbolScales scales_;
   FixSessionConfig cfg_;
   SessionRegistry& registry_;
   uint64_t account_;
