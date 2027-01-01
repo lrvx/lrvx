@@ -309,6 +309,85 @@ def _upgrade_last_delta_to_top(tape_dir: Path) -> None:
         seg.write_bytes(data)
 
 
+class StartInTheMiddleTests(unittest.TestCase):
+    """A read that starts between two snapshots meets changes to a book it
+    has not seen. The book of a symbol begins with its first snapshot in the
+    range (#1021)."""
+
+    SEC = 1_000_000_000
+
+    def setUp(self) -> None:
+        self.tape = Path(tempfile.mkdtemp(prefix="ob-start-")) / "tape"
+        sec = self.SEC
+        # Symbol 1: snapshots at 0 s and 100 s, a change at 70 s and 130 s.
+        # Symbol 2: one snapshot at 0 s, a change at 110 s.
+        _write_book_tape(self.tape, [
+            (_BASE_NS, 1, True, [(100.0, 5.0), (99.0, 5.0)], [(101.0, 5.0)]),
+            (_BASE_NS, 2, True, [(50.0, 1.0)], [(51.0, 1.0)]),
+            (_BASE_NS + 70 * sec, 1, False, [(97.0, 9.0)], []),
+            (_BASE_NS + 100 * sec, 1, True, [(200.0, 1.0)], [(201.0, 1.0)]),
+            (_BASE_NS + 110 * sec, 2, False, [(49.0, 3.0)], []),
+            (_BASE_NS + 130 * sec, 1, False, [(199.0, 2.0)], []),
+        ])
+
+    def _iterate(self, **kwargs):
+        """(seconds, symbol, best bid) of each snapshot, one-second buckets."""
+        return sorted(((s.ts_ns - _BASE_NS) // self.SEC, s.symbol_id, s.bids[0][0])
+                      for s in ob.OrderBookIterator(self.tape, bucket_ns=self.SEC, **kwargs))
+
+    def test_start_after_a_snapshot_waits_for_the_next_one(self) -> None:
+        # Nothing at 70 s, and nothing for symbol 2 at all.
+        self.assertEqual(self._iterate(t_from=_BASE_NS + 1),
+                         [(100, 1, 200.0), (130, 1, 200.0)])
+
+    def test_start_exactly_at_a_snapshot(self) -> None:
+        self.assertEqual(self._iterate(t_from=_BASE_NS + 100 * self.SEC),
+                         [(100, 1, 200.0), (130, 1, 200.0)])
+
+    def test_start_before_a_snapshot_reads_the_same_as_no_start(self) -> None:
+        everything = self._iterate()
+        self.assertEqual(everything,
+                         [(0, 1, 100.0), (0, 2, 50.0), (70, 1, 100.0),
+                          (100, 1, 200.0), (110, 2, 50.0), (130, 1, 200.0)])
+        self.assertEqual(self._iterate(t_from=_BASE_NS - 1), everything)
+        self.assertEqual(self._iterate(t_from=_BASE_NS), everything)
+
+    def test_a_start_in_reader_kwargs_counts_too(self) -> None:
+        self.assertEqual(self._iterate(reader_kwargs={"from_ns": _BASE_NS + 1}),
+                         self._iterate(t_from=_BASE_NS + 1))
+
+    def test_an_event_at_t_to_is_not_included(self) -> None:
+        end = _BASE_NS + 70 * self.SEC
+        self.assertEqual(self._iterate(t_to=end), [(0, 1, 100.0), (0, 2, 50.0)])
+        self.assertEqual(self._iterate(t_to=end + 1),
+                         [(0, 1, 100.0), (0, 2, 50.0), (70, 1, 100.0)])
+
+    def test_book_at(self) -> None:
+        def at(second, start, **kwargs):
+            return ob.book_at(self.tape, ts_ns=_BASE_NS + second * self.SEC,
+                              t_from=_BASE_NS + start * self.SEC, **kwargs)
+
+        # Only a change between the start and the moment.
+        self.assertIsNone(at(80, 60))
+        # The change is there when the start is at the snapshot before it.
+        self.assertEqual(at(80, 0, symbol_id=1).bids,
+                         [(100.0, 5.0), (99.0, 5.0), (97.0, 9.0)])
+        # An event exactly at the moment is included.
+        self.assertEqual(at(100, 60).bids, [(200.0, 1.0)])
+        # Symbol 2 changed last, but has no book in this range.
+        self.assertIsNone(at(120, 60, symbol_id=2))
+        self.assertEqual(at(120, 60).symbol_id, 1)
+
+    def test_changes_alone_build_a_book_without_a_start(self) -> None:
+        tape = self.tape.parent / "changes"
+        _write_book_tape(tape, [
+            (_BASE_NS, 1, False, [(97.0, 9.0)], [(98.0, 1.0)]),
+        ])
+        (snap,) = ob.OrderBookIterator(tape, bucket_ns=self.SEC)
+        self.assertEqual(snap.bids, [(97.0, 9.0)])
+        self.assertEqual(ob.book_at(tape, ts_ns=_BASE_NS).bids, [(97.0, 9.0)])
+
+
 class TopRowTests(unittest.TestCase):
     """A top row (record byte 2) is the venue's complete word on the touch
     and nothing deeper. Applying it as a delta stranded stale better
