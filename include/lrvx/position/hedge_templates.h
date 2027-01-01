@@ -48,6 +48,7 @@ struct HedgePathPoint
 // option leg's mark-to-market change (which already embeds its theta decay, so
 // theta is NOT subtracted again here); hedgePnl is the underlying / perp leg;
 // transactionCost and fundingCost are the running cash cost of the hedge.
+// fundingCost is below zero when the hedge received more funding than it paid.
 struct HedgeBacktestResult
 {
   double optionPnl{0.0};
@@ -62,7 +63,8 @@ struct HedgeBacktestResult
 // Gamma scalp: hold optionQty of one option and keep the book delta-neutral by
 // trading a perp at the band. costBps is fees + slippage per rehedge trade;
 // fundingRatePerStep is the perp funding rate applied to the hedge notional each
-// step (0 to ignore funding). The path must have >= 2 points.
+// step (0 to ignore funding). At a positive rate a long hedge pays it and a short
+// one receives it, as in FundingSchedule. The path must have >= 2 points.
 inline HedgeBacktestResult gammaScalp(OptionType type, double strike, double rate, double carry,
                                       double optionQty, double band, double costBps,
                                       double fundingRatePerStep,
@@ -101,8 +103,8 @@ inline HedgeBacktestResult gammaScalp(OptionType type, double strike, double rat
     const double hedgePos = hedger.hedgePosition();
     r.hedgePnl += hedgePos * (cur.spot - prev.spot);
 
-    // Funding paid to carry the perp hedge notional over the step.
-    r.fundingCost += std::fabs(hedgePos) * cur.spot * fundingRatePerStep;
+    // Funding paid on the perp hedge over the step; a short hedge receives it.
+    r.fundingCost += hedgePos * cur.spot * fundingRatePerStep;
 
     // Rehedge on the new option delta if net delta left the band.
     const auto g = pricing::greeks(type, cur.spot, strike, cur.t, rate, carry, cur.vol);
