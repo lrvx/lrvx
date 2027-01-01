@@ -13,6 +13,7 @@
 #include "lrvx/engine/abstract_subsystem.h"
 #include "lrvx/position/position_valuator.h"
 #include "lrvx/strategy/symbol_state_map.h"
+#include "lrvx/util/base/int64_fits.h"
 
 #include <array>
 #include <atomic>

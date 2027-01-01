@@ -26,6 +26,7 @@
  * both sides of every place where the way changes.
  */
 #include "lrvx/common.h"
+#include "lrvx/util/base/int64_fits.h"
 #include "lrvx/util/base/scale_check.h"
 
 #include <gtest/gtest.h>
