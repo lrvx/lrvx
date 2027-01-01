@@ -67,10 +67,12 @@ def write_trace(trace: Path, recs: Dict[str, List[Dict[str, Any]]]) -> None:
 
 def repack(bundle_path: Path, out: Path, *, trace: Optional[Path] = None,
            manifest: Optional[Callable[[Dict[str, Any]], None]] = None,
-           expected_output: Optional[Dict[str, Any]] = None) -> Path:
+           expected_output: Optional[Dict[str, Any]] = None,
+           strategy: Optional[str] = None) -> Path:
     """The bundle at ``bundle_path`` written to ``out`` with ``trace`` as its
-    expected trace, its manifest edited by ``manifest``, and
-    ``expected_output`` as its JSON summary; each only when given."""
+    expected trace, its manifest edited by ``manifest``, ``expected_output``
+    as its JSON summary, and ``strategy`` as the source of its strategy; each
+    only when given."""
     with tarfile.open(bundle_path, "r") as src, tarfile.open(out, "w") as dst:
         for member in src.getmembers():
             if trace is not None and member.name.startswith("expected.lrvxrun"):
@@ -82,6 +84,8 @@ def repack(bundle_path: Path, out: Path, *, trace: Optional[Path] = None,
                 data = json.dumps(m, indent=2, sort_keys=True).encode()
             elif member.name == "expected_output.json" and expected_output is not None:
                 data = json.dumps(expected_output, indent=2, sort_keys=True).encode()
+            elif member.name == "strategy/strategy.py" and strategy is not None:
+                data = strategy.encode()
             if data is not None:
                 member.size = len(data)
             dst.addfile(member, io.BytesIO(data) if data is not None else None)
