@@ -682,8 +682,10 @@ TYPED_TEST(PositionLimitSweep, NoAccountIsTakenPastItsLimit)
       const int64_t makers = pick(1, 12);
       for (int64_t i = 1; i <= makers; ++i)
       {
-        NewOrder o = limit(static_cast<OrderId>(i), resting, 100 + step * static_cast<double>(pick(0, 1)),
-                           static_cast<double>(pick(1, 9)), static_cast<uint64_t>(pick(1, 4)));
+        const double price = 100 + step * static_cast<double>(pick(0, 1));
+        const auto size = static_cast<double>(pick(1, 9));
+        const auto account = static_cast<uint64_t>(pick(1, 4));
+        NewOrder o = limit(static_cast<OrderId>(i), resting, price, size, account);
         o.reduceOnly = pick(0, 3) == 0;
         closes[o.id] = o.reduceOnly;
         v.eng.submit(o);
@@ -694,8 +696,9 @@ TYPED_TEST(PositionLimitSweep, NoAccountIsTakenPastItsLimit)
         pos[a] = v.held(a).raw();
       }
       v.ev.clear();
-      NewOrder taker = limit(99, side, 100 + step, static_cast<double>(pick(1, 40)),
-                             static_cast<uint64_t>(pick(1, 4)));
+      const auto wanted = static_cast<double>(pick(1, 40));
+      const auto account = static_cast<uint64_t>(pick(1, 4));
+      NewOrder taker = limit(99, side, 100 + step, wanted, account);
       taker.reduceOnly = pick(0, 5) == 0;
       taker.tif = pick(0, 2) == 0 ? TimeInForce::FOK : TimeInForce::IOC;
       closes[99] = taker.reduceOnly;

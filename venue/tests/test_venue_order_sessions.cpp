@@ -2168,6 +2168,9 @@ constexpr OrderId kAsks = 30;
 // A TimeTick here is time passing, by as many milliseconds as its symbol says.
 // With 0 the venue starts again from its snapshot. A LastLookDecision is about
 // the oldest hold.
+// Every draw has a statement of its own: the arguments of one call are evaluated
+// in an order the compiler chooses, and a seed has to give the same commands
+// everywhere.
 std::vector<InboundCommand> anyCommands(uint64_t seed, size_t count)
 {
   std::mt19937_64 rng(seed);
@@ -2191,7 +2194,8 @@ std::vector<InboundCommand> anyCommands(uint64_t seed, size_t count)
     const uint64_t account = kTraders[trader];
     const OrderId base = kIdsOfAnAccount * (trader + 1);
     const OrderId orderId = base + upTo(kOrderIds);
-    const OrderId quoteId = base + (oneIn(2) ? kBids : kAsks) + upTo(3);
+    const OrderId quotes = base + (oneIn(2) ? kBids : kAsks);
+    const OrderId quoteId = quotes + upTo(3);
     if (!open && oneIn(6))
     {
       open = true;
@@ -2204,8 +2208,11 @@ std::vector<InboundCommand> anyCommands(uint64_t seed, size_t count)
     if (what < 40)
     {
       const bool plain = oneIn(4);
-      NewOrder o = limitOrder(plain ? quoteId : orderId, side(), price(), 1 + upTo(5), account,
-                              session());
+      const Side to = side();
+      const double at = price();
+      const double size = 1 + upTo(5);
+      const uint32_t from = session();
+      NewOrder o = limitOrder(plain ? quoteId : orderId, to, at, size, account, from);
       o.lastLook = oneIn(3);
       o.stp = static_cast<STPMode>(upTo(5));
       if (!plain && oneIn(5))
@@ -2218,12 +2225,15 @@ std::vector<InboundCommand> anyCommands(uint64_t seed, size_t count)
       }
       else if (!plain && oneIn(20))
       {
-        o = trailingStop(orderId, side(), 1 + upTo(3), 2, account, session());
+        const Side stopTo = side();
+        const double stopSize = 1 + upTo(3);
+        o = trailingStop(orderId, stopTo, stopSize, 2, account, session());
       }
       else if (oneIn(12))
       {
-        o = pegged(limitOrder(o.id, side(), 0, 2, account, session()),
-                   static_cast<PegRef>(1 + upTo(3)));
+        const Side pegTo = side();
+        const NewOrder unpriced = limitOrder(o.id, pegTo, 0, 2, account, session());
+        o = pegged(unpriced, static_cast<PegRef>(1 + upTo(3)));
       }
       else if (oneIn(12))
       {
@@ -2251,16 +2261,24 @@ std::vector<InboundCommand> anyCommands(uint64_t seed, size_t count)
     }
     else if (what < 48)
     {
-      all.push_back(cancelOf(oneIn(3) ? quoteId : orderId, oneIn(8) ? kTraders[upTo(3)] : account));
+      const OrderId id = oneIn(3) ? quoteId : orderId;
+      all.push_back(cancelOf(id, oneIn(8) ? kTraders[upTo(3)] : account));
     }
     else if (what < 60)
     {
-      all.push_back(amendOf(oneIn(3) ? quoteId : orderId, price(), 1 + upTo(6), account));
+      const OrderId id = oneIn(3) ? quoteId : orderId;
+      const double at = price();
+      all.push_back(amendOf(id, at, 1 + upTo(6), account));
     }
     else if (what < 70)
     {
-      Quote q = quoteOf(base + kBids + upTo(3), base + kAsks + upTo(3), 95.0 + upTo(6), upTo(4),
-                        100.0 + upTo(6), upTo(4), account, session());
+      const OrderId bid = base + kBids + upTo(3);
+      const OrderId ask = base + kAsks + upTo(3);
+      const double bidAt = 95.0 + upTo(6);
+      const double bidSize = upTo(4);
+      const double askAt = 100.0 + upTo(6);
+      const double askSize = upTo(4);
+      Quote q = quoteOf(bid, ask, bidAt, bidSize, askAt, askSize, account, session());
       q.lastLook = oneIn(3);
       q.postOnly = oneIn(4);
       all.push_back(q);
@@ -2292,7 +2310,8 @@ std::vector<InboundCommand> anyCommands(uint64_t seed, size_t count)
     }
     else if (what < 95)
     {
-      all.push_back(endOf(oneIn(8) ? kEverySession : MINE + upTo(3), oneIn(2) ? 0 : account));
+      const uint32_t ending = oneIn(8) ? kEverySession : MINE + upTo(3);
+      all.push_back(endOf(ending, oneIn(2) ? 0 : account));
     }
     else if (what < 97)
     {
@@ -2322,6 +2341,7 @@ std::optional<std::string> firstMistake(const std::vector<InboundCommand>& comma
   config.lastLookWindowNs = DurationNs{6'000'000};
   auto d = std::make_unique<Desk<Book>>(config, 1024);
   std::map<OrderId, uint32_t> placedBy;
+  bool halted = false;
 
   for (size_t i = 0; i < commands.size(); ++i)
   {
@@ -2348,13 +2368,35 @@ std::optional<std::string> firstMistake(const std::vector<InboundCommand>& comma
     }
 
     const TradingStatus status = d->engine.tradingStatus();
+    // A halt during an auction is not seen in the status.
     const bool takesQuotes =
-        status == TradingStatus::Trading || status == TradingStatus::AuctionPreOpen;
+        !halted && (status == TradingStatus::Trading || status == TradingStatus::AuctionPreOpen);
+    if (const auto* admin = std::get_if<AdminCmd>(&c))
+    {
+      halted = admin->action == AdminAction::Halt ||
+               (halted && admin->action != AdminAction::Resume);
+    }
     const MassCancel* end = std::get_if<MassCancel>(&c);
     if (end != nullptr && end->session == NOBODY)
     {
       end = nullptr;
     }
+
+    // Orders whose time ran out between the last command and this one: they end
+    // before it is looked at, and their ids are free for it.
+    const auto expired = [&]
+    {
+      std::set<OrderId> ids;
+      for (const OutboundEvent& e : d->events())
+      {
+        if (const auto* r = std::get_if<OrderCanceled>(&e);
+            r != nullptr && r->reason == CancelReason::Expired)
+        {
+          ids.insert(r->id);
+        }
+      }
+      return ids;
+    };
 
     std::vector<std::pair<OrderId, uint32_t>> placed;
     if (const auto* tick = std::get_if<TimeTick>(&c))
@@ -2402,7 +2444,8 @@ std::optional<std::string> firstMistake(const std::vector<InboundCommand>& comma
     else
     {
       d->send(c);
-      if (const auto* order = std::get_if<NewOrder>(&c); order != nullptr && !was(order->id))
+      if (const auto* order = std::get_if<NewOrder>(&c);
+          order != nullptr && (!was(order->id) || expired().contains(order->id)))
       {
         placed = {{order->id, order->session}};
       }
@@ -2447,8 +2490,13 @@ std::optional<std::string> firstMistake(const std::vector<InboundCommand>& comma
       Ids expected;
       const auto isOfIt = [&](uint32_t session)
       { return end->session == kEverySession ? session != NOBODY : session == end->session; };
+      const std::set<OrderId> ofTheirTime = expired();
       for (const auto& [id, session] : gone)
       {
+        if (ofTheirTime.contains(id))
+        {
+          continue;
+        }
         if (isOfIt(session) && !onlyHeld.contains(id))
         {
           expected.push_back(id);
@@ -2506,7 +2554,7 @@ std::optional<std::string> firstMistake(const std::vector<InboundCommand>& comma
 
 TYPED_TEST(VenueOrderSessions, WhoPlacedAnOrderIsKnownThroughAnySequenceOfCommands)
 {
-  for (const uint64_t seed : {1, 2, 3})
+  for (uint64_t seed = 1; seed <= 20; ++seed)
   {
     SCOPED_TRACE("seed " + std::to_string(seed));
     const std::vector<InboundCommand> commands = anyCommands(seed, 1500);

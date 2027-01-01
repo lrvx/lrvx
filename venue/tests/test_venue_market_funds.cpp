@@ -1080,8 +1080,10 @@ InboundCommand anything(Venue<Book>& v, Dice& pick, OrderId id)
   {
     return LastLookDecision{std::exchange(v.held, 0), SYM, pick(1, 3) != 1, {}, v.holder};
   }
-  NewOrder o = limit(id, pick(0, 1) == 0 ? BUY : SELL, 100 + pick(-10, 10), pick(1, 8),
-                     static_cast<uint64_t>(pick(1, ACCOUNTS)));
+  const Side side = pick(0, 1) == 0 ? BUY : SELL;
+  const double price = 100 + pick(-10, 10);
+  const double size = pick(1, 8);
+  NewOrder o = limit(id, side, price, size, static_cast<uint64_t>(pick(1, ACCOUNTS)));
   o.stp = static_cast<STPMode>(pick(0, 4));
   o.reduceOnly = v.config.linearPerp && pick(1, 3) == 1;
   if (what <= 4)
@@ -1205,12 +1207,17 @@ TYPED_TEST(VenueMarketFunds, ThePurchaseNeedsTheWorstPriceItGetsAndNoMore)
           v->send(anything(*v, pick, id));
         }
         const uint64_t buyer = static_cast<uint64_t>(pick(1, ACCOUNTS));
-        o = limit(TAKER, c.linearPerp && pick(0, 1) == 0 ? SELL : BUY, pick(0, 1) * pick(1, 200),
-                  pick(1, 12), buyer);
+        const Side side = c.linearPerp && pick(0, 1) == 0 ? SELL : BUY;
+        const bool priced = pick(0, 1) == 1;
+        const double price = pick(1, 200);
+        o = limit(TAKER, side, priced ? price : 0, pick(1, 12), buyer);
         o.type = OrderType::MARKET;
         o.stp = static_cast<STPMode>(pick(0, 4));
-        v->send(Withdraw{buyer, QUOTE, {}, static_cast<int64_t>(v->ledger.available(buyer, QUOTE)), SYM});
-        v->send(Deposit{buyer, QUOTE, {}, static_cast<int64_t>(funds), SYM});
+        const Amount left = v->ledger.available(buyer, QUOTE);
+        v->send(Withdraw{buyer, QUOTE, {}, static_cast<int64_t>(left), SYM});
+        // A perp account that lost more than it had owes the rest.
+        const Amount debt = left < 0 ? -left : Amount{0};
+        v->send(Deposit{buyer, QUOTE, {}, static_cast<int64_t>(funds + debt), SYM});
         v->send(o);
         return v;
       };
@@ -1283,7 +1290,9 @@ TYPED_TEST(VenueMarketFunds, ThePurchaseIsFundedPastOrdersThatShareAPosition)
         }
         for (int n = pick(2, 6); n > 0; --n)
         {
-          NewOrder o = limit(id++, SELL, pick(104, 106), pick(1, 8), static_cast<uint64_t>(pick(1, 2)));
+          const double price = pick(104, 106);
+          const double size = pick(1, 8);
+          NewOrder o = limit(id++, SELL, price, size, static_cast<uint64_t>(pick(1, 2)));
           o.visibleQuantity = pick(0, 1) == 0 ? qty(pick(1, 3)) : Quantity{};
           o.reduceOnly = pick(0, 1) == 0;
           v->send(o);

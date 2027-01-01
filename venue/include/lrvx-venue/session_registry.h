@@ -693,7 +693,7 @@ class SessionRegistry
     }
     std::lock_guard<std::mutex> lk(stream->m);
     AccountStream& s = *stream;
-    if (!s.writer || !s.encoder)
+    if (!live(s) || !s.encoder)
     {
       return ResendResult::NoSession;
     }
@@ -804,7 +804,8 @@ class SessionRegistry
   // stream lock: encoding a whole log takes milliseconds and the thread that
   // publishes reports would wait for it. Events that fire meanwhile are held
   // and go out in one piece with the resend, behind it. False when there is
-  // nothing in the range.
+  // nothing in the range, or the connection has been given up: its requests
+  // that had already arrived are still read, and must not cost a resend each.
   bool replay(const std::shared_ptr<SessionWriter>& writer, uint64_t fromSeq, uint64_t toSeq,
               const ReplayBuild& build)
   {
@@ -812,6 +813,10 @@ class SessionRegistry
     uint64_t last = 0;
     if (!withStream(writer, [&](AccountStream& s)
                     {
+                      if (!live(s))
+                      {
+                        return false;
+                      }
                       last = s.lastSeq;
                       toSeq = toSeq == 0 ? last : std::min(toSeq, last);
                       if (fromSeq > toSeq)
@@ -834,6 +839,19 @@ class SessionRegistry
                         }
                         markSent(s, fromSeq, toSeq);
                         return true; });
+  }
+
+  // Whether the account has a connection that can still be written to. Ask
+  // before building a long reply.
+  bool live(uint64_t account)
+  {
+    auto stream = streamOf(account);
+    if (!stream)
+    {
+      return false;
+    }
+    std::lock_guard<std::mutex> lk(stream->m);
+    return live(*stream);
   }
 
   // Last assigned outbound seq for the account (0 if none).
@@ -1126,6 +1144,9 @@ class SessionRegistry
     std::erase_if(alias_, foreign);
     return true;
   }
+
+  // s.m held.
+  static bool live(const AccountStream& s) { return s.writer && !s.writer->dead(); }
 
   // Takes the connection off the stream. s.m held.
   static std::shared_ptr<SessionWriter> release(AccountStream& s)

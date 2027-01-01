@@ -65,6 +65,10 @@ SessionVerbHandler makeSbeSessionVerbs(Engine& engine)
     }
     if (tid == static_cast<uint16_t>(SbeOrderEntryCodec::InTmpl::AccountSnapshotRequest))
     {
+      if (!registry.live(account))
+      {
+        return true;
+      }
       const auto snap = engine.snapshotAccount(account);
       const SymbolId sym = engine.config().id;
       Frames frames;

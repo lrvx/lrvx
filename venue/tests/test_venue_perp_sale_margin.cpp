@@ -1217,13 +1217,16 @@ InboundCommand anything(Venue<Book>& v, Dice& pick, OrderId id)
   const uint64_t account = static_cast<uint64_t>(pick(1, ACCOUNTS));
   if (what <= 12)
   {
-    ModifyOrder m = amend(100 + pick(-10, 10), pick(1, 8));
+    const double price = 100 + pick(-10, 10);
+    ModifyOrder m = amend(price, pick(1, 8));
     m.id = static_cast<OrderId>(pick(1, static_cast<int>(id)));
     const RestingOrder* o = v.engine.book().find(m.id);
     m.accountId = o != nullptr ? o->accountId : account;
     return m;
   }
-  NewOrder o = limit(id, pick(0, 1) == 0 ? BUY : SELL, 100 + pick(-10, 10), pick(1, 8), account);
+  const Side side = pick(0, 1) == 0 ? BUY : SELL;
+  const double price = 100 + pick(-10, 10);
+  NewOrder o = limit(id, side, price, pick(1, 8), account);
   o.stp = static_cast<STPMode>(pick(0, 4));
   o.reduceOnly = pick(1, 6) == 1;
   if (what <= 16)
@@ -1333,7 +1336,8 @@ TYPED_TEST(VenuePerpSaleMargin, TheSaleNeedsTheBestPriceItGetsAndNoMore)
     std::vector<NewOrder> bids;
     for (OrderId id = 1; id <= 8; ++id)
     {
-      bids.push_back(bid(id, 100 + pick(-10, 10), pick(1, 4)));
+      const double price = 100 + pick(-10, 10);
+      bids.push_back(bid(id, price, pick(1, 4)));
       bids.back().lastLook = pick(1, 6) == 1;
     }
     const double own = 100 + pick(-10, 10);
