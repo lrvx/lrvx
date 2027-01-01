@@ -158,12 +158,61 @@ class TraceSignalHandler : public ISignalHandler
   }
 };
 
+/// The format's code of an order type (`OrderEventRecord::order_type`). Not the
+/// value of the enum: there a limit order is 0 and a market order 1. The codes
+/// are in recorded traces: append, never renumber.
+constexpr uint8_t traceOrderType(OrderType type) noexcept
+{
+  switch (type)
+  {
+    case OrderType::MARKET:
+      return 0;
+    case OrderType::LIMIT:
+      return 1;
+    case OrderType::STOP_MARKET:
+      return 2;
+    case OrderType::STOP_LIMIT:
+      return 3;
+    case OrderType::TAKE_PROFIT_MARKET:
+      return 4;
+    case OrderType::TAKE_PROFIT_LIMIT:
+      return 5;
+    case OrderType::TRAILING_STOP:
+      return 6;
+    case OrderType::ICEBERG:
+      return 7;
+  }
+  return 0;
+}
+
+/// The flags of an order event (`OrderEventFlags`). An order that closes the
+/// position can only reduce it, so it is reduce-only here.
+constexpr uint32_t traceOrderFlags(const Order& o) noexcept
+{
+  uint32_t flags = 0;
+  if (o.flags.postOnly || o.timeInForce == TimeInForce::POST_ONLY)
+  {
+    flags |= OrderEventFlags::PostOnly;
+  }
+  if (o.flags.reduceOnly || o.flags.closePosition)
+  {
+    flags |= OrderEventFlags::ReduceOnly;
+  }
+  if (o.timeInForce == TimeInForce::IOC)
+  {
+    flags |= OrderEventFlags::Ioc;
+  }
+  return flags;
+}
+
 /**
  * `IOrderExecutionListener` wrapper that captures order lifecycle
- * events (submit / ack / partial fill / fill / cancel / reject /
- * expire) into a `TraceRecorder`. The inner listener is still called
- * if non-null, so attaching the trace listener does not displace
- * existing behavior.
+ * events (submit / ack / partial fill / fill / cancel / replace /
+ * reject / expire) into a `TraceRecorder`. Every callback of the
+ * interface goes on to the inner listener if there is one, those the
+ * format has no record for included, so attaching the trace listener
+ * does not displace existing behavior. A callback added to the
+ * interface has to be passed on here too.
  */
 class TraceExecutionListener : public IOrderExecutionListener
 {
@@ -250,6 +299,106 @@ class TraceExecutionListener : public IOrderExecutionListener
     }
   }
 
+  // One replacement is one Modify record, written here, when the new order has
+  // taken the old one's place. The replace-in-flight callbacks below are only
+  // passed on, and so is everything else the format has no kind for.
+  void onOrderReplaced(const Order& oldOrder, const Order& newOrder) override
+  {
+    writeReplacement(oldOrder, newOrder);
+    if (_inner)
+    {
+      _inner->onOrderReplaced(oldOrder, newOrder);
+    }
+  }
+
+  void onOrderPendingCancel(const Order& o) override
+  {
+    if (_inner)
+    {
+      _inner->onOrderPendingCancel(o);
+    }
+  }
+  void onOrderPendingTrigger(const Order& o) override
+  {
+    if (_inner)
+    {
+      _inner->onOrderPendingTrigger(o);
+    }
+  }
+  void onOrderTriggered(const Order& o) override
+  {
+    if (_inner)
+    {
+      _inner->onOrderTriggered(o);
+    }
+  }
+  void onTrailingStopUpdated(const Order& o, Price newTriggerPrice) override
+  {
+    if (_inner)
+    {
+      _inner->onTrailingStopUpdated(o, newTriggerPrice);
+    }
+  }
+  void onOrderQueuePositionChange(const Order& o, Quantity queueAhead,
+                                  Quantity queueTotal) override
+  {
+    if (_inner)
+    {
+      _inner->onOrderQueuePositionChange(o, queueAhead, queueTotal);
+    }
+  }
+  void onOrderMarketPositionChange(const Order& o, uint8_t position,
+                                   int32_t distanceToBestTicks) override
+  {
+    if (_inner)
+    {
+      _inner->onOrderMarketPositionChange(o, position, distanceToBestTicks);
+    }
+  }
+  void onOrderReplaceSubmitted(const Order& oldOrder, const Order& newOrder) override
+  {
+    if (_inner)
+    {
+      _inner->onOrderReplaceSubmitted(oldOrder, newOrder);
+    }
+  }
+  void onOrderReplaceAccepted(const Order& oldOrder, const Order& newOrder) override
+  {
+    if (_inner)
+    {
+      _inner->onOrderReplaceAccepted(oldOrder, newOrder);
+    }
+  }
+  void onOrderReplaceRejected(const Order& oldOrder, const Order& newOrder,
+                              const std::string& reason) override
+  {
+    if (_inner)
+    {
+      _inner->onOrderReplaceRejected(oldOrder, newOrder, reason);
+    }
+  }
+  void onOrderPendingOnchain(const Order& o, const std::string& txHash) override
+  {
+    if (_inner)
+    {
+      _inner->onOrderPendingOnchain(o, txHash);
+    }
+  }
+  void onOrderReverted(const Order& o, const std::string& reason) override
+  {
+    if (_inner)
+    {
+      _inner->onOrderReverted(o, reason);
+    }
+  }
+  void onOrderGasReplaced(const Order& oldOrder, const Order& newOrder) override
+  {
+    if (_inner)
+    {
+      _inner->onOrderGasReplaced(oldOrder, newOrder);
+    }
+  }
+
   // The raw fan-out is a real dispatch path, so a wrapper that swallowed it
   // would displace inner behaviour -- exactly what this class promises not to
   // do. Nothing is recorded here: every kind the recorder knows is already
@@ -277,8 +426,29 @@ class TraceExecutionListener : public IOrderExecutionListener
         .count();
   }
 
+  // A captured signal's id is the id of the order it asks for, so the order's
+  // events join to it (and to a later cancel or modify of the same order) on
+  // parent_signal_id.
   void writeOrderEvent(const Order& o, OrderEventKind kind,
                        const std::string& reason = "")
+  {
+    write(o, kind, o.price, o.id, reason);
+  }
+
+  // The new order, joined to the modify signal, whose id is the id of the
+  // order it changes. The price is the one a modify moves: the trigger of an
+  // order that fills at market once triggered, the limit of any other.
+  void writeReplacement(const Order& oldOrder, const Order& newOrder)
+  {
+    const bool movesTrigger = newOrder.type == OrderType::STOP_MARKET ||
+                              newOrder.type == OrderType::TAKE_PROFIT_MARKET ||
+                              newOrder.type == OrderType::TRAILING_STOP;
+    write(newOrder, OrderEventKind::Modify,
+          movesTrigger ? newOrder.triggerPrice : newOrder.price, oldOrder.id, {});
+  }
+
+  void write(const Order& o, OrderEventKind kind, Price price, OrderId signalId,
+             const std::string& reason)
   {
     if (!_recorder)
     {
@@ -288,17 +458,14 @@ class TraceExecutionListener : public IOrderExecutionListener
     e.run_ts_ns = nowNs();
     e.feed_ts_ns = _feed_ts_ns.load(std::memory_order_relaxed);
     e.order_id = static_cast<uint64_t>(o.id);
-    // A captured signal's id is the id of the order it asks for, so the
-    // order's events join to it (and to a later cancel or modify of the same
-    // order) on this field.
-    e.parent_signal_id = static_cast<uint64_t>(o.id);
-    e.price_raw = o.price.raw();
+    e.parent_signal_id = static_cast<uint64_t>(signalId);
+    e.price_raw = price.raw();
     e.qty_raw = o.quantity.raw();
     e.symbol_id = o.symbol;
     e.event_kind = kind;
     e.side = (o.side == Side::BUY) ? 0 : 1;
-    e.order_type = static_cast<uint8_t>(o.type);
-    e.flags = 0;
+    e.order_type = traceOrderType(o.type);
+    e.flags = traceOrderFlags(o);
     if (!reason.empty())
     {
       e.reason = reason;
