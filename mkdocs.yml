@@ -51,6 +51,7 @@ markdown_extensions:
   - pymdownx.inlinehilite
   - pymdownx.snippets:
       base_path: docs
+      dedent_subsections: true
   - pymdownx.superfences:
       custom_fences:
         - name: mermaid

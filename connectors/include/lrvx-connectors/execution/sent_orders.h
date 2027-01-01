@@ -83,6 +83,10 @@ struct SentOrder
   void markSent();
 
   Order order;
+  // The text the venue knows it by.
+  std::string clientOrderId;
+  // It is to take the place of another order.
+  bool isReplace{false};
   std::vector<LookupRequest> lookups;  // Absent means that all of them say so
   // When the tracker had the order: a later entry under its id is another order.
   TimePoint openedAt{};
@@ -96,19 +100,23 @@ struct SentOrder
 
 // Enters orders in the tracker before they are sent and closes them when the
 // venue refuses. An order whose answer was lost is not refused: it may be
-// working, so the venue is asked by the client order id until it says.
+// working, so the venue is asked by the client order id until it says. The same
+// goes for a replace, where the venue places a new order: openReplace().
 //
-// `reject` and the tracker are touched only from open(), settle(), the search
-// thread and the callbacks of `ask`. The owner calls stop() first in its
-// destructor, then waits out the callbacks.
+// `reject`, `onReplace` and the tracker are touched only from open(),
+// openReplace(), settle(), the search thread and the callbacks of `ask`. The
+// owner calls stop() first in its destructor, then waits out the callbacks.
 class SentOrders
 {
  public:
   using Ask = std::function<void(const SentOrder&, const LookupRequest&,
                                  std::function<void(OrderLookup)> onAnswer)>;
   using Reject = std::function<void(const Order&, const std::string& reason)>;
+  // `refusal` is null when the replace was carried out.
+  using OnReplace = std::function<void(const ReplaceAnswer&, const std::string* refusal)>;
 
-  SentOrders(OrderTracker* tracker, std::chrono::milliseconds acceptWindow, Ask ask, Reject reject);
+  SentOrders(OrderTracker* tracker, std::chrono::milliseconds acceptWindow, Ask ask, Reject reject,
+             OnReplace onReplace = {});
   ~SentOrders();
   SentOrders(const SentOrders&) = delete;
   SentOrders& operator=(const SentOrders&) = delete;
@@ -120,7 +128,16 @@ class SentOrders
   // order; it has been rejected then, and must not be sent.
   std::shared_ptr<SentOrder> open(const Order& order, std::vector<LookupRequest> lookups);
 
-  // `reject` is the last thing this does: it may destroy the owner.
+  // The same for an order that takes the place of `oldId`, sent with the text
+  // `clientOrderId`, one that no other order has. Null when the tracker does not
+  // take it, see OrderTracker::onPendingReplace(); that is for the caller to
+  // report. Once the request is open, `onReplace` is called exactly once, unless
+  // stop() comes first.
+  std::shared_ptr<SentOrder> openReplace(OrderId oldId, const Order& newOrder,
+                                         std::string clientOrderId,
+                                         std::vector<LookupRequest> lookups);
+
+  // `reject` or `onReplace` is the last thing this does: it may destroy the owner.
   void settle(const std::shared_ptr<SentOrder>& sent, const VenueAck& ack);
 
   // No question starts once this returns. Called on the search thread itself,

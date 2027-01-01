@@ -35,10 +35,7 @@ void MatchingEngine<Book>::expireOrders()
   {
     expiry_.erase(id);
     rejectHoldsFor(id);  // expiry removes the order: resolve holds first
-    const uint64_t stopClOrd = stops_.clientOrderIdOf(id);
-    // Captured before stops_.cancel() below erases the entry: see
-    // onCancel's identical reasoning.
-    const Quantity stopQty = stops_.quantityOf(id);
+
     if (auto ro = book_.cancel(id))  // still resting -> expire it
     {
       const uint64_t acct = ownerOf(id);
@@ -47,14 +44,27 @@ void MatchingEngine<Book>::expireOrders()
       sink_(OrderCanceled{id, cfg_.id, CancelReason::Expired, acct, ro->clientOrderId,
                           ro->leaves + ro->hidden, ro->cumQty});
     }
-    else if (stops_.cancel(id))  // never triggered -> expire the conditional
+    else
     {
-      const uint64_t acct = ownerOf(id);
-      oco_.unlink(id);
-      forgetOrder(id);
-      sink_(OrderCanceled{id, cfg_.id, CancelReason::Expired, acct, stopClOrd, stopQty, Quantity{}});
+      cancelPendingStop(id, CancelReason::Expired);  // never triggered -> expire the conditional
     }
   }
+}
+
+// The best price anybody quotes on `side`, for whatever is priced off the book.
+// The market orders an auction has collected rest at the edge of the band, and
+// that is not a quote.
+template <class Book>
+std::optional<Price> MatchingEngine<Book>::bestQuoted(Side side) const
+{
+  const auto best = side == Side::BUY ? book_.bestBid() : book_.bestAsk();
+  if (!best || auctionMarket_.empty())
+  {
+    return best;
+  }
+  std::vector<std::pair<Price, Quantity>> quoted;
+  quotedLevels(side, quoted);
+  return quoted.empty() ? std::nullopt : std::optional<Price>{quoted.front().first};
 }
 
 // Peg price for `side` tracking `ref` (+ signed offset), tick-aligned, clamped
@@ -62,8 +72,8 @@ void MatchingEngine<Book>::expireOrders()
 template <class Book>
 int64_t MatchingEngine<Book>::pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw) const
 {
-  const auto bb = book_.bestBid();
-  const auto ba = book_.bestAsk();
+  const auto bb = bestQuoted(Side::BUY);
+  const auto ba = bestQuoted(Side::SELL);
   PegBook::Market m;
   m.hasBid = bb.has_value();
   m.bidRaw = bb ? bb->raw() : 0;
@@ -168,8 +178,8 @@ void MatchingEngine<Book>::repeg()
     }
     // nr is a copy of the canceled resting order (*ro), so nr.cumQty is
     // already its real running total -- a reprice never trades.
-    sink_(OrderModified{id, cfg_.id, Price::fromRaw(target), nr.leaves, false, nr.accountId,
-                        nr.clientOrderId, nr.cumQty});
+    sink_(OrderModified{id, cfg_.id, Price::fromRaw(target), nr.leaves + nr.hidden, false, nr.accountId,
+                        nr.clientOrderId, nr.cumQty, nr.leaves});
   }
 }
 
@@ -198,10 +208,6 @@ void MatchingEngine<Book>::cancelOcoSibling(OrderId id)
 {
   rejectHoldsFor(id);  // the sibling leaves for good: resolve its holds first
   const uint64_t restingAcct = ownerOf(id);
-  const uint64_t stopAcct = stops_.accountOf(id);
-  const uint64_t stopClOrd = stops_.clientOrderIdOf(id);
-  // Captured before stops_.cancel() below erases the entry.
-  const Quantity stopQty = stops_.quantityOf(id);
   if (auto ro = book_.cancel(id))
   {
     releaseReservation(id);
@@ -209,10 +215,9 @@ void MatchingEngine<Book>::cancelOcoSibling(OrderId id)
     sink_(OrderCanceled{id, cfg_.id, CancelReason::OcoTriggered, restingAcct, ro->clientOrderId,
                         ro->leaves + ro->hidden, ro->cumQty});
   }
-  else if (stops_.cancel(id))
+  else
   {
-    sink_(OrderCanceled{id, cfg_.id, CancelReason::OcoTriggered, stopAcct, stopClOrd, stopQty,
-                        Quantity{}});
+    cancelPendingStop(id, CancelReason::OcoTriggered);
   }
 }
 

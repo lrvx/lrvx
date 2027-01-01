@@ -9,8 +9,9 @@ Smart order routing across multiple exchanges.
 ```
 
 !!! note "`IRoutableExecutor` is not `IOrderExecutor`"
-    `execution/order_router.h` declares its own narrow order sink,
-    `lrvx::IRoutableExecutor`:
+    The router has its own narrow order sink, `lrvx::IRoutableExecutor`,
+    declared in `execution/routable_executor.h`, which `order_router.h`
+    includes:
 
     ```cpp
     virtual bool submit(SymbolId, Side, Price, Quantity, OrderId) = 0;

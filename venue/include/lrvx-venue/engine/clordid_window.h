@@ -63,6 +63,19 @@ class ClOrdIdWindow
     return seen.prev.count(clOrdId) != 0 || !seen.cur.insert(clOrdId).second;
   }
 
+  // The same question without taking the id. For a caller that has more to
+  // check before it knows whether the id will be used.
+  bool used(uint64_t account, uint64_t clOrdId, int64_t nowNs, int64_t windowNs)
+  {
+    const auto it = accounts_.find(account);
+    if (clOrdId == 0 || it == accounts_.end())
+    {
+      return false;
+    }
+    rotate(it->second, nowNs, windowNs);
+    return it->second.prev.count(clOrdId) != 0 || it->second.cur.count(clOrdId) != 0;
+  }
+
   // Recovery: one snapshot batch of ids into the named generation (0 = the
   // current half, 1 = the previous one).
   void restore(uint64_t account, uint32_t generation, const uint64_t* ids, uint32_t count,

@@ -182,6 +182,95 @@ TEST(LadderBookIdIndex, ALimitUnderTheBaseSeesNoDepth)
   EXPECT_EQ(book.availableWithin(Side::BUY, px(1000.0), false).raw(), qty(5.0).raw());
 }
 
+// A limit between two levels, or outside them all, reaches the levels that
+// satisfy it and no other: 1010 is no price for a seller limited at 1015.
+TEST(LadderBookIdIndex, ALimitBetweenTwoLevelsReachesOnlyTheLevelsThatSatisfyIt)
+{
+  LadderBook book(LadderBook::Config{
+      .basePriceRaw = px(1000.0).raw(), .tickRaw = px(10.0).raw(), .numLevels = 4, .maxOrders = 8});
+  for (int i = 0; i < 4; ++i)
+  {
+    const OrderId id = static_cast<OrderId>(i) + 1;
+    const double p = 1000.0 + 10.0 * i;
+    ASSERT_EQ(book.addResting(Side::BUY, resting(id, Side::BUY, p, 1.0)), BookAddResult::Accepted);
+    ASSERT_EQ(book.addResting(Side::SELL, resting(id + 10, Side::SELL, p, 1.0)),
+              BookAddResult::Accepted);
+  }
+
+  const auto none = [](const RestingOrder&)
+  { return false; };
+  const auto depth = [&](Side taker, double limit)
+  {
+    const Quantity all = book.availableWithin(taker, px(limit), false);
+    EXPECT_EQ(all.raw(), book.availableWithinExcl(taker, px(limit), false, none).raw())
+        << "limit " << limit;
+    return all.toDouble();
+  };
+  EXPECT_EQ(depth(Side::BUY, 995.0), 0.0);
+  EXPECT_EQ(depth(Side::BUY, 1000.0), 1.0);
+  EXPECT_EQ(depth(Side::BUY, 1015.0), 2.0);
+  EXPECT_EQ(depth(Side::BUY, 1030.0), 4.0);
+  EXPECT_EQ(depth(Side::BUY, 1035.0), 4.0);
+  EXPECT_EQ(depth(Side::BUY, 5000.0), 4.0);
+  EXPECT_EQ(depth(Side::SELL, 5000.0), 0.0);
+  EXPECT_EQ(depth(Side::SELL, 1035.0), 0.0);
+  EXPECT_EQ(depth(Side::SELL, 1030.0), 1.0);
+  EXPECT_EQ(depth(Side::SELL, 1015.0), 2.0);
+  EXPECT_EQ(depth(Side::SELL, 1000.0), 4.0);
+  EXPECT_EQ(depth(Side::SELL, 995.0), 4.0);
+}
+
+// A level holds one price. Two asks filed under 100 would trade in the order
+// they arrived, and the buyer would pay 100.70 with 100.20 on offer.
+TEST(LadderBookIdIndex, APriceBetweenTwoLevelsIsRefusedBeforeItTrades)
+{
+  SymbolConfig cfg;
+  cfg.id = SYM;  // no tick of its own: the ladder is the only one that has one
+
+  std::vector<OutboundEvent> tape;
+  MatchingEngine<LadderBook> eng(
+      cfg, [&](const OutboundEvent& e)
+      { tape.push_back(e); },
+      LadderBook{LadderBook::Config{.basePriceRaw = px(50.0).raw(),
+                                    .tickRaw = px(1.0).raw(),
+                                    .numLevels = 100,
+                                    .maxOrders = 64}});
+  EXPECT_FALSE(eng.book().canRest(px(100.7)));
+  EXPECT_FALSE(eng.book().canRest(Price::fromRaw(px(100.0).raw() + 1)));
+  EXPECT_FALSE(eng.book().canRest(Price::fromRaw(px(100.0).raw() - 1)));
+  EXPECT_TRUE(eng.book().canRest(px(100.0)));
+
+  // Whether the engine refused this order for its price, and nothing traded.
+  const auto refused = [&](OrderId id, Side side, double price, TimeInForce tif)
+  {
+    tape.clear();
+    NewOrder o;
+    o.id = id;
+    o.symbol = SYM;
+    o.side = side;
+    o.type = OrderType::LIMIT;
+    o.price = px(price);
+    o.quantity = qty(1);
+    o.accountId = id;
+    o.tif = tif;
+    eng.submit(InboundCommand{o}, static_cast<int64_t>(id));
+    if (tape.size() != 1)
+    {
+      return false;
+    }
+    const auto* r = std::get_if<OrderRejected>(&tape.front());
+    return r != nullptr && r->id == id && r->reason == RejectReason::InvalidPrice;
+  };
+
+  EXPECT_TRUE(refused(1, Side::SELL, 100.7, TimeInForce::GTC));
+  EXPECT_TRUE(refused(2, Side::SELL, 100.2, TimeInForce::GTC));
+  EXPECT_FALSE(refused(3, Side::SELL, 101.0, TimeInForce::GTC));
+  EXPECT_TRUE(refused(4, Side::BUY, 101.5, TimeInForce::GTC));
+  EXPECT_TRUE(refused(5, Side::BUY, 101.5, TimeInForce::IOC));
+  EXPECT_EQ(eng.restingOrderCount(), 1u);
+  EXPECT_EQ(eng.book().bestAsk(), px(101.0));
+}
+
 // End to end, on the engine: an id the book refused is an id the engine does
 // not think it has, so the same id can be sent again once there is room.
 TEST(LadderBookIdIndex, ARefusedIdIsFreeToBeUsedAgain)

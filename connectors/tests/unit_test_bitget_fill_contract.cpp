@@ -221,8 +221,9 @@ std::string ordersFrameFor(OrderId clientOid, const char* status, const char* fi
 {
   std::string s;
   s += R"({"action":"snapshot","arg":{"instType":"USDT-FUTURES","channel":"orders",)"
-       R"("instId":"default"},"data":[{"instId":"BTCUSDT","orderId":"9001",)"
-       R"("clientOid":")";
+       R"("instId":"default"},"data":[{"instId":"BTCUSDT","orderId":"9001)";
+  s += std::to_string(clientOid);
+  s += R"(","clientOid":")";
   s += std::to_string(clientOid);
   s += R"(","price":"60000","size":"3","orderType":"limit","side":"buy")";
   if (fillPrice)

@@ -236,18 +236,20 @@ class FakeVenue final : public ITransport
     return _held.size();
   }
 
-  // Answers the oldest held request on the calling thread. False when none is.
-  bool answerHeld(const Reply& reply)
+  // Answers a held request, the oldest unless `index` says another, on the
+  // calling thread. False when there is none.
+  bool answerHeld(const Reply& reply, std::size_t index = 0)
   {
     Callbacks callbacks;
     {
       std::lock_guard lock(_m);
-      if (_held.empty())
+      if (index >= _held.size())
       {
         return false;
       }
-      callbacks = std::move(_held.front());
-      _held.pop_front();
+      const auto it = _held.begin() + static_cast<std::ptrdiff_t>(index);
+      callbacks = std::move(*it);
+      _held.erase(it);
     }
     callbacks.call(reply);
     return true;
@@ -1194,9 +1196,9 @@ template <typename Stream>
 class PrivateStream
 {
  public:
-  PrivateStream(SymbolRegistry& registry, OrderExecutionBus& orderBus, OrderTracker* tracker)
-      : _connector(Stream::config(), &_books, &_trades, &orderBus, &registry,
-                   std::make_shared<SilentLogger>())
+  PrivateStream(SymbolRegistry& registry, OrderExecutionBus& orderBus, OrderTracker* tracker,
+                std::shared_ptr<ILogger> logger = std::make_shared<SilentLogger>())
+      : _connector(Stream::config(), &_books, &_trades, &orderBus, &registry, std::move(logger))
   {
     if (tracker)
     {

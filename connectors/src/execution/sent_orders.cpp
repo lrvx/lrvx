@@ -14,6 +14,7 @@
 #include <lrvx/util/concurrency/thread_body.h>
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <exception>
 #include <mutex>
@@ -37,13 +38,16 @@ int64_t unixMs()
       .count();
 }
 
-// Whether the answer is still wanted: nobody else has learned the order's fate,
-// and the id has not been given to a newer order.
-bool isStillLost(const OrderTracker& tracker, const SentOrder& sent)
+std::shared_ptr<SentOrder> makeSent(const Order& order, std::string clientOrderId,
+                                    std::vector<LookupRequest> lookups)
 {
-  const auto state = tracker.get(sent.order.id);
-  return state && !state->isTerminal() && state->exchangeOrderId.empty() &&
-         state->createdAt <= sent.openedAt;
+  auto sent = std::make_shared<SentOrder>();
+  sent->openedAt = now();
+  sent->order = order;
+  sent->clientOrderId = std::move(clientOrderId);
+  sent->lookups = std::move(lookups);
+  sent->markSent();
+  return sent;
 }
 
 }  // namespace
@@ -61,6 +65,8 @@ struct SentOrders::State
   OrderTracker* tracker{nullptr};
   Ask ask;
   Reject reject;
+  OnReplace onReplace;
+  std::atomic<bool> hasWarnedOfTracker{false};
 
   std::mutex mutex;
   std::condition_variable cv;
@@ -73,6 +79,71 @@ struct SentOrders::State
     std::lock_guard lock(mutex);
     return stopping;
   }
+
+  void accept(const SentOrder& sent, const std::string& exchangeOrderId)
+  {
+    if (!sent.isReplace)
+    {
+      tracker->onExchangeOrderId(sent.order.id, exchangeOrderId, sent.openedAt);
+    }
+    else if (const auto answer = tracker->onReplaceAccepted(sent.clientOrderId, exchangeOrderId))
+    {
+      onReplace(*answer, nullptr);
+    }
+  }
+
+  void refuse(const SentOrder& sent, const std::string& reason)
+  {
+    if (!sent.isReplace)
+    {
+      if (tracker->onRejected(sent.order.id, reason, sent.openedAt))
+      {
+        reject(sent.order, reason);
+      }
+    }
+    else if (const auto answer = tracker->onReplaceRefused(sent.clientOrderId))
+    {
+      onReplace(*answer, &reason);
+    }
+  }
+
+  // Whether there is something left to ask: not when somebody else has learned
+  // the order's fate, or when the id has been given to a newer order. A replace
+  // that a report of the venue has told of ends here.
+  bool isStillLost(const SentOrder& sent)
+  {
+    if (isStopping())
+    {
+      return false;
+    }
+    if (!sent.isReplace)
+    {
+      const auto state = tracker->get(sent.order.id);
+      return state && !state->isTerminal() && state->exchangeOrderId.empty() &&
+             state->createdAt <= sent.openedAt;
+    }
+    if (tracker->isReplacePending(sent.clientOrderId))
+    {
+      return true;
+    }
+    accept(sent, "");
+    return false;
+  }
+
+  // Without the private stream nothing tells the tracker that an order is over.
+  void warnOfDeafTracker()
+  {
+    const size_t half = tracker->capacity() / 2;
+    if (hasWarnedOfTracker || tracker->hearsTheVenue() || tracker->totalOrderCount() < half ||
+        tracker->activeOrderCount() < half || hasWarnedOfTracker.exchange(true))
+    {
+      return;
+    }
+    LRVX_LOG_WARN("[SentOrders] Half of the order tracker is live orders ("
+                  << tracker->activeOrderCount() << " of " << tracker->capacity()
+                  << "), and no private stream reports to it: give it to the connector with "
+                     "setOrderTracker, or new orders will be refused once it is full");
+  }
 };
 
 // One pass over an order's lookups.
@@ -84,13 +155,14 @@ struct SentOrders::Round
 };
 
 SentOrders::SentOrders(OrderTracker* tracker, std::chrono::milliseconds acceptWindow, Ask ask,
-                       Reject reject)
+                       Reject reject, OnReplace onReplace)
     : _state(std::make_shared<State>())
 {
   _state->tracker = tracker;
   _state->timing.acceptWindow = acceptWindow;
   _state->ask = std::move(ask);
   _state->reject = std::move(reject);
+  _state->onReplace = std::move(onReplace);
 }
 
 SentOrders::~SentOrders() { stop(); }
@@ -103,7 +175,8 @@ void SentOrders::setTiming(LostOrderTiming timing)
 
 std::shared_ptr<SentOrder> SentOrders::open(const Order& order, std::vector<LookupRequest> lookups)
 {
-  if (!_state->tracker->onSubmitted(order, "", std::to_string(order.id)))
+  std::string clientOrderId = std::to_string(order.id);
+  if (!_state->tracker->onSubmitted(order, "", clientOrderId))
   {
     _state->reject(order, _state->tracker->exists(order.id)
                               ? std::string(kRejectDuplicateOrderId)
@@ -112,32 +185,41 @@ std::shared_ptr<SentOrder> SentOrders::open(const Order& order, std::vector<Look
                                 "dropped, or create it with a larger capacity");
     return nullptr;
   }
-  auto sent = std::make_shared<SentOrder>();
-  sent->openedAt = now();
-  sent->order = order;
-  sent->lookups = std::move(lookups);
-  sent->markSent();
+  _state->warnOfDeafTracker();
+  return makeSent(order, std::move(clientOrderId), std::move(lookups));
+}
+
+std::shared_ptr<SentOrder> SentOrders::openReplace(OrderId oldId, const Order& newOrder,
+                                                   std::string clientOrderId,
+                                                   std::vector<LookupRequest> lookups)
+{
+  if (!_state->tracker->onPendingReplace(oldId, newOrder, clientOrderId))
+  {
+    return nullptr;
+  }
+  auto sent = makeSent(newOrder, std::move(clientOrderId), std::move(lookups));
+  sent->isReplace = true;
   return sent;
 }
 
 void SentOrders::settle(const std::shared_ptr<SentOrder>& sent, const VenueAck& ack)
 {
   const auto state = _state;
-  const Order& order = sent->order;
   switch (ack.outcome)
   {
     case RequestOutcome::Accepted:
-      state->tracker->onExchangeOrderId(order.id, ack.orderId, sent->openedAt);
+      state->accept(*sent, ack.orderId);
       return;
     case RequestOutcome::Refused:
-      if (state->tracker->onRejected(order.id, ack.reason, sent->openedAt))
-      {
-        state->reject(order, ack.reason);
-      }
+      state->refuse(*sent, ack.reason);
       return;
     case RequestOutcome::Unknown:
+      if (sent->isReplace && !state->isStillLost(*sent))
+      {
+        return;
+      }
       LRVX_LOG_WARN("[SentOrders] Not known whether the venue has order "
-                    << order.id << ", asking it: " << ack.reason);
+                    << sent->clientOrderId << ", asking it: " << ack.reason);
       sent->reason = ack.reason;
       search(sent);
       return;
@@ -166,7 +248,7 @@ void SentOrders::search(const std::shared_ptr<SentOrder>& sent)
       {
         // The next lost order tries again.
         LRVX_LOG_ERROR("[SentOrders] No thread to ask the venue about order "
-                       << sent->order.id << " on: " << e.what());
+                       << sent->clientOrderId << " on: " << e.what());
       }
     }
   }
@@ -187,7 +269,7 @@ void SentOrders::askLater(const std::shared_ptr<State>& state,
   if (sent->rounds > 0 && sent->rounds == delays.size())
   {
     LRVX_LOG_ERROR("[SentOrders] Still not known whether the venue has order "
-                   << sent->order.id << ", it stays open: " << sent->reason
+                   << sent->clientOrderId << ", it stays open: " << sent->reason
                    << "; last answer: " << sent->lastLookup);
   }
   state->waiting.push_back(sent);
@@ -235,9 +317,9 @@ void SentOrders::run(const std::shared_ptr<State>& state)
     }
     catch (const std::exception& e)
     {
-      LRVX_LOG_ERROR("[SentOrders] Asking about order " << round->sent->order.id
+      LRVX_LOG_ERROR("[SentOrders] Asking about order " << round->sent->clientOrderId
                                                         << " failed: " << e.what());
-      if (!state->isStopping() && isStillLost(*state->tracker, *round->sent))
+      if (state->isStillLost(*round->sent))
       {
         askLater(state, round->sent);
       }
@@ -248,7 +330,7 @@ void SentOrders::run(const std::shared_ptr<State>& state)
 void SentOrders::ask(const std::shared_ptr<State>& state, const std::shared_ptr<Round>& round)
 {
   const std::shared_ptr<SentOrder> sent = round->sent;
-  if (state->isStopping() || !isStillLost(*state->tracker, *sent))
+  if (!state->isStillLost(*sent))
   {
     return;
   }
@@ -274,22 +356,25 @@ void SentOrders::ask(const std::shared_ptr<State>& state, const std::shared_ptr<
     askLater(state, sent);
     return;
   }
-  const std::string reason = "the venue has no such order: " + sent->reason;
-  if (state->tracker->onRejected(sent->order.id, reason, sent->openedAt))
-  {
-    state->reject(sent->order, reason);
-  }
+  state->refuse(*sent, "the venue has no such order: " + sent->reason);
 }
 
 void SentOrders::onAnswer(const std::shared_ptr<State>& state, const std::shared_ptr<Round>& round,
                           const OrderLookup& answer)
 {
   const std::shared_ptr<SentOrder>& sent = round->sent;
-  if (state->isStopping() || !isStillLost(*state->tracker, *sent))
+  if (!state->isStillLost(*sent))
   {
     return;
   }
   const bool isOlder = answer.createdMs > 0 && answer.createdMs + kClockSlackMs < sent->sentUnixMs;
+  if (sent->isReplace && answer.outcome == OrderLookup::Outcome::Found && isOlder)
+  {
+    // The venue may count the age of the order from the one it replaced.
+    sent->lastLookup = "the order with this client order id is older than the request";
+    askLater(state, sent);
+    return;
+  }
   if (answer.outcome == OrderLookup::Outcome::Absent ||
       (answer.outcome == OrderLookup::Outcome::Found && isOlder))
   {
@@ -298,9 +383,9 @@ void SentOrders::onAnswer(const std::shared_ptr<State>& state, const std::shared
   }
   if (answer.outcome == OrderLookup::Outcome::Found && !answer.exchangeOrderId.empty())
   {
-    LRVX_LOG_INFO("[SentOrders] The venue has order " << sent->order.id << " as "
+    LRVX_LOG_INFO("[SentOrders] The venue has order " << sent->clientOrderId << " as "
                                                       << answer.exchangeOrderId);
-    state->tracker->onExchangeOrderId(sent->order.id, answer.exchangeOrderId, sent->openedAt);
+    state->accept(*sent, answer.exchangeOrderId);
     return;
   }
   sent->lastLookup = answer.reason;

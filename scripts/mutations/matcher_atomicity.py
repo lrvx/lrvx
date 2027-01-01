@@ -73,11 +73,11 @@ MUTATIONS: list[Mutation] = [
         name="oco-unlink-luld-removed",
         why="drops the unlink on the LULD-breach refusal; the leg stays in its group",
         file=VALIDATE,
-        old="""      releaseReservation(o.id);
-      oco_.unlink(o.id);  // refused, so it never joined the group it was linked into
-      sink_(OrderRejected{o.id, o.symbol, RejectReason::LuldBreach, o.accountId, o.clientOrderId});""",
-        new="""      releaseReservation(o.id);
-      sink_(OrderRejected{o.id, o.symbol, RejectReason::LuldBreach, o.accountId, o.clientOrderId});""",
+        old="""    releaseReservation(o.id);
+    oco_.unlink(o.id);  // refused, so it never joined the group it was linked into
+    sink_(OrderRejected{o.id, o.symbol, RejectReason::LuldBreach, o.accountId, o.clientOrderId});""",
+        new="""    releaseReservation(o.id);
+    sink_(OrderRejected{o.id, o.symbol, RejectReason::LuldBreach, o.accountId, o.clientOrderId});""",
         target=OCO_TEST,
         test="OcoCommitBoundary.ALuldRefusalLeavesNoDeadIdInTheGroup",
     ),
@@ -103,8 +103,10 @@ MUTATIONS: list[Mutation] = [
     // first is decided already -- the print is in oco_'s pending list and
     // processOco still cancels the siblings, this id simply is not one of them.
     oco_.unlink(o.id);
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,""",
         new="""    releaseReservationExceptHeld(o.id);
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,""",
         target=OCO_TEST,
         test="OcoCommitBoundary.AResidualCancelLeavesNoDeadIdInTheGroup",
@@ -113,12 +115,12 @@ MUTATIONS: list[Mutation] = [
         name="oco-unlink-wrong-id",
         why="unlinks order 0 (never a real id in these tests) instead of the refused order -- same as not unlinking at all",
         file=VALIDATE,
-        old="""      releaseReservation(o.id);
-      oco_.unlink(o.id);  // refused, so it never joined the group it was linked into
-      sink_(OrderRejected{o.id, o.symbol, RejectReason::LuldBreach, o.accountId, o.clientOrderId});""",
-        new="""      releaseReservation(o.id);
-      oco_.unlink(0);  // refused, so it never joined the group it was linked into
-      sink_(OrderRejected{o.id, o.symbol, RejectReason::LuldBreach, o.accountId, o.clientOrderId});""",
+        old="""    releaseReservation(o.id);
+    oco_.unlink(o.id);  // refused, so it never joined the group it was linked into
+    sink_(OrderRejected{o.id, o.symbol, RejectReason::LuldBreach, o.accountId, o.clientOrderId});""",
+        new="""    releaseReservation(o.id);
+    oco_.unlink(0);  // refused, so it never joined the group it was linked into
+    sink_(OrderRejected{o.id, o.symbol, RejectReason::LuldBreach, o.accountId, o.clientOrderId});""",
         target=OCO_TEST,
         test="OcoCommitBoundary.ALuldRefusalLeavesNoDeadIdInTheGroup",
     ),
@@ -198,14 +200,14 @@ MUTATIONS: list[Mutation] = [
         old="""            const OrderId blockedId = m->id;
             const uint64_t blockedAcct = m->accountId;
             const uint64_t blockedClOrd = m->clientOrderId;
-            if (onRestingHolds_ && onRestingHolds_(blockedId))
+            if (onRestingHolds_ && onRestingHolds_(blockedId, order.id, leaves))
             {
               continue;  // hook may have reshaped the book -- re-peek
             }
             sink(OrderCanceled{blockedId, order.symbol, lim.reason, blockedAcct, blockedClOrd,""",
         new="""            const OrderId blockedId = m->id;
             const uint64_t blockedAcct = m->accountId;
-            if (onRestingHolds_ && onRestingHolds_(blockedId))
+            if (onRestingHolds_ && onRestingHolds_(blockedId, order.id, leaves))
             {
               continue;  // hook may have reshaped the book -- re-peek
             }
@@ -218,69 +220,11 @@ MUTATIONS: list[Mutation] = [
     # ---- onModify: rejectHoldsFor() moved back above one check at a time ---
     Mutation(
         name="modify-holds-before-existence",
-        why="resolves the order's holds before even checking the order exists (pub_.tracked)",
+        why="resolves the order's holds before even checking the order exists (openOrder)",
         file=ORDERS,
-        old="""  if (!pub_.tracked(m.id))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
-    return;
-  }
-  const uint64_t owner = ownerOf(m.id);
-  if (m.newQty.raw() <= 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidQuantity, m.accountId, true});
-    return;
-  }
-  const bool amendNamesAPrice = m.newPrice.raw() != 0;
-  if (amendNamesAPrice)
-  {
-    if (const RejectReason r = priceRefusal(m.newPrice); r != RejectReason::None)
-    {
-      sink_(CancelRejected{m.id, m.symbol, r, owner, true});
-      return;
-    }
-  }
-  if (!cfg_.lotSize.isZero() && (m.newQty.raw() % cfg_.lotSize.raw()) != 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::LotSizeViolation, owner, true});
-    return;
-  }
-
-  // Accepted. Resolve (reject) any last-look holds referencing this order
-  // before reshaping it: both modify paths re-shape the order and its
-  // reservation, and a hold left behind would later settle against a
-  // reservation that no longer covers it. This restores the held slice to the
-  // book, so the resting record is read only now.
-  rejectHoldsFor(m.id);
-  const RestingOrder* cur = book_.find(m.id);""",
+        old="""  const std::optional<OpenOrder> was = openOrder(m.id);""",
         new="""  rejectHoldsFor(m.id);
-  if (!pub_.tracked(m.id))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
-    return;
-  }
-  const uint64_t owner = ownerOf(m.id);
-  if (m.newQty.raw() <= 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidQuantity, m.accountId, true});
-    return;
-  }
-  const bool amendNamesAPrice = m.newPrice.raw() != 0;
-  if (amendNamesAPrice)
-  {
-    if (const RejectReason r = priceRefusal(m.newPrice); r != RejectReason::None)
-    {
-      sink_(CancelRejected{m.id, m.symbol, r, owner, true});
-      return;
-    }
-  }
-  if (!cfg_.lotSize.isZero() && (m.newQty.raw() % cfg_.lotSize.raw()) != 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::LotSizeViolation, owner, true});
-    return;
-  }
-
-  const RestingOrder* cur = book_.find(m.id);""",
+  const std::optional<OpenOrder> was = openOrder(m.id);""",
         target=ATOM_TEST,
         test=None,  # no acceptance test names an unknown-id-with-holds case; run the whole binary
     ),
@@ -288,67 +232,13 @@ MUTATIONS: list[Mutation] = [
         name="modify-holds-before-newqty",
         why="resolves the order's holds before the newQty == 0 check",
         file=ORDERS,
-        old="""  if (!pub_.tracked(m.id))
+        old="""  if (m.newQty.raw() <= 0)
   {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
-    return;
-  }
-  const uint64_t owner = ownerOf(m.id);
+    refuse(RejectReason::InvalidQuantity);""",
+        new="""  rejectHoldsFor(m.id);
   if (m.newQty.raw() <= 0)
   {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidQuantity, m.accountId, true});
-    return;
-  }
-  const bool amendNamesAPrice = m.newPrice.raw() != 0;
-  if (amendNamesAPrice)
-  {
-    if (const RejectReason r = priceRefusal(m.newPrice); r != RejectReason::None)
-    {
-      sink_(CancelRejected{m.id, m.symbol, r, owner, true});
-      return;
-    }
-  }
-  if (!cfg_.lotSize.isZero() && (m.newQty.raw() % cfg_.lotSize.raw()) != 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::LotSizeViolation, owner, true});
-    return;
-  }
-
-  // Accepted. Resolve (reject) any last-look holds referencing this order
-  // before reshaping it: both modify paths re-shape the order and its
-  // reservation, and a hold left behind would later settle against a
-  // reservation that no longer covers it. This restores the held slice to the
-  // book, so the resting record is read only now.
-  rejectHoldsFor(m.id);
-  const RestingOrder* cur = book_.find(m.id);""",
-        new="""  if (!pub_.tracked(m.id))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
-    return;
-  }
-  const uint64_t owner = ownerOf(m.id);
-  rejectHoldsFor(m.id);
-  if (m.newQty.raw() <= 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidQuantity, m.accountId, true});
-    return;
-  }
-  const bool amendNamesAPrice = m.newPrice.raw() != 0;
-  if (amendNamesAPrice)
-  {
-    if (const RejectReason r = priceRefusal(m.newPrice); r != RejectReason::None)
-    {
-      sink_(CancelRejected{m.id, m.symbol, r, owner, true});
-      return;
-    }
-  }
-  if (!cfg_.lotSize.isZero() && (m.newQty.raw() % cfg_.lotSize.raw()) != 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::LotSizeViolation, owner, true});
-    return;
-  }
-
-  const RestingOrder* cur = book_.find(m.id);""",
+    refuse(RejectReason::InvalidQuantity);""",
         target=ATOM_TEST,
         test="RejectAtomicity.AModifyWithAnInvalidQuantityLeavesTheHoldsIntact",
     ),
@@ -356,67 +246,9 @@ MUTATIONS: list[Mutation] = [
         name="modify-holds-before-tick",
         why="resolves the order's holds before the tick-size check (shared code path with the band check)",
         file=ORDERS,
-        old="""  if (!pub_.tracked(m.id))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
-    return;
-  }
-  const uint64_t owner = ownerOf(m.id);
-  if (m.newQty.raw() <= 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidQuantity, m.accountId, true});
-    return;
-  }
-  const bool amendNamesAPrice = m.newPrice.raw() != 0;
-  if (amendNamesAPrice)
-  {
-    if (const RejectReason r = priceRefusal(m.newPrice); r != RejectReason::None)
-    {
-      sink_(CancelRejected{m.id, m.symbol, r, owner, true});
-      return;
-    }
-  }
-  if (!cfg_.lotSize.isZero() && (m.newQty.raw() % cfg_.lotSize.raw()) != 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::LotSizeViolation, owner, true});
-    return;
-  }
-
-  // Accepted. Resolve (reject) any last-look holds referencing this order
-  // before reshaping it: both modify paths re-shape the order and its
-  // reservation, and a hold left behind would later settle against a
-  // reservation that no longer covers it. This restores the held slice to the
-  // book, so the resting record is read only now.
-  rejectHoldsFor(m.id);
-  const RestingOrder* cur = book_.find(m.id);""",
-        new="""  if (!pub_.tracked(m.id))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
-    return;
-  }
-  const uint64_t owner = ownerOf(m.id);
-  if (m.newQty.raw() <= 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidQuantity, m.accountId, true});
-    return;
-  }
-  rejectHoldsFor(m.id);
-  const bool amendNamesAPrice = m.newPrice.raw() != 0;
-  if (amendNamesAPrice)
-  {
-    if (const RejectReason r = priceRefusal(m.newPrice); r != RejectReason::None)
-    {
-      sink_(CancelRejected{m.id, m.symbol, r, owner, true});
-      return;
-    }
-  }
-  if (!cfg_.lotSize.isZero() && (m.newQty.raw() % cfg_.lotSize.raw()) != 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::LotSizeViolation, owner, true});
-    return;
-  }
-
-  const RestingOrder* cur = book_.find(m.id);""",
+        old="""  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);""",
+        new="""  rejectHoldsFor(m.id);
+  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);""",
         target=ATOM_TEST,
         test="RejectAtomicity.AModifyOffTickLeavesTheHoldsIntact",
     ),
@@ -424,67 +256,9 @@ MUTATIONS: list[Mutation] = [
         name="modify-holds-before-band",
         why="resolves the order's holds before the band check -- same code change as modify-holds-before-tick, checked against the band test",
         file=ORDERS,
-        old="""  if (!pub_.tracked(m.id))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
-    return;
-  }
-  const uint64_t owner = ownerOf(m.id);
-  if (m.newQty.raw() <= 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidQuantity, m.accountId, true});
-    return;
-  }
-  const bool amendNamesAPrice = m.newPrice.raw() != 0;
-  if (amendNamesAPrice)
-  {
-    if (const RejectReason r = priceRefusal(m.newPrice); r != RejectReason::None)
-    {
-      sink_(CancelRejected{m.id, m.symbol, r, owner, true});
-      return;
-    }
-  }
-  if (!cfg_.lotSize.isZero() && (m.newQty.raw() % cfg_.lotSize.raw()) != 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::LotSizeViolation, owner, true});
-    return;
-  }
-
-  // Accepted. Resolve (reject) any last-look holds referencing this order
-  // before reshaping it: both modify paths re-shape the order and its
-  // reservation, and a hold left behind would later settle against a
-  // reservation that no longer covers it. This restores the held slice to the
-  // book, so the resting record is read only now.
-  rejectHoldsFor(m.id);
-  const RestingOrder* cur = book_.find(m.id);""",
-        new="""  if (!pub_.tracked(m.id))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
-    return;
-  }
-  const uint64_t owner = ownerOf(m.id);
-  if (m.newQty.raw() <= 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::InvalidQuantity, m.accountId, true});
-    return;
-  }
-  rejectHoldsFor(m.id);
-  const bool amendNamesAPrice = m.newPrice.raw() != 0;
-  if (amendNamesAPrice)
-  {
-    if (const RejectReason r = priceRefusal(m.newPrice); r != RejectReason::None)
-    {
-      sink_(CancelRejected{m.id, m.symbol, r, owner, true});
-      return;
-    }
-  }
-  if (!cfg_.lotSize.isZero() && (m.newQty.raw() % cfg_.lotSize.raw()) != 0)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::LotSizeViolation, owner, true});
-    return;
-  }
-
-  const RestingOrder* cur = book_.find(m.id);""",
+        old="""  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);""",
+        new="""  rejectHoldsFor(m.id);
+  if (const RejectReason r = shrinks || market ? RejectReason::None : priceRefusal(newPrice);""",
         target=ATOM_TEST,
         test="RejectAtomicity.AModifyOutsideTheBandLeavesTheHoldsIntact",
     ),
@@ -492,21 +266,13 @@ MUTATIONS: list[Mutation] = [
     # ---- onModify: existence check reverted to reading the book directly ---
     Mutation(
         name="modify-existence-back-to-book-find",
-        why=("existence goes back to book_.find(m.id) == nullptr instead of pub_.tracked(m.id) -- "
+        why=("existence goes back to book_.find(m.id) == nullptr instead of openOrder(m.id) -- "
              "wrong for a maker whose whole size is held out of the book (the finding's own "
              "motivating case). No acceptance test builds that fully-held-out state: HeldMaker "
              "only holds 3 of 5, leaving 2 resting, so book_.find still succeeds either way"),
         file=ORDERS,
-        old="""  if (!pub_.tracked(m.id))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
-    return;
-  }""",
-        new="""  if (book_.find(m.id) == nullptr)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
-    return;
-  }""",
+        old="""  const std::optional<OpenOrder> was = openOrder(m.id);""",
+        new="""  const std::optional<OpenOrder> was = book_.find(m.id) != nullptr ? openOrder(m.id) : std::nullopt;""",
         target=ATOM_TEST,
         test=None,  # run the whole binary; no test builds a fully-held-out maker
     ),
@@ -521,11 +287,10 @@ MUTATIONS: list[Mutation] = [
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
     return;
   }
-  rejectHoldsFor(q.bidId);  // a replaced quote may carry open holds""",
-        new="""  rejectHoldsFor(q.bidId);  // a replaced quote may carry open holds""",
+  // What the quote asks for""",
+        new="""  // What the quote asks for""",
         target=ATOM_TEST,
-        test="RejectAtomicity.AQuoteIntoAHaltedInstrumentLeavesBothLegsResting:"
-             "RejectAtomicity.AQuoteIntoAClosedInstrumentLeavesBothLegsResting",
+        test="RejectAtomicity.AReduceOnlyQuoteIntoAHaltedInstrumentLeavesTheOldOneResting",
     ),
     Mutation(
         name="quote-instrument-state-checked-after-cancels",
@@ -536,41 +301,63 @@ MUTATIONS: list[Mutation] = [
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
     return;
   }
+  // What the quote asks for, read off it once: the bid leg, then the ask
+  // leg, each carrying every field the quote carried (engine::QuoteLegs).
+  std::array<NewOrder, 2> legs;
+  const uint8_t n = engine::QuoteLegs::build(q, cfg_.id, legs);
+  if (const RejectReason r = quoteRefusal(legs, n); r != RejectReason::None)
+  {
+    sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
+    if (r == RejectReason::LuldBreach)
+    {
+      tripLuldHalt();  // as a single order out of the band does
+    }
+    return;
+  }
   rejectHoldsFor(q.bidId);  // a replaced quote may carry open holds
   rejectHoldsFor(q.askId);
   if (auto ro = book_.cancel(q.bidId))
   {
-    const uint64_t acct = ownerOf(q.bidId);
     releaseReservation(q.bidId);
     forgetOrder(q.bidId);
-    sink_(OrderCanceled{q.bidId, cfg_.id, CancelReason::UserRequested, acct, ro->clientOrderId,
-                        ro->leaves + ro->hidden, ro->cumQty});
+    sink_(OrderCanceled{q.bidId, cfg_.id, CancelReason::UserRequested, ro->accountId,
+                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
   }
   if (auto ro = book_.cancel(q.askId))
   {
-    const uint64_t acct = ownerOf(q.askId);
     releaseReservation(q.askId);
     forgetOrder(q.askId);
-    sink_(OrderCanceled{q.askId, cfg_.id, CancelReason::UserRequested, acct, ro->clientOrderId,
-                        ro->leaves + ro->hidden, ro->cumQty});
+    sink_(OrderCanceled{q.askId, cfg_.id, CancelReason::UserRequested, ro->accountId,
+                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
   }""",
-        new="""  rejectHoldsFor(q.bidId);  // a replaced quote may carry open holds
+        new="""  // What the quote asks for, read off it once: the bid leg, then the ask
+  // leg, each carrying every field the quote carried (engine::QuoteLegs).
+  std::array<NewOrder, 2> legs;
+  const uint8_t n = engine::QuoteLegs::build(q, cfg_.id, legs);
+  if (const RejectReason r = quoteRefusal(legs, n); r != RejectReason::None)
+  {
+    sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
+    if (r == RejectReason::LuldBreach)
+    {
+      tripLuldHalt();  // as a single order out of the band does
+    }
+    return;
+  }
+  rejectHoldsFor(q.bidId);  // a replaced quote may carry open holds
   rejectHoldsFor(q.askId);
   if (auto ro = book_.cancel(q.bidId))
   {
-    const uint64_t acct = ownerOf(q.bidId);
     releaseReservation(q.bidId);
     forgetOrder(q.bidId);
-    sink_(OrderCanceled{q.bidId, cfg_.id, CancelReason::UserRequested, acct, ro->clientOrderId,
-                        ro->leaves + ro->hidden, ro->cumQty});
+    sink_(OrderCanceled{q.bidId, cfg_.id, CancelReason::UserRequested, ro->accountId,
+                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
   }
   if (auto ro = book_.cancel(q.askId))
   {
-    const uint64_t acct = ownerOf(q.askId);
     releaseReservation(q.askId);
     forgetOrder(q.askId);
-    sink_(OrderCanceled{q.askId, cfg_.id, CancelReason::UserRequested, acct, ro->clientOrderId,
-                        ro->leaves + ro->hidden, ro->cumQty});
+    sink_(OrderCanceled{q.askId, cfg_.id, CancelReason::UserRequested, ro->accountId,
+                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
   }
   if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
   {
@@ -578,8 +365,57 @@ MUTATIONS: list[Mutation] = [
     return;
   }""",
         target=ATOM_TEST,
-        test="RejectAtomicity.AQuoteIntoAHaltedInstrumentLeavesBothLegsResting:"
-             "RejectAtomicity.AQuoteIntoAClosedInstrumentLeavesBothLegsResting",
+        test="RejectAtomicity.AReduceOnlyQuoteIntoAHaltedInstrumentLeavesTheOldOneResting",
+    ),
+
+    # ---- applyQuote: the quote's own faults ---------------------------------
+    Mutation(
+        name="quote-refusal-not-consulted",
+        why="applyQuote pulls the old quote without asking whether the new one can be taken",
+        file=QUOTE,
+        old="""  if (const RejectReason r = quoteRefusal(legs, n); r != RejectReason::None)""",
+        new="""  if (const RejectReason r = RejectReason::None; r != RejectReason::None)""",
+        target=ATOM_TEST,
+        test="RejectAtomicity.AQuoteTheInstrumentDoesNotTakeLeavesTheOldOneResting",
+    ),
+    Mutation(
+        name="quote-refusal-reads-the-bid-only",
+        why="the ask leg's own faults are left for onNew, which runs after the old quote is gone",
+        file=QUOTE,
+        old="""  const bool banded = !session_.auction() && luldBand(luldLo, luldHi);
+  for (uint8_t i = 0; i < n; ++i)""",
+        new="""  const bool banded = !session_.auction() && luldBand(luldLo, luldHi);
+  for (uint8_t i = 0; i < n && i < 1; ++i)""",
+        target=ATOM_TEST,
+        test="RejectAtomicity.AQuoteTheInstrumentDoesNotTakeLeavesTheOldOneResting",
+    ),
+    Mutation(
+        name="quote-refusal-counts-the-position",
+        why=("a side the position does not cover refuses the whole quote, so a maker at its limit "
+             "cannot reprice the other side"),
+        file=QUOTE,
+        old="""      continue;  // refused or cut to size by the position""",
+        new="""      return RejectReason::PositionLimitExceeded;""",
+        target=ATOM_TEST,
+        test="RejectAtomicity.ASideThePositionDoesNotCoverLeavesTheOtherQuoted",
+    ),
+    Mutation(
+        name="quote-refusal-takes-the-id-of-a-stop",
+        why="an id a stop holds passes for the order the leg replaces",
+        file=QUOTE,
+        old="    if (stops_.contains(leg.id))\n",
+        new="    if (false)\n",
+        target=ATOM_TEST,
+        test="RejectAtomicity.AQuoteUnderTheIdOfAStopLeavesTheOldOneResting",
+    ),
+    Mutation(
+        name="quote-refusal-does-not-pause-the-instrument",
+        why="a quote outside the volatility band is refused and trading goes on",
+        file=QUOTE,
+        old="""      tripLuldHalt();  // as a single order out of the band does""",
+        new="",
+        target=ATOM_TEST,
+        test="RejectAtomicity.AQuoteOutsideTheVolatilityBandPausesAndLeavesTheOldOneResting",
     ),
 
     # ---- validate(): instrument-state gate dropped for NewOrder ------------
@@ -806,16 +642,8 @@ MUTATIONS: list[Mutation] = [
              "UnknownOrder). The later book_.find guard hides it for a well-formed amend, which "
              "is why an ill-formed one has to be the test"),
         file=ORDERS,
-        old="""  if (!pub_.tracked(m.id))
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
-    return;
-  }""",
-        new="""  if (false)
-  {
-    sink_(CancelRejected{m.id, m.symbol, RejectReason::UnknownOrder, m.accountId, true});
-    return;
-  }""",
+        old="""  const std::optional<OpenOrder> was = openOrder(m.id);""",
+        new="""  const std::optional<OpenOrder> was = openOrder(m.id).value_or(OpenOrder{});""",
         target=ATOM_TEST,
         test="RejectAtomicity.AModifyForAnUnknownOrderIsRefusedAndTouchesNothing:"
              "RejectAtomicity.AModifyForACancelledOrderIsRefusedAsUnknown",
@@ -831,12 +659,14 @@ MUTATIONS: list[Mutation] = [
              "has not been decided yet"),
         file=VALIDATE,
         old="""    oco_.unlink(o.id);
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});""",
         new="""    if (out.filled.raw() == 0)
     {
       oco_.unlink(o.id);
     }
+    lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});""",
         target=OCO_TEST,

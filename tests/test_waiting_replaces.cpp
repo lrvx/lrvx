@@ -133,17 +133,10 @@ TEST(WaitingReplaces, WhatTheOrderTradesCountsForEveryReplaceOfAChain)
     sim.at(120).print(100.0, 6.0);
     EXPECT_EQ(sim.take(), (Trail{"PARTIALLY_FILLED 10 6@100 maker"}));
 
-    // Sent together with a latency, the second reaches the venue before the
-    // first has made an order 1004 there.
-    const bool refused = !how.firstOnItsWay && how.latency > 0;
-    EXPECT_EQ(passTheOutage(sim),
-              refused ? (Trail{"REPLACE_REJECTED 1004 unknown_order", "REPLACED 10->1004"})
-                      : (Trail{"REPLACED 10->1004", "REPLACED 1004->1005"}));
-    const OrderId last = refused ? FIRST : SECOND;
-    EXPECT_EQ(sim.left(last), 4.0);
+    EXPECT_EQ(passTheOutage(sim), (Trail{"REPLACED 10->1004", "REPLACED 1004->1005"}));
+    EXPECT_EQ(sim.left(SECOND), 4.0);
     sim.at(300).print(97.0, 50.0);
-    EXPECT_EQ(sim.take(), (Trail{"FILLED " + std::to_string(last) + " 4@" +
-                                 (refused ? "98" : "97") + " maker"}));
+    EXPECT_EQ(sim.take(), (Trail{"FILLED 1005 4@97 maker"}));
     EXPECT_EQ(soldBy(sim, {ORDER, FIRST, SECOND}), 10.0); });
 }
 
@@ -405,13 +398,13 @@ TEST(LateReplace, DoesNotTouchAnOrderThatTookTheIdOfARenamedOne)
       sim.exec.submitOrder(kind.make(sim, ORDER, 3.0, 92.0));
     });
     EXPECT_EQ(without(trail, {"PENDING_TRIGGER"}),
-              (Trail{"REPLACE_ACCEPTED 10->10", "REPLACED 10->1005", "SUBMITTED 10",
-                     "ACCEPTED 10"}));
+              (Trail{"REPLACE_ACCEPTED 10->10", "REPLACED 10->10", "REPLACED 10->1005",
+                     "SUBMITTED 10", "ACCEPTED 10"}));
     EXPECT_TRUE(sim.listed(SECOND));
     expectTradesAt(sim, ORDER, 3.0, 92.0); });
 }
 
-TEST(LateReplace, IsAppliedToTheSameOrderReplacedAgainMeanwhile)
+TEST(LateReplace, IsFollowedByTheOneMadeInTheEvent)
 {
   for (const OrderId newId : {ORDER, FIRST})
   {
@@ -423,9 +416,10 @@ TEST(LateReplace, IsAppliedToTheSameOrderReplacedAgainMeanwhile)
                                  [&] {
                                    sim.exec.replaceOrder(ORDER, kind.make(sim, ORDER, 3.0, 92.0));
                                  }),
-                (Trail{"REPLACE_ACCEPTED " + change, "REPLACED 10->10", "REPLACED " + change}));
-      EXPECT_EQ(sim.listed(ORDER), newId == ORDER);
-      expectTradesAt(sim, newId, 7.0, 95.0); });
+                (Trail{"REPLACE_ACCEPTED " + change, "REPLACED " + change,
+                       "REPLACED " + std::to_string(newId) + "->10"}));
+      EXPECT_FALSE(sim.listed(FIRST));
+      expectTradesAt(sim, ORDER, 3.0, 92.0); });
   }
 }
 
@@ -449,19 +443,19 @@ TEST(LateReplace, WhatTheOrderTradesInTheEventCounts)
     onEitherSide(kWholeTrades, [&](SidedSimulator& sim)
                  {
       const std::string change = "10->" + std::to_string(newId);
-      sim.levels({{80.0, 50.0}}, {{101.0, 4.0}, {120.0, 50.0}});
+      quietBook(sim);
       sim.at(90).rest(sim.order(ORDER, 10.0, 90.0));
       sim.exec.setReplaceAckLatency(50, 0);
       sim.at(100).exec.replaceOrder(ORDER, sim.order(newId, 7.0, 95.0));
       sim.exec.setReplaceAckLatency(0, 0);
       sim.take();
       sim.on("REPLACE_ACCEPTED " + change, [&] {
-        sim.exec.replaceOrder(ORDER, sim.order(ORDER, 10.0, 101.0));
+        sim.print(90.0, 4.0);
         EXPECT_EQ(sim.filled(ORDER), 4.0);
       });
       sim.at(150).print(110.0, 1.0);
-      EXPECT_EQ(sim.take(), (Trail{"REPLACE_ACCEPTED " + change, "REPLACED 10->10",
-                                   "PARTIALLY_FILLED 10 4@101 taker", "REPLACED " + change}));
+      EXPECT_EQ(sim.take(), (Trail{"REPLACE_ACCEPTED " + change, "PARTIALLY_FILLED 10 4@90 maker",
+                                   "REPLACED " + change}));
       EXPECT_EQ(sim.left(newId), 3.0);
       quietBook(sim.at(160));
       sim.print(95.0, 50.0);

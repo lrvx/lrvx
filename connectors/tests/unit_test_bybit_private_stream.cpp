@@ -166,12 +166,15 @@ struct OrderRecord
   std::optional<std::string> marketUnit;
 };
 
+// Each order has an id of its own at the venue.
+std::string venueIdOf(const std::string& orderLinkId) { return "9988" + orderLinkId; }
+
 std::string json(const OrderRecord& r)
 {
   std::string s =
-      R"({"symbol":"BTCUSDT","orderId":"99887766","side":")" + r.side + R"(","orderType":")" +
-      r.orderType + R"(","cancelType":"UNKNOWN","price":"60000","qty":")" + r.qty +
-      R"(","timeInForce":"GTC","orderStatus":")" + r.status + R"(","orderLinkId":")" +
+      R"({"symbol":"BTCUSDT","orderId":")" + venueIdOf(r.orderLinkId) + R"(","side":")" + r.side +
+      R"(","orderType":")" + r.orderType + R"(","cancelType":"UNKNOWN","price":"60000","qty":")" +
+      r.qty + R"(","timeInForce":"GTC","orderStatus":")" + r.status + R"(","orderLinkId":")" +
       r.orderLinkId + R"(","reduceOnly":false,"leavesQty":"","cumExecQty":")" + r.cumExecQty +
       R"(","avgPrice":")" + r.avgPrice + R"(","positionIdx":0,"createdTime":"1672364262444")";
   if (r.updatedTime)
@@ -207,13 +210,13 @@ struct ExecRecord
 
 std::string json(const ExecRecord& r)
 {
-  std::string s = R"({"category":")" + r.category +
-                  R"(","symbol":"BTCUSDT","closedSize":"0","execId":")" + r.execId +
-                  R"(","execPrice":")" + r.execPrice + R"(","execQty":")" + r.execQty +
-                  R"(","execType":")" + r.execType + R"(","leavesQty":")" + r.leavesQty +
-                  R"(","orderId":"99887766","orderLinkId":")" + r.orderLinkId +
-                  R"(","orderPrice":"60000","orderQty":")" + r.orderQty + R"(","orderType":")" +
-                  r.orderType + R"(","stopOrderType":"UNKNOWN","side":")" + r.side + R"(")";
+  std::string s =
+      R"({"category":")" + r.category + R"(","symbol":"BTCUSDT","closedSize":"0","execId":")" +
+      r.execId + R"(","execPrice":")" + r.execPrice + R"(","execQty":")" + r.execQty +
+      R"(","execType":")" + r.execType + R"(","leavesQty":")" + r.leavesQty + R"(","orderId":")" +
+      venueIdOf(r.orderLinkId) + R"(","orderLinkId":")" + r.orderLinkId +
+      R"(","orderPrice":"60000","orderQty":")" + r.orderQty + R"(","orderType":")" + r.orderType +
+      R"(","stopOrderType":"UNKNOWN","side":")" + r.side + R"(")";
   if (r.execTime)
   {
     s += R"(,"execTime":)" + *r.execTime;

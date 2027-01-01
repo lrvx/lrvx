@@ -27,6 +27,7 @@
 #include "lrvx/util/memory/id_map.h"
 #include "lrvx/util/performance/force_inline.h"
 
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <functional>
@@ -36,6 +37,7 @@
 #include <random>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace lrvx
@@ -546,15 +548,23 @@ class SimulatedExecutor : public IOrderExecutor
     int64_t ackAtNs{0};
     uint64_t seq{0};
     Order newOrder;
+    // The `seq` of the request, from before it was sent on.
+    uint64_t asked{0};
     // The order was still waiting on its trigger when the replace was sent.
     bool untriggered{false};
+    // The order it brings waits on a trigger.
+    bool bringsUntriggered{false};
     // Fills of the original since the replace was asked for.
     Quantity filledSince{};
     // Sent without latency inside a next-event window, or about a submission
-    // that is `forNextEvent`.
+    // or a replacement that is `forNextEvent`.
     bool forNextEvent{false};
+    // The `seq` of the replacement that has yet to bring the order, or 0.
+    uint64_t comesWith{0};
     // When it was sent, for one from a bar callback.
     std::optional<int64_t> sentOnBarNs{};
+
+    bool isAbout(OrderId id) const { return orderId == id && comesWith == 0; }
   };
   struct PendingSubmission
   {
@@ -570,17 +580,33 @@ class SimulatedExecutor : public IOrderExecutor
     CANCEL = 1,
     REPLACE = 2,
   };
+  // The order a request is about, whatever id it has by now: one there is, or
+  // the one that an earlier request has yet to bring. With neither there is
+  // nothing it could be about.
+  struct Target
+  {
+    OrderId id{0};
+    uint64_t order{0};      // HeldId::order
+    uint64_t comesWith{0};  // the `seq` of a held request or of a PendingReplace
+    uint64_t asked{0};      // HeldId::asked, when the request was made
+  };
   struct BufferedRequest
   {
     BufferedAction action{BufferedAction::SUBMIT};
     Order order{};
-    OrderId oldOrderId{0};
-    // For a REPLACE: fills of the original since the request was made.
-    Quantity filledSince{};
-    // For a CANCEL: the cancel-all it is a part of, 0 for one on its own.
-    uint64_t cancelAll{0};
+    // For a SUBMIT: its own order, without a number until it has the id.
+    Target of{};
+    // What its id names with none of the held requests carried out, for when the
+    // one that `of` comes with is refused.
+    Target without{};
+    // The parts of one cancel-all share it.
+    uint64_t seq{0};
+    // For a CANCEL: a part of a cancel-all.
+    bool cancelAll{false};
     // For a SUBMIT: the order has its id already.
     bool holdsId{false};
+    // The simulator is still behind the time it is made at.
+    bool inHand{false};
     // For a REPLACE from a bar callback: when it was sent.
     std::optional<int64_t> sentOnBarNs{};
   };
@@ -718,6 +744,8 @@ class SimulatedExecutor : public IOrderExecutor
   // A refused replace: `order` is the order it named, left as it was.
   void emitReplaceRejected(const Order& order, const Order& newOrder, const char* reason);
   void emitReplacement(OrderEventStatus status, const Order& old, const Order& newOrder);
+  // About the order `coming` brings. Its id is not taken until it is there.
+  void emitAhead(OrderEventStatus status, const PendingReplace& coming, const Order& newOrder = {});
   void emitTrailingUpdate(const Order& order, Price newTrigger);
 
   // Emit QUEUE_POSITION_UPDATED for every resting order whose
@@ -749,13 +777,66 @@ class SimulatedExecutor : public IOrderExecutor
   // A request is held while the venue does not take it, while an order it names
   // is between books (its own event is being delivered), and while an earlier
   // held request names the same order. Requests about different orders do not
-  // wait for each other.
-  bool heldBack(BufferedAction action, OrderId orderId);
-  // Whether a request about `orderId` has to wait, given the first `before`
-  // held requests.
-  bool mustWait(BufferedAction action, OrderId orderId, size_t before);
+  // wait for each other. `before`: how many of the held ones are in front of it.
+  bool mustWait(BufferedAction action, const Target& of, size_t before);
   bool mustWait(const BufferedRequest& request, size_t before);
   void releaseHeldRequests();
+  // The venue has no part in a request about an order that has not gone out.
+  void releaseUnsent(size_t from);
+  // Lets the request `seq` out while others are being worked through, unless
+  // some are held in front of it.
+  void releaseInTurn(uint64_t seq);
+  // Takes the held request at `i` out and sends it, with the parts of the same
+  // cancel-all behind it that need not wait.
+  void sendHeld(size_t i);
+  // A cancel or a replace the strategy asks for. It has its place behind the
+  // held ones before the simulator is brought up to it: an event on the way can
+  // move its order, or already be about what it asks for.
+  void request(BufferedRequest&& request);
+  void standInLine(BufferedRequest request);
+  void send(const BufferedRequest& request);
+  // What `id` names with none of the held requests carried out: the order which
+  // has it, or else the one that is the first to come with it.
+  Target namedNow(OrderId id) const;
+  // What `id` names after the first `before` held requests if it names `without`
+  // apart from them: the order the last one to give it away brings.
+  Target namedAfter(size_t before, OrderId id, const Target& without) const;
+  // The number of the order there is now behind `of`, 0 without one.
+  uint64_t orderBehind(Target of) const;
+  // Whether the order `of` is about is there under its id.
+  bool isThere(const Target& of) const;
+  const BufferedRequest* findHeld(uint64_t seq) const;
+  // The held request `sent` goes out. The ones behind it that name the id it asks
+  // for are about `order(without)` from here on, or about what the id names
+  // without it. To be called before anybody hears of it.
+  void settleBehind(const BufferedRequest& sent, const auto& order);
+  void refuseBehind(const BufferedRequest& sent);
+  // Same, for a replace that is carried out at once if its id is free.
+  void settleBehindChange(const BufferedRequest& replace);
+  // The held requests with this `seq`. They are in the order of it.
+  auto heldAs(uint64_t seq)
+  {
+    return std::ranges::equal_range(_outageBuffer, seq, {}, &BufferedRequest::seq);
+  }
+  // Does `work` while the requests `seq` are in the hold list and in hand.
+  template <typename Work>
+  void whileInHand(uint64_t seq, Work&& work)
+  {
+    try
+    {
+      work();
+    }
+    catch (...)
+    {
+      const auto held = heldAs(seq);
+      _outageBuffer.erase(held.begin(), held.end());
+      throw;
+    }
+    for (BufferedRequest& held : heldAs(seq))
+    {
+      held.inHand = false;
+    }
+  }
 
   // What the calls from outside do.
   void requestCancel(OrderId orderId);
@@ -769,12 +850,13 @@ class SimulatedExecutor : public IOrderExecutor
   // the rate limit; the cancels of a cancel-all do not.
   // `holdsId`: the order has its id already.
   void submit(Order order, bool holdsId);
-  void sendSubmit(Order order, bool holdsId);
+  // `held`: the request in case it was held without its id.
+  void sendSubmit(Order order, bool holdsId, const BufferedRequest* held = nullptr);
   // Whether an event of the order with this id is being delivered and nothing
   // asked for so far ends the order.
   bool goesOn(OrderId id) const;
-  void sendCancel(OrderId orderId, bool counted);
-  void sendCancelAll(const std::vector<OrderId>& orderIds, std::vector<Order> cancelled = {});
+  void sendCancel(const Target& of, bool counted);
+  void sendCancelAll(const std::vector<Target>& orders, std::vector<Order> cancelled = {});
   // Ends the other legs of an OCO or a bracket. The venue does it by itself,
   // so it waits for no ack and no end of an outage, and spends no token.
   void cancelLinked(std::span<const OrderId> orderIds);
@@ -784,7 +866,11 @@ class SimulatedExecutor : public IOrderExecutor
   // the next bar's open, for older requests, or for the leg before it.
   Order* findUnsent(OrderId orderId);
   void dropUnsent(OrderId orderId);
-  bool cancelUnsent(OrderId orderId);
+  void cancelUnsent(OrderId orderId);
+  void replaceUnsent(OrderId oldOrderId, const Order& newOrder, uint64_t seq);
+  // Carries it out and returns true if the order it is about is one of those.
+  bool isUnsent(const Target& of);
+  bool meetsUnsent(const BufferedRequest& request);
   // Sends the first of two legs while `next` waits for its turn. Returns `next`
   // as it is after that, or nothing when it has ended meanwhile.
   std::optional<Order> sendAhead(const Order& first, const Order& next);
@@ -810,10 +896,9 @@ class SimulatedExecutor : public IOrderExecutor
     _unsent.pop_back();
     return waiting;
   }
-  // Off the tick or off the lot: the original stays as it was.
-  bool refusesReplacement(OrderId oldOrderId, const Order& newOrder);
-  void sendReplace(OrderId oldOrderId, const Order& newOrder, Quantity filledSince,
-                   std::optional<int64_t> sentOnBarNs);
+  // Why the venue would not take it: off the tick, off the lot.
+  const char* replacementRefusal(const Order& newOrder) const;
+  void sendReplace(const BufferedRequest& request);
   // `ackAtNs`: when the venue took the order; empty when it is now.
   void finishSubmission(Order& order, std::optional<int64_t> ackAtNs);
   void applyReplace(PendingReplace& replace, bool acknowledged);
@@ -856,7 +941,8 @@ class SimulatedExecutor : public IOrderExecutor
   // Takes the order out of every book and queue. Requests about it stay.
   void detach(OrderId orderId);
   void dropRequestsAbout(OrderId orderId);
-  void renameOrder(OrderId from, OrderId to);
+  // `asked`: the `seq` of the request for it.
+  void renameOrder(OrderId from, OrderId to, uint64_t asked);
   // Takes all of `orders` off the venue, then reports them one by one.
   void finishOrders(std::span<const Order> orders, OrderEventStatus status);
   void finishOrder(Order order, OrderEventStatus status);
@@ -865,6 +951,13 @@ class SimulatedExecutor : public IOrderExecutor
   // The first two of those places.
   const Order* findWorkingOrder(OrderId orderId);
   const PendingSubmission* findInFlight(OrderId orderId) const;
+  // The replacement on its way that is the first to give an order this id.
+  const PendingReplace* findComing(OrderId orderId) const;
+  // One that is not applied yet, by its number.
+  const PendingReplace* findReplace(uint64_t seq) const;
+  // The order there is now that a replacement on its way is going to change,
+  // maybe after others. 0 when one of those did not come.
+  OrderId originOf(const PendingReplace& replace) const;
 
   // Acks in the order the venue sent them, and what is due at the same event.
   LRVX_FORCE_INLINE void settle(int64_t atNs)
@@ -1123,10 +1216,13 @@ class SimulatedExecutor : public IOrderExecutor
   {
     OrderTimestamps timestamps;
     // Tells the order from an earlier one with the same id, and stays with it
-    // through its replacements.
+    // through its replacements. 0: it is filled, and has the id until the last
+    // of the requests that came too late is answered.
     uint64_t order{0};
     // Same, and is a new one after a replacement that starts over at the venue.
     uint64_t since{0};
+    // The `seq` of the request that gave it the id.
+    uint64_t asked{0};
   };
   IdMap<HeldId> _heldIds;
   uint64_t _idSerial{0};
@@ -1135,8 +1231,8 @@ class SimulatedExecutor : public IOrderExecutor
   bool isTaken(OrderId id) const { return _heldIds.contains(id); }
   // Whether the order that had `id` at `serial` still has it, not replaced.
   bool isSameOrder(OrderId id, uint64_t serial) const;
-  // Not taken, and no held submit is going to ask for it.
-  bool isFree(OrderId id) const;
+  // Not taken, and no held submit but the one `besides` is going to ask for it.
+  bool isFree(OrderId id, uint64_t besides = 0) const;
   bool takeId(OrderId id)
   {
     ++_idSerial;
@@ -1145,6 +1241,7 @@ class SimulatedExecutor : public IOrderExecutor
     {
       held->order = _idSerial;
       held->since = _idSerial;
+      held->asked = ++_requestSeq;
     }
     return isNew;
   }
@@ -1187,8 +1284,13 @@ class SimulatedExecutor : public IOrderExecutor
     OrderId orderId;
     int64_t ackAtNs;
     uint64_t seq;
-    // Sent without latency about a submission that is `forNextEvent`.
+    // Sent without latency about a submission or a replacement that is
+    // `forNextEvent`.
     bool forNextEvent{false};
+    // The `seq` of the replacement that has yet to bring the order, or 0.
+    uint64_t comesWith{0};
+
+    bool isAbout(OrderId id) const { return orderId == id && comesWith == 0; }
   };
   // Deques: the ack that is due is at or near the front.
   std::deque<PendingCancel> _pendingCancels;
@@ -1237,12 +1339,7 @@ class SimulatedExecutor : public IOrderExecutor
   // The orders a cancel-all has yet to ask for. Its events can end them, give
   // their ids to other orders, and rename them. One that runs inside another
   // keeps its own behind those of the outer one.
-  struct CancelTarget
-  {
-    OrderId id{};
-    uint64_t order{};  // HeldId::order
-  };
-  std::vector<CancelTarget> _cancelTargets;
+  std::vector<Target> _cancelTargets;
 
   // Held requests are being worked through, or will be in a moment: a new
   // one joins behind them.
@@ -1274,10 +1371,31 @@ class SimulatedExecutor : public IOrderExecutor
   // reported cancelled when its turn comes.
   std::vector<OrderId> _endedLegs;
   void countFillForRequests(OrderId orderId, Quantity fill);
-  // Calls `work(newOrder, filledSince)` for each replace of the order that is
-  // not applied yet, the ones that name the id an earlier one brings included.
-  template <typename Work>
-  void forEachReplaceOf(OrderId orderId, Work&& work);
+  // Calls `work(newOrder, filledSince)` for each replace of the order that the
+  // venue has and has not applied yet, the ones that name the id an earlier one
+  // brings included.
+  void forEachReplaceOf(OrderId orderId, const auto& work);
+  // What has happened to orders since the first held replace was made. Which of
+  // them a held replace is about is certain only when it goes out, and then it
+  // is brought up to date.
+  struct Change
+  {
+    uint64_t at{0};     // _requestSeq by then
+    uint64_t order{0};  // HeldId::order
+    Quantity fill{};
+    // An exit of a bracket was fitted to it.
+    int64_t boughtRaw{0};
+    int64_t openRaw{std::numeric_limits<int64_t>::max()};
+  };
+  std::deque<Change> _whileHeld;
+  void noteForHeldReplaces(OrderId orderId, Change change);
+  // The new order of a replace that goes out for the order `serial`, and the
+  // fills of that order since the request was made.
+  std::pair<Order, Quantity> broughtUpToDate(const BufferedRequest& replace,
+                                             uint64_t serial) const;
+  // An order with `filled` of it done grows by what the entry of its bracket
+  // bought, and has no more left than the bracket has open.
+  static void fitToBracket(Order& order, Quantity filled, int64_t boughtRaw, int64_t openRaw);
   // Orders whose turn has not come, see whileUnsent(). Empty: the order has ended.
   std::vector<std::optional<Order>*> _unsent;
   // Orders in no book while their own event is delivered: SUBMITTED and

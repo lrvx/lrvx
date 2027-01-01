@@ -697,7 +697,7 @@ struct QuotingMaker
   Cap cap;
   MatchingEngine<MatchingBook> eng;
 
-  QuotingMaker() : eng(cfg(), cap.sink())
+  explicit QuotingMaker(const SymbolConfig& c = cfg()) : eng(c, cap.sink())
   {
     Quote q;
     q.bidId = 10;
@@ -811,6 +811,344 @@ TEST(RejectAtomicity, ControlAQuoteOnATradingInstrumentStillReplacesBothLegs)
   ASSERT_TRUE(ask.present);
   EXPECT_EQ(bid.price, px(98));
   EXPECT_EQ(ask.price, px(102));
+}
+
+// ---- a quote with a fault of its own pulls nothing --------------------------
+
+// The quote the maker had is on the book as it was, and the new one was
+// answered once, for the whole of it.
+void expectRefusedWhole(QuotingMaker& m, const Quote& q, RejectReason why, const char* fault)
+{
+  SCOPED_TRACE(fault);
+  m.cap.clear();
+  m.eng.submit(InboundCommand{q}, 10);
+  EXPECT_EQ(m.cap.count<OrderRejected>(), 1);
+  EXPECT_TRUE(m.cap.rejected(q.bidId, why));
+  EXPECT_EQ(m.cap.count<OrderCanceled>(), 0);
+  EXPECT_EQ(m.cap.count<OrderAccepted>(), 0);
+  const Resting bid = restingOf(m.eng.book(), 10);
+  const Resting ask = restingOf(m.eng.book(), 11);
+  EXPECT_TRUE(bid.present && bid.price == px(99) && bid.leaves == qty(1));
+  EXPECT_TRUE(ask.present && ask.price == px(101) && ask.leaves == qty(1));
+}
+
+TEST(RejectAtomicity, AQuoteTheInstrumentDoesNotTakeLeavesTheOldOneResting)
+{
+  SymbolConfig c = cfg();
+  c.lotSize = qty(0.5);
+  c.minQty = qty(0.5);
+  c.maxOrderQty = qty(100);
+  c.maxOrderNotional = vol(5000);
+  QuotingMaker m(c);
+
+  uint64_t name = 600;
+  const auto expect = [&](const char* fault, RejectReason why, auto spoil)
+  {
+    Quote q = m.replacement(++name);
+    spoil(q);
+    expectRefusedWhole(m, q, why, fault);
+  };
+  using R = RejectReason;
+  // Each fault on the bid, which is submitted first, and on the ask, which is
+  // submitted with the new bid already up.
+  expect("bid off tick", R::TickSizeViolation, [](Quote& q)
+         { q.bidPrice = px(98.005); });
+  expect("ask off tick", R::TickSizeViolation, [](Quote& q)
+         { q.askPrice = px(102.005); });
+  expect("bid below the band", R::InvalidPrice, [](Quote& q)
+         { q.bidPrice = px(0.5); });
+  expect("ask above the band", R::InvalidPrice, [](Quote& q)
+         { q.askPrice = px(1001); });
+  expect("ask with no price", R::InvalidPrice, [](Quote& q)
+         { q.askPrice = Price{}; });
+  expect("bid off lot", R::LotSizeViolation, [](Quote& q)
+         { q.bidQty = qty(1.2); });
+  expect("ask off lot", R::LotSizeViolation, [](Quote& q)
+         { q.askQty = qty(1.2); });
+  expect("ask below the minimum", R::InvalidQuantity, [](Quote& q)
+         { q.askQty = qty(0.1); });
+  expect("ask too large", R::OrderTooLarge, [](Quote& q)
+         { q.askQty = qty(101); });
+  expect("ask worth too much", R::OrderTooLarge, [](Quote& q)
+         { q.askQty = qty(50); });
+  expect("one id for both sides", R::DuplicateOrderId, [](Quote& q)
+         { q.askId = q.bidId; });
+  // One side is a quote too, and it is held to the same.
+  expect("ask alone, off tick", R::TickSizeViolation, [](Quote& q)
+         { q.bidQty = Quantity{}; q.askPrice = px(102.005); });
+
+  // The maker is not stuck: the next good quote replaces both.
+  m.eng.submit(InboundCommand{m.replacement(++name)}, 11);
+  EXPECT_EQ(restingOf(m.eng.book(), 10).price, px(98));
+  EXPECT_EQ(restingOf(m.eng.book(), 11).price, px(102));
+}
+
+// A quote does not replace a stop, so an id a stop holds is not free for it.
+TEST(RejectAtomicity, AQuoteUnderTheIdOfAStopLeavesTheOldOneResting)
+{
+  QuotingMaker m;
+  NewOrder stop = limit(12, Side::BUY, 0, 1, 1);
+  stop.type = OrderType::STOP_MARKET;
+  stop.triggerPrice = px(150);
+  m.eng.submit(InboundCommand{stop}, 2);
+
+  Quote q = m.replacement(501);
+  q.askId = 12;
+  expectRefusedWhole(m, q, RejectReason::DuplicateOrderId, "the ask names a stop");
+  EXPECT_EQ(m.eng.snapshotAccount(1).pendingStops.size(), 1u);
+}
+
+// An account whose right to rest orders was withdrawn keeps what it has.
+TEST(RejectAtomicity, AQuoteTheAccountMayNotSendLeavesTheOldOneResting)
+{
+  QuotingMaker m;
+  AdmissionProfile p;
+  p.deny = AdmissionDeny::DenyResting;
+  m.eng.setAdmissionProfile(1, p);
+  const uint64_t before = m.eng.admissionRejects();
+  expectRefusedWhole(m, m.replacement(501), RejectReason::RestingNotPermitted, "may not rest");
+  EXPECT_EQ(m.eng.admissionRejects(), before + 1);
+}
+
+// Refused before anything is pulled is refused before the holds are resolved.
+TEST(RejectAtomicity, ARefusedQuoteLeavesTheHoldsOfTheOldOneOpen)
+{
+  Cap cap;
+  MatchingEngine<MatchingBook> eng(lastLookCfg(), cap.sink());
+  Quote q;
+  q.bidId = 10;
+  q.askId = 11;
+  q.symbol = SYM;
+  q.bidPrice = px(99);
+  q.askPrice = px(101);
+  q.bidQty = q.askQty = qty(5);
+  q.accountId = 1;
+  q.lastLook = true;
+  eng.submit(InboundCommand{q}, 1);
+  eng.submit(InboundCommand{limit(20, Side::BUY, 101, 2, 2)}, 2);
+  ASSERT_EQ(eng.openHolds(), 1u);
+  cap.clear();
+
+  q.bidPrice = px(98.005);
+  eng.submit(InboundCommand{q}, 3);
+  EXPECT_TRUE(cap.rejected(10, RejectReason::TickSizeViolation));
+  EXPECT_EQ(cap.ev.size(), 1u);
+  EXPECT_EQ(eng.openHolds(), 1u);
+  EXPECT_EQ(restingOf(eng.book(), 11).leaves, qty(3));
+}
+
+// Outside the volatility band a quote stops the instrument, as a single order
+// does. The quote that stood before is there when it opens again.
+TEST(RejectAtomicity, AQuoteOutsideTheVolatilityBandPausesAndLeavesTheOldOneResting)
+{
+  SymbolConfig c = cfg();
+  c.luldBps = 500;  // +/- 5%
+  c.luldHaltNs = DurationNs{1000};
+  for (const bool onTheBid : {true, false})
+  {
+    QuotingMaker m(c);
+    m.eng.submit(InboundCommand{limit(1, Side::SELL, 100, 1, 2)}, 2);
+    m.eng.submit(InboundCommand{limit(2, Side::BUY, 100, 1, 3)}, 3);  // last price 100
+    Quote q = m.replacement(501);
+    (onTheBid ? q.bidPrice : q.askPrice) = onTheBid ? px(106) : px(94);
+    (onTheBid ? q.askPrice : q.bidPrice) = onTheBid ? px(107) : px(93);
+    expectRefusedWhole(m, q, RejectReason::LuldBreach, onTheBid ? "bid" : "ask");
+    EXPECT_EQ(m.eng.tradingStatus(), TradingStatus::LuldPause);
+  }
+}
+
+// The band is one-sided on each leg, as on a single order: a price too far to
+// trade rests. In an auction it is not asked at all.
+TEST(RejectAtomicity, AQuoteTheVolatilityBandDoesNotConcernIsTaken)
+{
+  SymbolConfig c = cfg();
+  c.luldBps = 500;  // +/- 5%
+  c.luldHaltNs = DurationNs{1000};
+  QuotingMaker m(c);
+  m.eng.submit(InboundCommand{limit(1, Side::SELL, 100, 1, 2)}, 2);
+  m.eng.submit(InboundCommand{limit(2, Side::BUY, 100, 1, 3)}, 3);  // last price 100
+  Quote q = m.replacement(501);
+  q.bidPrice = px(90);
+  q.askPrice = px(110);
+  m.eng.submit(InboundCommand{q}, 4);
+  EXPECT_EQ(restingOf(m.eng.book(), 10).price, px(90));
+  EXPECT_EQ(restingOf(m.eng.book(), 11).price, px(110));
+
+  m.eng.beginPreOpen();
+  q.clientOrderId = 502;
+  q.bidPrice = px(110);
+  q.askPrice = px(111);
+  m.eng.submit(InboundCommand{q}, 5);
+  EXPECT_EQ(restingOf(m.eng.book(), 10).price, px(110));
+  EXPECT_EQ(restingOf(m.eng.book(), 11).price, px(111));
+}
+
+// The instrument's state is asked for the quote as a whole, not only for the
+// sides the position allows: here it allows neither.
+TEST(RejectAtomicity, AReduceOnlyQuoteIntoAHaltedInstrumentLeavesTheOldOneResting)
+{
+  QuotingMaker m(perpCfg());
+  m.eng.setHalted(true);
+  Quote q = m.replacement(501);
+  q.reduceOnly = true;
+  expectRefusedWhole(m, q, RejectReason::Halted, "reduce-only, no position");
+}
+
+// ---- what depends on the moment refuses one side ----------------------------
+
+// A post-only side that would cross is not posted; the other is, and neither
+// old price is left standing in a market that has moved.
+TEST(RejectAtomicity, APostOnlySideThatWouldCrossLeavesTheOtherQuoted)
+{
+  QuotingMaker m;
+  m.eng.submit(InboundCommand{limit(1, Side::SELL, 100, 1, 2)}, 2);
+  Quote q = m.replacement(501);
+  q.postOnly = true;
+  q.bidPrice = px(100.5);
+  m.cap.clear();
+  m.eng.submit(InboundCommand{q}, 3);
+  EXPECT_TRUE(m.cap.rejected(10, RejectReason::PostOnlyWouldCross));
+  EXPECT_FALSE(m.eng.book().contains(10));
+  EXPECT_EQ(restingOf(m.eng.book(), 11).price, px(102));
+}
+
+// At its position limit a maker goes on moving the side that reduces it, and
+// a reduce-only quote moves the one side it can have.
+TEST(RejectAtomicity, ASideThePositionDoesNotCoverLeavesTheOtherQuoted)
+{
+  for (const bool reduceOnly : {false, true})
+  {
+    SCOPED_TRACE(reduceOnly ? "reduce-only" : "position limit");
+    Ledger led;
+    led.deposit(1, QUOTE, quoteAmt(100000));
+    led.deposit(2, QUOTE, quoteAmt(100000));
+    SymbolConfig c = perpCfg();
+    c.maxPositionQty = qty(10);
+    Cap cap;
+    MatchingEngine<MatchingBook> eng(c, cap.sink());
+    eng.setLedger(&led, VENUE_ACCT);
+    eng.submit(InboundCommand{limit(1, Side::BUY, 100, 10, 1)}, 1);
+    eng.submit(InboundCommand{limit(2, Side::SELL, 100, 10, 2)}, 2);
+    ASSERT_EQ(eng.positionQty(1), qty(10).raw());
+
+    Quote q;
+    q.bidId = 10;
+    q.askId = 11;
+    q.symbol = SYM;
+    q.bidPrice = px(99);
+    q.askPrice = px(101);
+    q.bidQty = q.askQty = qty(2);
+    q.accountId = 1;
+    q.reduceOnly = reduceOnly;
+    eng.submit(InboundCommand{q}, 3);
+    ASSERT_EQ(restingOf(eng.book(), 11).price, px(101));
+
+    q.askPrice = px(100.5);
+    cap.clear();
+    eng.submit(InboundCommand{q}, 4);
+    EXPECT_TRUE(cap.rejected(10, reduceOnly ? RejectReason::InvalidQuantity
+                                            : RejectReason::PositionLimitExceeded));
+    EXPECT_EQ(restingOf(eng.book(), 11).price, px(100.5));
+  }
+}
+
+// A reduce-only side the position cuts below the minimum is the position's
+// doing, not a fault of the quote: it is refused under its own id, and the old
+// price goes.
+TEST(RejectAtomicity, AReduceOnlySideCutBelowTheMinimumIsRefusedOnItsOwn)
+{
+  SymbolConfig c = perpCfg();
+  c.minQty = qty(4);
+  Cap cap;
+  MatchingEngine<MatchingBook> eng(c, cap.sink());
+  eng.submit(InboundCommand{limit(1, Side::BUY, 100, 5, 1)}, 1);
+  eng.submit(InboundCommand{limit(2, Side::SELL, 100, 5, 2)}, 2);
+  Quote q;
+  q.askId = 11;
+  q.bidId = 10;
+  q.symbol = SYM;
+  q.askPrice = px(101);
+  q.askQty = qty(4);
+  q.accountId = 1;
+  q.reduceOnly = true;
+  eng.submit(InboundCommand{q}, 3);
+  ASSERT_EQ(restingOf(eng.book(), 11).price, px(101));
+  eng.submit(InboundCommand{limit(3, Side::BUY, 100, 4, 2)}, 4);
+  eng.submit(InboundCommand{limit(4, Side::SELL, 100, 4, 1)}, 5);
+  ASSERT_EQ(eng.positionQty(1), qty(1).raw());
+
+  q.askPrice = px(100.5);
+  cap.clear();
+  eng.submit(InboundCommand{q}, 6);
+  EXPECT_TRUE(cap.rejected(11, RejectReason::InvalidQuantity));
+  EXPECT_FALSE(eng.book().contains(11));
+}
+
+// ---- a ladder is refused rung by rung ---------------------------------------
+
+TEST(RejectAtomicity, ARungWithAFaultLeavesTheOldRungAndTheOthersMove)
+{
+  Cap cap;
+  MatchingEngine<MatchingBook> eng(cfg(), cap.sink());
+  QuoteLadder l;
+  l.symbol = SYM;
+  l.bidIdBase = 100;
+  l.askIdBase = 200;
+  l.accountId = 1;
+  l.levels = 3;
+  for (int i = 0; i < 3; ++i)
+  {
+    l.level[i].bidPrice = px(99.0 - i);
+    l.level[i].askPrice = px(101.0 + i);
+    l.level[i].bidQty = l.level[i].askQty = qty(1);
+  }
+  eng.submit(InboundCommand{l}, 1);
+  ASSERT_EQ(eng.restingOrderCount(), 6u);
+
+  for (int i = 0; i < 3; ++i)
+  {
+    l.level[i].bidPrice = px(98.5 - i);
+    l.level[i].askPrice = px(101.5 + i);
+  }
+  l.level[1].askPrice = px(102.505);
+  cap.clear();
+  eng.submit(InboundCommand{l}, 2);
+
+  EXPECT_EQ(cap.count<OrderRejected>(), 1);
+  EXPECT_TRUE(cap.rejected(101, RejectReason::TickSizeViolation));
+  EXPECT_EQ(restingOf(eng.book(), 100).price, px(98.5));
+  EXPECT_EQ(restingOf(eng.book(), 200).price, px(101.5));
+  EXPECT_EQ(restingOf(eng.book(), 101).price, px(98));   // as it was
+  EXPECT_EQ(restingOf(eng.book(), 201).price, px(102));  // as it was
+  EXPECT_EQ(restingOf(eng.book(), 102).price, px(96.5));
+  EXPECT_EQ(restingOf(eng.book(), 202).price, px(103.5));
+}
+
+// A quote for an instrument that is not here is answered, as an order is.
+TEST(RejectAtomicity, AQuoteForAForeignSymbolIsRefused)
+{
+  QuotingMaker m;
+  Quote q = m.replacement(501);
+  q.symbol = OTHER_SYM;
+  expectRefusedWhole(m, q, RejectReason::UnknownSymbol, "quote");
+
+  QuoteLadder l;
+  l.symbol = OTHER_SYM;
+  l.bidIdBase = 100;
+  l.askIdBase = 200;
+  l.accountId = 1;
+  l.levels = 1;
+  l.clientOrderId = 777;
+  m.cap.clear();
+  m.eng.submit(InboundCommand{l}, 11);
+  ASSERT_EQ(m.cap.ev.size(), 1u);
+  const auto* r = std::get_if<OrderRejected>(&m.cap.ev.front());
+  ASSERT_NE(r, nullptr);
+  EXPECT_EQ(r->id, 100u);
+  EXPECT_EQ(r->symbol, OTHER_SYM);
+  EXPECT_EQ(r->reason, RejectReason::UnknownSymbol);
+  EXPECT_EQ(r->account, 1u);
+  EXPECT_EQ(r->clientOrderId, 777u);
 }
 
 // ---- finding 22: a foreign symbol must not retune this engine's risk ------

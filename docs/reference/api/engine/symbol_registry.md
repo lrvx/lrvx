@@ -266,7 +266,8 @@ auto btcBybit = registry.registerSymbol("bybit", "BTCUSDT");
 auto btcOkx = registry.registerSymbol("okx", "BTC-USDT");
 
 // Map them as equivalent
-registry.mapEquivalentSymbols({btcBinance, btcBybit, btcOkx});
+std::array<SymbolId, 3> group = {btcBinance, btcBybit, btcOkx};
+registry.mapEquivalentSymbols(group);
 
 // Query equivalents
 auto equivalents = registry.getEquivalentSymbols(btcBinance);  // Returns all 3
@@ -282,6 +283,11 @@ auto bybitEquiv = registry.getEquivalentOnExchange(btcBinance, bybitExchangeId);
 A group holds at most `kMaxEquivalentsPerSymbol` (8) symbols. `mapEquivalentSymbols` throws
 `std::length_error` for a larger one, with the limit and the size of the group in the message, and
 leaves the links that were there. It used to keep the first 8 and drop the rest.
+
+The links are for your own lookups: nothing in the engine reads them. `CompositeBookMatrix`,
+`AggregatedPositionTracker` and `OrderRouter` in particular see two linked symbols as two
+instruments. [Multi-Exchange Trading](../../../how-to/multi-exchange-trading.md) shows how to give
+them one id for both.
 
 The links are not saved. After `loadFromFile` or `deserialize` there are none, so map the symbols
 again after a load.

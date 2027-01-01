@@ -36,14 +36,14 @@ class StrategyAccount:
     name: str
     realized_pnl: float = 0.0
     unrealized_pnl: float = 0.0
-    fees: float = 0.0
+    fees: float = 0.0  # what was paid, never negative: a rebate is realized PnL
     gross_exposure: float = 0.0
     net_exposure: float = 0.0
     trade_count: int = 0
 
     @property
     def daily_pnl(self) -> float:
-        return self.realized_pnl + self.unrealized_pnl + self.fees
+        return self.realized_pnl + self.unrealized_pnl - self.fees
 
 
 @dataclass
@@ -153,7 +153,9 @@ class PortfolioRiskAggregator:
     ``initial_equity`` raises ``ValueError``: left at the default of
     zero the rule did nothing at all, reporting a drawdown of 0.0000
     against a 500,000 loss while every order went through. A rule set
-    to NaN raises ``ValueError`` too: it would never fire.
+    to NaN raises ``ValueError`` too: it would never fire. So does a
+    ``max_drawdown_pct`` or ``max_concentration_pct`` that is not a
+    fraction from 0 to below 1: 20 percent is 0.20.
     """
 
     def __init__(
@@ -176,6 +178,11 @@ class PortfolioRiskAggregator:
         self._callback_lock = threading.Lock()
 
     def update(self, name: str, **fields: float) -> None:
+        """Write the given fields of one strategy, a new one included.
+
+        ``fees`` is what was paid, zero or more, and lowers the daily PnL. A
+        rebate goes into ``realized_pnl``. Negative fees and values that are
+        not finite raise ``ValueError`` before anything is written."""
         valid = set(_FIELD_TO_BIT.keys())
         unknown = set(fields.keys()) - valid
         if unknown:

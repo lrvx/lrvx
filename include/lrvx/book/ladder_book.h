@@ -17,8 +17,9 @@
  *
  * Design:
  * - Two dense price ladders (bids, asks), one Level per tick over a bounded
- *   price band. Level index = floor((price - base) / tick), so price<->level
- *   is O(1); a price outside [base, base + numLevels*tick) has no level.
+ *   price band. Level index = (price - base) / tick, so price<->level is
+ *   O(1); a price outside [base, base + numLevels*tick), or between two
+ *   levels, has none.
  * - Intrusive FIFO order list per level (time priority) over a preallocated
  *   node pool with a free list -- zero allocations in steady state.
  * - An occupancy bitmap per side + a cached best cursor: best is O(1), and the
@@ -28,16 +29,17 @@
  *   rehash pause on the matching path).
  *
  * The band is a property of THIS book, not of the instrument: the engine's
- * price collar (SymbolConfig min/maxPrice) is optional config and does not
- * know the ladder's geometry. addResting therefore refuses an out-of-band
- * price and an exhausted pool rather than assuming a precondition, and the
- * engine turns the refusal into a reject the owner can read (canRest() lets it
- * refuse before the order has traded).
+ * price collar and tick (SymbolConfig min/maxPrice, tickSize) are optional
+ * config and do not know the ladder's geometry. addResting therefore refuses a
+ * price it has no level for and an exhausted pool rather than assuming a
+ * precondition, and the engine turns the refusal into a reject the owner can
+ * read (canRest() lets it refuse before the order has traded).
  */
 #pragma once
 
 #include "lrvx/book/resting_order.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <optional>
@@ -102,7 +104,7 @@ class LadderBook
   [[nodiscard]] BookAddResult addResting(Side side, const RestingOrder& o) noexcept
   {
     const int32_t lvl = levelOf(o.price);
-    if (lvl < 0 || lvl >= numLevels_)
+    if (lvl < 0)
     {
       return BookAddResult::PriceOutOfBand;
     }
@@ -150,14 +152,44 @@ class LadderBook
   // but by then the order may already have traded.
   bool canRest(Price p) const noexcept
   {
-    const int32_t lvl = levelOf(p);
-    return lvl >= 0 && lvl < numLevels_;
+    return levelOf(p) >= 0;
+  }
+
+  // The level farthest from the other side that `limit` allows an order of
+  // `side`: the highest one for a purchase, the lowest one for a sale. Zero is
+  // no limit. Answers `limit` itself when it leaves the order no level.
+  Price farthest(Side side, Price limit) const noexcept
+  {
+    const int64_t above = limit.raw() - base_;
+    if (side == Side::BUY)
+    {
+      if (limit.isZero() || above / tick_ >= numLevels_)
+      {
+        return priceOf(numLevels_ - 1);
+      }
+      return above < 0 ? limit : priceOf(static_cast<int32_t>(above / tick_));
+    }
+    if (above <= 0)
+    {
+      return priceOf(0);
+    }
+    const int64_t lvl = above / tick_ + (above % tick_ != 0 ? 1 : 0);
+    return lvl < numLevels_ ? priceOf(static_cast<int32_t>(lvl)) : limit;
   }
 
   const RestingOrder* find(OrderId id) const noexcept
   {
     const int32_t n = findSlot(id);
     return n < 0 ? nullptr : &nodes_[static_cast<size_t>(n)].order;
+  }
+
+  // Give a resting order another clientOrderId. See MatchingBook::rename.
+  void rename(OrderId id, uint64_t clientOrderId) noexcept
+  {
+    if (const int32_t n = findSlot(id); n >= 0)
+    {
+      nodes_[static_cast<size_t>(n)].order.clientOrderId = clientOrderId;
+    }
   }
 
   // In-place leaves reduction (keeps FIFO position). Caller guarantees
@@ -185,9 +217,9 @@ class LadderBook
       return false;
     }
     Node& node = nodes_[static_cast<size_t>(n)];
+    levelRef(node.side, node.level).totalQty -= node.order.leaves + node.order.hidden - newTotal;
     if (newTotal < node.order.leaves)
     {
-      levelRef(node.side, node.level).totalQty -= (node.order.leaves - newTotal);
       node.order.leaves = newTotal;
       node.order.hidden = Quantity{};
     }
@@ -196,6 +228,16 @@ class LadderBook
       node.order.hidden = newTotal - node.order.leaves;
     }
     return true;
+  }
+
+  // Count a fill on an order whose size does not change here. See
+  // MatchingBook::addFilled.
+  void addFilled(OrderId id, Quantity by) noexcept
+  {
+    if (const int32_t n = findSlot(id); n >= 0)
+    {
+      nodes_[static_cast<size_t>(n)].order.cumQty += by;
+    }
   }
 
   // Reduce an order (by id) by `by`, with iceberg refill+requeue when its peak
@@ -365,7 +407,7 @@ class LadderBook
     Quantity total{};
     if (takerSide == Side::BUY)
     {
-      const int32_t limitLvl = isMarket ? (numLevels_ - 1) : clampLevel(limit);
+      const int32_t limitLvl = isMarket ? (numLevels_ - 1) : reachOf(takerSide, limit);
       for (int32_t l = bestAskLevel_; l >= 0 && l <= limitLvl;
            l = lowestSetAtOrAbove(askBits_, l + 1))
       {
@@ -374,7 +416,7 @@ class LadderBook
     }
     else
     {
-      const int32_t limitLvl = isMarket ? 0 : clampLevel(limit);
+      const int32_t limitLvl = isMarket ? 0 : reachOf(takerSide, limit);
       for (int32_t l = bestBidLevel_; l >= 0 && l >= limitLvl;
            l = highestSetAtOrBelow(bidBits_, l - 1))
       {
@@ -394,7 +436,7 @@ class LadderBook
     Quantity total{};
     if (takerSide == Side::BUY)
     {
-      const int32_t limitLvl = isMarket ? (numLevels_ - 1) : clampLevel(limit);
+      const int32_t limitLvl = isMarket ? (numLevels_ - 1) : reachOf(takerSide, limit);
       for (int32_t l = bestAskLevel_; l >= 0 && l <= limitLvl;
            l = lowestSetAtOrAbove(askBits_, l + 1))
       {
@@ -411,7 +453,7 @@ class LadderBook
     }
     else
     {
-      const int32_t limitLvl = isMarket ? 0 : clampLevel(limit);
+      const int32_t limitLvl = isMarket ? 0 : reachOf(takerSide, limit);
       for (int32_t l = bestBidLevel_; l >= 0 && l >= limitLvl;
            l = highestSetAtOrBelow(bidBits_, l - 1))
       {
@@ -457,48 +499,37 @@ class LadderBook
     return static_cast<size_t>((levels + 63) / 64);
   }
 
-  // Integer division truncates toward zero, so the whole window
-  // (base - tick, base) divided out to 0 -- the BASE level. A price under the
-  // ladder was therefore filed one level above itself: the order kept its own
-  // price while bestAsk() quoted the level's, and the two books stopped
-  // agreeing about the same order. Flooring gives that window -1, which is
-  // what "below the ladder" means, and addResting refuses it.
+  // Integer division truncates toward zero, which would divide the whole
+  // window (base - tick, base) out to 0, the BASE level. Flooring gives that
+  // window -1, which is what "below the ladder" means.
   static int64_t floorDiv(int64_t n, int64_t d) noexcept
   {
     const int64_t q = n / d;
     return (n % d != 0 && ((n < 0) != (d < 0))) ? q - 1 : q;
   }
-  // -1 below the ladder, numLevels_ above it. Saturating rather than
-  // narrowing: a price far outside the band overflows int32 on the way back.
+  // The level that IS this price, or -1: below the ladder, above it, or
+  // between two of its levels. Orders of one level trade in the order they
+  // arrived, so a level holds one price: with 100.70 and 100.20 on the same
+  // one, a buyer pays 100.70 because it came first.
   int32_t levelOf(Price p) const noexcept
   {
-    const int64_t l = floorDiv(p.raw() - base_, tick_);
-    if (l < 0)
+    const int64_t above = p.raw() - base_;
+    const int64_t l = above / tick_;
+    if (above < 0 || l >= numLevels_ || above % tick_ != 0)
     {
       return -1;
-    }
-    if (l >= numLevels_)
-    {
-      return numLevels_;
     }
     return static_cast<int32_t>(l);
   }
-  // The same division for a taker's limit, clamped into the ladder. -1 for a
-  // limit under the base is deliberate: a buyer limited below every level on
-  // the ladder reaches none of them, and the truncating version used to hand
-  // it level 0 and let it sweep asks priced above its limit.
-  int32_t clampLevel(Price p) const noexcept
+  // The furthest level a taker limited at `p` may trade at. Its limit need not
+  // be a level itself: a buyer reaches the last one at or under it, a seller
+  // the first one at or over it. Clamped to one step outside the ladder, which
+  // is a limit no level satisfies.
+  int32_t reachOf(Side takerSide, Price p) const noexcept
   {
-    const int64_t l = floorDiv(p.raw() - base_, tick_);
-    if (l < 0)
-    {
-      return -1;
-    }
-    if (l >= numLevels_)
-    {
-      return numLevels_ - 1;
-    }
-    return static_cast<int32_t>(l);
+    const int64_t above = p.raw() - base_;
+    const int64_t l = takerSide == Side::BUY ? floorDiv(above, tick_) : -floorDiv(-above, tick_);
+    return static_cast<int32_t>(std::clamp<int64_t>(l, -1, numLevels_));
   }
   Price priceOf(int32_t lvl) const noexcept
   {

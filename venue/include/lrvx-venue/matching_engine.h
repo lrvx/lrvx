@@ -17,6 +17,7 @@
 #include "lrvx-venue/engine/last_look.h"
 #include "lrvx-venue/engine/mmp.h"
 #include "lrvx-venue/engine/oco.h"
+#include "lrvx-venue/engine/order_names.h"
 #include "lrvx-venue/engine/pegs.h"
 #include "lrvx-venue/engine/publications.h"
 #include "lrvx-venue/engine/quote.h"
@@ -45,6 +46,7 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <set>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -132,8 +134,8 @@ class MatchingEngine
     OrderId id{};
     Side side{};
     Price price{};
-    Quantity leaves{};  // total remaining (displayed + hidden)
-    // RestingOrder::cumQty as it stands now, so a reconnect resync's
+    Quantity leaves{};  // total remaining (displayed + hidden + held by last look)
+    // What the order has filled as it stands now, so a reconnect resync's
     // synthesized OrderAccepted (session_verbs.h) reports the real running
     // total instead of always 0.
     Quantity cumQty{};
@@ -220,6 +222,10 @@ class MatchingEngine
   void resumeWithAuction();
   void openContinuous();
   void runAuction();
+  bool uncrossPass();
+  Price marketRestPrice(Side side, Price named) const;
+  void quotedLevels(Side side, std::vector<std::pair<Price, Quantity>>& out) const;
+  void cancelAuctionMarket();
 
   // ---- checkpoint (journal-format snapshot) ----
   // engine/checkpoint.inl
@@ -275,10 +281,18 @@ class MatchingEngine
   uint64_t venueAccount() const noexcept;
 
  private:
+  // engine/dispatch.inl
+  void publishTracked(const OutboundEvent& e);
+
   // engine/validate.inl
   RejectReason instrumentStateRefusal() const;
   RejectReason validateConditional(const NewOrder& o) const;
+  RejectReason sizeLimitRefusal(const NewOrder& o) const;
+  bool atOpenOrderCap(uint64_t account) const;
+  bool idInUse(OrderId id) const;
+  RejectReason priceRefusal(Price p) const;
   RejectReason validate(const NewOrder& o) const;
+  RejectReason validateTerms(const NewOrder& o) const;
   RejectReason admissionGate(const NewOrder& o) const;
   bool admissionDenies(uint64_t account, uint8_t bit) const;
   RejectReason perpRiskGate(NewOrder& o);
@@ -289,6 +303,17 @@ class MatchingEngine
   // (LadderBook) refuses an out-of-band price and an exhausted pool; the
   // reference book never refuses.
   RejectReason restOnBook(Side side, const RestingOrder& ro);
+  // An iceberg shows its peak and hides the rest. It keeps the peak when what is
+  // left fits inside it: an amend can make the order larger again.
+  static void showPeak(RestingOrder& ro, Quantity peak)
+  {
+    ro.peak = peak;
+    if (peak < ro.leaves)
+    {
+      ro.hidden = ro.leaves - peak;
+      ro.leaves = peak;
+    }
+  }
   int64_t restingReduceOnlyRaw(uint64_t account, Side side, OrderId exclude) const;
 
   int64_t legFillLimit(uint64_t account, Side side, bool reduceOnly, int64_t want,
@@ -304,8 +329,10 @@ class MatchingEngine
                           int64_t makerPosDeltaRaw = 0, int64_t takerPosDeltaRaw = 0) const;
 
   bool clOrdIdDuplicate(uint64_t account, uint64_t clOrdId);
+  bool nameTaken(uint64_t account, uint64_t name, uint64_t actor);
   void onNew(NewOrder o, bool clOrdIdChecked = false);
   bool luldBand(int64_t& loRaw, int64_t& hiRaw) const;
+  static bool beyondLuld(Side side, Price p, int64_t loRaw, int64_t hiRaw);
   void tripLuldHalt();
 
   // ---- session ----
@@ -322,8 +349,25 @@ class MatchingEngine
   bool onStop(const NewOrder& o);
   std::optional<Price> triggerReference() const;
   void processTriggers();
-  void onModify(const ModifyOrder& m);
-  void onCancel(const CancelOrder& c);
+  // An order the way its owner counts it: everything still to be executed,
+  // held slices and hidden reserve included, and what has been executed.
+  struct OpenOrder
+  {
+    uint64_t accountId{0};
+    Side side{Side::BUY};
+    Price price{};
+    Quantity remaining{};
+    Quantity filled{};
+    bool reduceOnly{false};
+    uint64_t clientOrderId{0};
+  };
+  std::optional<OpenOrder> openOrder(OrderId id) const;
+  std::optional<OrderId> orderNamed(OrderId id, OrderRef idIs, uint64_t account) const;
+  void onModify(ModifyOrder m);
+  void finishAmend(const NewOrder& re, Quantity filledBefore, uint64_t nameBefore,
+                   const MatchOutcome& out);
+  void onCancel(CancelOrder c);
+  std::optional<uint64_t> liveOwner(OrderId id) const;
   bool ownershipRefused(OrderId id, uint64_t actor) const;
 
   // ---- per-account resting-order tracking (mass-cancel / MMP) ----
@@ -337,6 +381,9 @@ class MatchingEngine
   void forgetOrder(OrderId id);
   void releaseReservationPro(OrderId id, int64_t fromQtyRaw, int64_t toQtyRaw);
   void cancelAllForAccount(uint64_t account, CancelReason reason = CancelReason::UserRequested);
+  bool cancelPendingStop(OrderId id, CancelReason reason, uint64_t requestClientOrderId = 0);
+  void dropRecords(OrderId id);
+  void forgetName(OrderId id);
   void onMassCancel(const MassCancel& mc);
 
   // ---- two-sided market-maker quote (replace prior bid/ask) ----
@@ -346,6 +393,7 @@ class MatchingEngine
   // so it is K Quotes by construction rather than by resemblance.
   void onQuoteLadder(const QuoteLadder& l);
   void applyQuote(const Quote& q, bool clOrdIdChecked);
+  RejectReason quoteRefusal(const std::array<NewOrder, 2>& legs, uint8_t n);
 
   // ---- market-maker protection: pull all quotes on a fill-rate breach ----
   void onTradeObserved(const Trade& t);
@@ -371,6 +419,7 @@ class MatchingEngine
   void emitBalance(uint64_t account, AssetId asset, BalanceReason reason);
   void releaseReservation(OrderId id);
   bool hasHoldsFor(OrderId id) const;
+  std::optional<uint64_t> heldTakerAccount(OrderId id) const;
   void releaseReservationExceptHeld(OrderId id);
   void cleanupOrderIfDone(OrderId id);
   void settleTrade(const Trade& t);
@@ -446,6 +495,7 @@ class MatchingEngine
     const RestingOrder* findResting(OrderId id) const;
     std::optional<RestingOrder> takeResting(OrderId id);
     bool reinsertTail(Side side, const RestingOrder& o);
+    void addFilled(OrderId id, Quantity qty);
     void publish(const OutboundEvent& ev);
     void publishTracked(const OutboundEvent& ev);
     engine::LastLookConfig lastLookConfig() const;
@@ -468,12 +518,14 @@ class MatchingEngine
   int64_t referenceRaw() const;
   bool holdStillAllowed(const Held& h) const;
   void rejectHoldsFor(OrderId id);
+  bool resolveHoldsFor(OrderId id, engine::LastLook::Sweep* sweep = nullptr);
   void rejectHoldsForAccount(uint64_t account);
   void rejectAllHolds();
   void onLastLookDecision(const LastLookDecision& d);
 
   // engine/expiry_pegs.inl
   void expireOrders();
+  std::optional<Price> bestQuoted(Side side) const;
   int64_t pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw) const;
   void repeg();
   void processOco();
@@ -486,7 +538,7 @@ class MatchingEngine
 
   EventSink sink_;
 
-  EventSink emit_;  // sink_ wrapper that tracks lastPrice_ from trades
+  EventSink emit_;  // what the matcher and the auction publish through
 
   Matcher<Book> matcher_;
 
@@ -554,6 +606,14 @@ class MatchingEngine
   // clientOrderId dedup index, per account, in two rotating generations (see
   // engine/clordid_window.h). Rebuilt naturally by journal replay.
   ClOrdIdWindow clOrdIds_;
+
+  // Live orders an amend has renamed (see engine/order_names.h).
+  OrderNames names_;
+
+  // The market orders an auction has collected. They rest on the book like the
+  // rest of it, but name no price: the uncross does not clear at theirs, and
+  // whatever it leaves of them is canceled. Empty in continuous trading.
+  std::set<OrderId> auctionMarket_;
 
   // The two refusals that are not supposed to happen: snapshot-only records
   // seen on the live submit path, and trades left unsettled rather than

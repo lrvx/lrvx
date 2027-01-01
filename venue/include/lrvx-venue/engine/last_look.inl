@@ -44,11 +44,24 @@ std::optional<RestingOrder> MatchingEngine<Book>::LastLookHost::takeResting(Orde
 // Answers whether the order is back on the book. A restore puts a quantity
 // back that a hold had taken off it, and a book that refuses (its pool filled
 // while the hold was open) would otherwise leave the owner an order the venue
-// does not have -- LastLook cancels it instead.
+// does not have -- LastLook cancels it instead. The same goes for a taker that
+// was held whole on its way in when the account has reached its cap on resting
+// orders since: it is not one of them until it is put here. A maker is counted
+// all the while its quantity is held.
 template <class Book>
 bool MatchingEngine<Book>::LastLookHost::reinsertTail(Side side, const RestingOrder& o)
 {
+  if (!e_.pub_.tracked(o.id) && e_.atOpenOrderCap(o.accountId))
+  {
+    return false;
+  }
   return e_.restOnBook(side, o) == RejectReason::None;
+}
+
+template <class Book>
+void MatchingEngine<Book>::LastLookHost::addFilled(OrderId id, Quantity qty)
+{
+  e_.book_.addFilled(id, qty);
 }
 
 template <class Book>
@@ -60,7 +73,7 @@ void MatchingEngine<Book>::LastLookHost::publish(const OutboundEvent& ev)
 template <class Book>
 void MatchingEngine<Book>::LastLookHost::publishTracked(const OutboundEvent& ev)
 {
-  e_.emit_(ev);
+  e_.publishTracked(ev);
 }
 
 template <class Book>
@@ -140,8 +153,8 @@ void MatchingEngine<Book>::LastLookHost::adoptRestingTaker(const Held& h)
 template <class Book>
 int64_t MatchingEngine<Book>::referenceRaw() const
 {
-  const auto bb = book_.bestBid();
-  const auto ba = book_.bestAsk();
+  const auto bb = bestQuoted(Side::BUY);
+  const auto ba = bestQuoted(Side::SELL);
   if (bb && ba)
   {
     return (bb->raw() + ba->raw()) / 2;
@@ -282,6 +295,20 @@ template <class Book>
 void MatchingEngine<Book>::rejectHoldsFor(OrderId id)
 {
   lastLook_.rejectFor(lastLookHost_, id);
+}
+
+// rejectHoldsFor, answering whether there was anything to reject: a refused
+// hold returns quantity to the book, so a caller standing on a level has to
+// read it again. `sweep` is the matching pass the caller is in, if any.
+template <class Book>
+bool MatchingEngine<Book>::resolveHoldsFor(OrderId id, engine::LastLook::Sweep* sweep)
+{
+  if (!hasHoldsFor(id))
+  {
+    return false;
+  }
+  lastLook_.rejectFor(lastLookHost_, id, sweep);
+  return true;
 }
 
 template <class Book>

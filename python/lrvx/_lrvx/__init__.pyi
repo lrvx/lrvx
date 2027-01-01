@@ -4120,10 +4120,10 @@ class _ExecutionAlgoBase:
     def target_qty(self) -> float:
         ...
 class _IcebergExecutorNative(_ExecutionAlgoBase):
-    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, visible_qty: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1, lot_size: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, visible_qty: typing.SupportsFloat | typing.SupportsIndex, first_order_id: typing.SupportsInt | typing.SupportsIndex, lot_size: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         ...
 class _POVExecutorNative(_ExecutionAlgoBase):
-    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, participation_rate: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, min_slice_qty: typing.SupportsFloat | typing.SupportsIndex = 0.0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1, lot_size: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, participation_rate: typing.SupportsFloat | typing.SupportsIndex, first_order_id: typing.SupportsInt | typing.SupportsIndex, lot_size: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, min_slice_qty: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         ...
 class _PortfolioRiskAggregator:
     """
@@ -4172,10 +4172,10 @@ class _PortfolioRiskRules:
     def max_gross_exposure(self, arg0: typing.SupportsFloat | typing.SupportsIndex | None) -> None:
         ...
 class _TWAPExecutorNative(_ExecutionAlgoBase):
-    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, duration_ns: typing.SupportsInt | typing.SupportsIndex = 0, slice_count: typing.SupportsInt | typing.SupportsIndex = 0, start_time_ns: typing.SupportsInt | typing.SupportsIndex = 0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1, lot_size: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, first_order_id: typing.SupportsInt | typing.SupportsIndex, lot_size: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, duration_ns: typing.SupportsInt | typing.SupportsIndex = 0, slice_count: typing.SupportsInt | typing.SupportsIndex = 0, start_time_ns: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
 class _VWAPExecutorNative(_ExecutionAlgoBase):
-    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, volume_curve: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, first_order_id: typing.SupportsInt | typing.SupportsIndex = 1, lot_size: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+    def __init__(self, target_qty: typing.SupportsFloat | typing.SupportsIndex, side: _ExecSide, volume_curve: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], first_order_id: typing.SupportsInt | typing.SupportsIndex, lot_size: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 0, type: _ExecOrderType = ..., limit_price: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         ...
 def _inspect_tape_native(path: str) -> dict:
     ...
