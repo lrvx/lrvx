@@ -9,7 +9,9 @@
 
 #include "lrvx/backtest/concentrated_liquidity_curve.h"
 #include "lrvx/backtest/constant_product_curve.h"
+#include "lrvx/backtest/meteora_dlmm_curve.h"
 #include "lrvx/backtest/stableswap_curve.h"
+#include "lrvx/book/nlevel_order_book.h"
 #include "lrvx/connector/amm_dex_connector.h"
 #include "lrvx/testing/comma_locale.h"
 
@@ -328,4 +330,55 @@ TEST(AmmDexConnectorTest, BookLevelsMatchCurveAmounts)
       EXPECT_LT(sizes.asks, 5u);
     }
   }
+}
+
+TEST(AmmDexConnectorTest, BookKeepsEveryLevelAtTheSamePrice)
+{
+  const u256 sol = u256::pow10(9);
+  const u256 usdc = u256::pow10(6);
+  MeteoraDlmmCurve pool(-1600, 10,
+                        {{-1601, u256(0), usdc * u256(20000)},
+                         {-1600, sol * u256(50), usdc * u256(20000)},
+                         {-1599, sol * u256(50), u256(0)}},
+                        DlmmFeeParams{10000, 0, 40000, 30, 600, 5000, 350000}, DlmmVolatility{},
+                        1000000);
+  AmmDexConnector conn("dlmm", 1, pool, 0, 1, 9, 6, 5, sol * u256(10));
+
+  std::vector<BookLevel> bids, asks;
+  NLevelOrderBook<> book(Price::fromRaw(1));
+  conn.setCallbacks(
+      [&](const BookUpdateEvent& ev)
+      {
+        bids.assign(ev.update.bids.begin(), ev.update.bids.end());
+        asks.assign(ev.update.asks.begin(), ev.update.asks.end());
+        book.applyBookUpdate(ev);
+      },
+      [](const TradeEvent&) {});
+  conn.republish();
+
+  ASSERT_FALSE(bids.empty());
+  ASSERT_FALSE(asks.empty());
+  int64_t publishedBidQty = 0;
+  for (const BookLevel& level : bids)
+  {
+    publishedBidQty += level.quantity.raw();
+  }
+  int64_t publishedAskQty = 0;
+  for (const BookLevel& level : asks)
+  {
+    publishedAskQty += level.quantity.raw();
+  }
+
+  int64_t bookBidQty = 0;
+  for (const auto& level : book.getBidLevels(100))
+  {
+    bookBidQty += level.quantity.raw();
+  }
+  int64_t bookAskQty = 0;
+  for (const auto& level : book.getAskLevels(100))
+  {
+    bookAskQty += level.quantity.raw();
+  }
+  EXPECT_EQ(bookBidQty, publishedBidQty);
+  EXPECT_EQ(bookAskQty, publishedAskQty);
 }

@@ -110,12 +110,27 @@ class AmmDexConnector : public IExchangeConnector, public IPoolQuoteView
     return lrvx::util::stodC(wei.toDecimalString(decimals));
   }
 
+  // Add a level to a side, joining it with an existing level of the same price.
+  static void addLevel(std::pmr::vector<BookLevel>& side, Price price, Quantity qty)
+  {
+    for (BookLevel& level : side)
+    {
+      if (level.price.raw() == price.raw())
+      {
+        level.quantity += qty;
+        return;
+      }
+    }
+    side.emplace_back(price, qty);
+  }
+
   // Synthesize a snapshot book from the curve. Bid level k is the quote that
   // selling levelSizeBaseWei of base on top of (k - 1) levels adds. Ask level k
   // is the base that buying one more equal quote step adds; the quote step is
   // what one levelSizeBaseWei of base sells for. Each level is priced on its
   // own, so the sum over any prefix is the curve's amountOut for that total.
-  // A side ends when the curve has nothing more to give.
+  // A side ends when the curve has nothing more to give. Levels with the same
+  // price are joined, so a side can have fewer levels than asked for.
   void publishBook(int64_t tsNs = 0)
   {
     if (_levels <= 0)
@@ -149,7 +164,7 @@ class AmmDexConnector : public IExchangeConnector, public IPoolQuoteView
       {
         break;
       }
-      ev.update.bids.emplace_back(price, qty);
+      addLevel(ev.update.bids, price, qty);
     }
 
     const u256 quoteStep = _curve->amountOut(_baseIdx, _quoteIdx, _levelSize);
@@ -172,7 +187,7 @@ class AmmDexConnector : public IExchangeConnector, public IPoolQuoteView
       {
         break;
       }
-      ev.update.asks.emplace_back(price, qty);
+      addLevel(ev.update.asks, price, qty);
     }
 
     if (ev.update.bids.empty() && ev.update.asks.empty())
