@@ -51,6 +51,12 @@ inline double markOf(const Account& account, const LeveragedPosition& p)
   return mark > 0.0 ? mark : entryOf(p);
 }
 
+// What Account::setMark takes for a mark.
+bool isMark(double price)
+{
+  return std::isfinite(price) && Price::fromDouble(price).raw() > 0;
+}
+
 // Marks a position to be erased when the walk is over; until then indexes stay
 // valid.
 constexpr OrderId kClosed = std::numeric_limits<OrderId>::max();
@@ -249,10 +255,6 @@ LiquidationOutcome LiquidationEngine::onMarks(
   LiquidationOutcome aggregated;
   for (const auto& [sym, px] : marks)
   {
-    if (px <= 0.0)
-    {
-      continue;
-    }
     append(aggregated, onMark(sym, px));
   }
   return aggregated;
@@ -261,7 +263,7 @@ LiquidationOutcome LiquidationEngine::onMarks(
 LiquidationOutcome LiquidationEngine::onMark(SymbolId symbol, double markPrice)
 {
   LiquidationOutcome aggregated;
-  if (markPrice <= 0.0)
+  if (!isMark(markPrice))
   {
     return aggregated;
   }
@@ -305,7 +307,7 @@ LiquidationOutcome LiquidationEngine::onMark(SymbolId symbol, double markPrice)
     {
       nextMark = bookMid;
     }
-    if (std::abs(nextMark - mark) < 1e-12)
+    if (!isMark(nextMark) || std::abs(nextMark - mark) < 1e-12)
     {
       break;  // mark didn't move; no point retrying.
     }

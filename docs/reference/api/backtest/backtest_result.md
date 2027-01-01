@@ -224,6 +224,10 @@ public:
 
 `recordFunding` and `recordCoveredLoss` add to the balance. They add no point to the equity curve; the next one carries them.
 
+### The largest amount
+
+Money and quantity are fixed-point numbers of 64 bits and hold up to about 92.2 billion. A number past that throws `std::overflow_error`, and the message names it: the initial capital, the price or the size of a fill, a mark price, the value, the size or the price move of a position, a fee, the PnL, the equity, the drawdown or a total. The constructor, `recordFill`, `recordFunding`, `recordCoveredLoss`, `markPrice`, `openPositions` and `computeStats` can throw it; a result that threw is not to be used further. An amount that is not a number (NaN) throws `std::invalid_argument` in the same places. For a larger account, or a quote currency with large numbers, count the money or the quantity in thousands.
+
 Each `TradeRecord` carries the side of the position (`BUY` for a long, `SELL` for a short), the entry and exit price, the closed quantity, and the entry/exit timestamps. These fields drive the duration statistics and enable equity-curve analysis per trade.
 
 `entryTimeNs` and `exitTimeNs` are the timestamps of the fills that opened and closed the position, and a fill is stamped with the simulated clock when it happens. On bar replay (`runBars`, `runTapeBars`) the clock reads each bar's end time while that bar is walked, so both are the **end of the bar in which the fill happened** -- whether it matched at that bar's open (an order held from the previous bar's callback), at an intrabar high or low (a stop or take-profit), or at its close. A fill inside a daily bar is therefore stamped with the next day's 00:00. On tick and book replay they are the timestamp of the event that filled the order.
