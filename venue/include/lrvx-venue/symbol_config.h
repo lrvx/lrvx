@@ -77,6 +77,11 @@ struct SymbolConfig
   bool autoDeleverage{false};  // ADL: recover a bankruptcy deficit from winners before insurance
   Quantity maxPositionQty{};   // 0 = unchecked (max |position| per account, perp risk cap)
   uint32_t maxOpenOrders{0};   // 0 = unchecked (max live resting orders per account)
+  // The most peaks an iceberg may be shown in; 0 = unchecked. Each peak trades
+  // on its own, so one order that takes an iceberg whole prints as many trades
+  // as it has peaks: without a limit, ten million for a size of 0.1 shown one
+  // raw unit at a time.
+  uint32_t maxIcebergPeaks{100};
 
   // How a price level is allocated between the makers resting on it.
   //
