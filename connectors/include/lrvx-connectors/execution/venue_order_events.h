@@ -45,7 +45,7 @@ void publishVenueEvent(OrderTracker* tracker, OrderExecutionBus& bus, const Venu
 
 // The client order id of an order that takes the place of another one under the
 // same id: "7-1" is another order to the venue than "7". `serial` is never the
-// same twice.
+// same twice, not in another run either.
 std::string replacementClientOrderId(OrderId id, uint64_t serial);
 
 // The id in a client order id of either form; nullopt for any other text.

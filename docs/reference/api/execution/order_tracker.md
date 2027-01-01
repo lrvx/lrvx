@@ -179,7 +179,7 @@ If the venue refuses the request, call `onReplaceRefused("2")`. Order 1 is as it
 
 Each `onPendingReplace()` ends with one `onReplaceAccepted()` or one `onReplaceRefused()`. A venue that changes the order itself (`onAmended`) does not need them.
 
-The client order id must be one that no other request has. Under the same local id the text has to differ too: the Bitget executor sends order 1 as `1` and its replacements as `1-1`, `1-2` and so on.
+The client order id must be one that no other request has. Under the same local id the text has to differ too: the Bitget executor sends order 1 as `1` and its replacements as `1-1767225600000`, `1-1767225600001` and so on. It counts from the time in milliseconds at which it was created, so a later run does not use the same ones again.
 
 ### Cancels during a replace
 

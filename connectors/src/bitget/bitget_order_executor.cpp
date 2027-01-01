@@ -1059,6 +1059,11 @@ void BitgetOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldId, const Order
     publishReplaceRejected(target, replacement, offLot);
     return;
   }
+  if (replacement.quantity <= Quantity{})
+  {
+    publishReplaceRejected(target, replacement, "order size is not positive");
+    return;
+  }
 
   // A strategy's modify keeps the id of its order. To the venue the replacement
   // is another order, with a clientOid of its own.

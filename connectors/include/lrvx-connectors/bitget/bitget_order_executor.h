@@ -267,7 +267,12 @@ class BitgetOrderExecutorT : public IOrderExecutor
   std::shared_ptr<Lifeline> _lifeline{std::make_shared<Lifeline>()};
   std::mutex _heldMutex;
   std::unordered_map<OrderId, HeldOrder> _held;
-  std::atomic<uint64_t> _replaceSerial{0};
+  // The ids of a strategy are the same in each run, and an order of the last run
+  // can still rest: the clock keeps the names of the two apart.
+  std::atomic<uint64_t> _replaceSerial{
+      static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::system_clock::now().time_since_epoch())
+                                .count())};
   // Bitget refuses a request whose timestamp is more than 30 seconds old.
   SentOrders _sent{_orderTracker, std::chrono::seconds(31),
                    [this](const SentOrder& sent, const LookupRequest& request,

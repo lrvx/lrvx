@@ -15,15 +15,19 @@
 #include "fake_venue.h"
 
 #include "lrvx-connectors/execution/venue_order_events.h"
+#include "lrvx-connectors/util/safe_parse.h"
 
 #include <lrvx/backtest/modified_order.h>
 #include <lrvx/execution/order_price_rule.h>
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace lrvx;
@@ -190,6 +194,12 @@ using OnBybit = Changing<BybitStream>;
 
 std::string idText(OrderId id) { return std::to_string(id); }
 
+// 12 in "7-12".
+uint64_t serialOf(std::string_view clientOid)
+{
+  return util::parseUint64(clientOid.substr(clientOid.find('-') + 1)).value_or(0);
+}
+
 }  // namespace
 
 template <typename Stream>
@@ -304,6 +314,22 @@ TYPED_TEST(ReplaceEvents, AChangeToATriggerOffTheTickIsNotSent)
   EXPECT_TRUE(r.posts(TypeParam::Route::kReplacePath).empty());
 }
 
+TYPED_TEST(ReplaceEvents, ASizeThatLeavesNothingToFillIsNotSent)
+{
+  Changing<TypeParam> r(1);
+  r.accept();
+  r.news();
+  for (const double size : {0.0, -0.1})
+  {
+    SCOPED_TRACE(size);
+    r.replace(1, size);
+    EXPECT_EQ(r.news(), Frames{"REPLACE_REJECTED 1"});
+    EXPECT_EQ(r.last(Status::REPLACE_REJECTED).rejectReason, "order size is not positive");
+    EXPECT_EQ(r.posts(TypeParam::Route::kReplacePath).size(), 1u);
+    EXPECT_EQ(r.left(), Quantity::fromDouble(2));
+  }
+}
+
 // Strategies count ids on, but one that the venue refused is free.
 TYPED_TEST(ReplaceEvents, TheIdOfARefusedOrderCanBeGiven)
 {
@@ -390,22 +416,6 @@ TEST(ReplaceEventsBybit, WithoutTheStreamTheSizeIsSentAsGiven)
   r.drain();
   EXPECT_EQ(r.eventsOf(1).back().status, Status::REPLACED);
   EXPECT_EQ(r.eventsOf(1).back().newOrder.quantity, Quantity::fromDouble(2));
-}
-
-TEST(ReplaceEventsBybit, ASizeThatLeavesNothingToFillIsNotSent)
-{
-  OnBybit r(1);
-  r.accept();
-  r.news();
-  for (const double size : {0.0, -0.1})
-  {
-    SCOPED_TRACE(size);
-    r.replace(1, size);
-    EXPECT_EQ(r.news(), Frames{"REPLACE_REJECTED 1"});
-    EXPECT_EQ(r.last(Status::REPLACE_REJECTED).rejectReason, "order size is not positive");
-    EXPECT_EQ(r.posts(OnBybit::Route::kReplacePath).size(), 1u);
-    EXPECT_EQ(r.left(), Quantity::fromDouble(2));
-  }
 }
 
 // The lot can be one the caller declared, coarser than the venue's step.
@@ -799,15 +809,35 @@ TEST(ReplaceEventsBitget, EachChangeUnderTheSameIdHasAClientIdOfItsOwn)
 
   const auto sent = r.posts(BitgetRoute::kReplacePath);
   ASSERT_EQ(sent.size(), 2u);
-  EXPECT_EQ(sent[0].field("newClientOid"), "1-1");
-  EXPECT_EQ(sent[1].field("newClientOid"), "1-2");
+  const std::string first = sent[0].field("newClientOid").value_or("");
+  const std::string second = sent[1].field("newClientOid").value_or("");
+  const uint64_t serial = serialOf(first);
+  EXPECT_EQ(first, replacementClientOrderId(1, serial));
+  EXPECT_EQ(second, replacementClientOrderId(1, serial + 1));
   EXPECT_EQ(sent[1].field("orderId"), "EX-2");
   EXPECT_EQ(r.news(), (Frames{"REPLACED 1>1", "REPLACED 1>1"}));
   EXPECT_EQ(r.exchangeId(1), "EX-3");
 
-  r.send({bitgetFrame("EX-2", "1-1", "canceled", std::nullopt, 0),
-          bitgetFrame("EX-3", "1-2", "filled", 3, 3)});
+  r.send({bitgetFrame("EX-2", first, "canceled", std::nullopt, 0),
+          bitgetFrame("EX-3", second, "filled", 3, 3)});
   EXPECT_EQ(r.news(), Frames{"FILLED 1 +3"});
+}
+
+// A strategy counts its ids from the same one in each run, and an order of the
+// run before can still be there.
+TEST(ReplaceEventsBitget, AnotherRunGivesOtherClientIds)
+{
+  const auto now = []
+  {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count());
+  };
+  const uint64_t before = now();
+  OnBitget r(1);
+  const uint64_t serial = serialOf(r.newClientId());
+  EXPECT_GT(serial, before);
+  EXPECT_LE(serial, now() + 1);
 }
 
 // ----- Bitget: a cancel while the change is on its way -----
