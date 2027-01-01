@@ -484,6 +484,32 @@ constexpr bool mulDivFitsI64(int64_t a, int64_t b, int64_t d) noexcept
   return hi < limitHi || (hi == limitHi && lo < limitLo);
 }
 
+// mulDivI64 and the check above in one multiplication. False, with the result
+// left alone, when the quotient does not fit.
+constexpr bool mulDivIfFitsI64(int64_t a, int64_t b, int64_t d, int64_t& result) noexcept
+{
+#if LRVX_HAS_NATIVE_INT128
+  if (d == static_cast<int64_t>(detail::kDecimalScale))
+  {
+    const __uint128_t magnitude =
+        static_cast<__uint128_t>(detail::absToU64(a)) * detail::absToU64(b);
+    if (!detail::quotientByScaleFits(magnitude)) [[unlikely]]
+    {
+      return false;
+    }
+    const auto quotient = static_cast<int64_t>(detail::divideByScale(magnitude));
+    result = (a ^ b) < 0 ? -quotient : quotient;
+    return true;
+  }
+#endif
+  if (!mulDivFitsI64(a, b, d))
+  {
+    return false;
+  }
+  result = mulDivI64(a, b, d);
+  return true;
+}
+
 // Whether a + b and a - b are within int64.
 constexpr bool addFitsI64(int64_t a, int64_t b) noexcept
 {

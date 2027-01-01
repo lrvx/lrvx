@@ -18,11 +18,13 @@ namespace lrvx
 
 namespace
 {
-// Whether quantity x price x multiplier fits into a raw at each of its two steps.
-bool productFits(int64_t quantity, int64_t price, int64_t multiplier)
+// quantity x price x multiplier, rounded at each of its two steps: false when
+// one of them does not fit into a raw.
+inline bool product(int64_t quantity, int64_t price, int64_t multiplier, int64_t& raw)
 {
-  return mulDivFitsI64(quantity, price, Volume::Scale) &&
-         mulDivFitsI64(mulDivI64(quantity, price, Volume::Scale), multiplier, Quantity::Scale);
+  return mulDivIfFitsI64(quantity, price, Volume::Scale, raw) &&
+         (multiplier == Quantity::Scale ||
+          mulDivIfFitsI64(raw, multiplier, Quantity::Scale, raw));
 }
 
 std::string toLower(const std::string& s)
@@ -107,14 +109,17 @@ int64_t Account::legUnrealisedPnlRaw(const LeveragedPosition& p, Price mark)
   return mulDivI64(pnl, p.contractMultiplier.raw(), Quantity::Scale);
 }
 
-int64_t Account::legNotionalRaw(const LeveragedPosition& p, Price mark)
+bool Account::legNotional(const LeveragedPosition& p, Price price, int64_t& raw)
 {
-  const int64_t absQty = p.quantity.raw() < 0 ? -p.quantity.raw() : p.quantity.raw();
   // The multiplier scales money, so it is applied to the notional rather than
   // to the quantity: a fractional multiplier would otherwise round the
   // position size before it ever reached a price.
-  const int64_t notional = mulDivI64(absQty, mark.raw(), Volume::Scale);
-  return mulDivI64(notional, p.contractMultiplier.raw(), Quantity::Scale);
+  if (!product(p.quantity.raw(), price.raw(), p.contractMultiplier.raw(), raw))
+  {
+    return false;
+  }
+  raw = p.quantity.raw() < 0 ? -raw : raw;
+  return true;
 }
 
 void Account::setMark(SymbolId symbol, double price, int64_t tsNs)
@@ -277,13 +282,8 @@ bool Account::addNotional(Legs legs, int64_t& sum) const
     {
       continue;  // premium-paid long option posts no maintenance margin
     }
-    const Price price = priceOf(p);
-    if (!productFits(p.quantity.raw(), price.raw(), p.contractMultiplier.raw()))
-    {
-      return false;
-    }
-    const int64_t notional = legNotionalRaw(p, price);
-    if (!addFitsI64(sum, notional))
+    int64_t notional = 0;
+    if (!legNotional(p, priceOf(p), notional) || !addFitsI64(sum, notional))
     {
       return false;
     }
@@ -305,14 +305,11 @@ bool Account::addUnrealisedPnl(Legs legs, int64_t& sum) const
     {
       continue;  // no mark -> assume valued at entry; zero uPnL.
     }
+    int64_t pnl = 0;
     if (!subFitsI64(mark.raw(), p.entryPrice.raw()) ||
-        !productFits(p.quantity.raw(), mark.raw() - p.entryPrice.raw(),
-                     p.contractMultiplier.raw()))
-    {
-      return false;
-    }
-    const int64_t pnl = legUnrealisedPnlRaw(p, mark);
-    if (!addFitsI64(sum, pnl))
+        !product(p.quantity.raw(), mark.raw() - p.entryPrice.raw(), p.contractMultiplier.raw(),
+                 pnl) ||
+        !addFitsI64(sum, pnl))
     {
       return false;
     }

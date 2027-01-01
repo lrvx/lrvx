@@ -349,6 +349,80 @@ TEST(FixedPointSaturation, AQuotientStopsAtTheEndOfItsSign)
   EXPECT_EQ(mulDivSaturatedI64(kMin, 1, 2), -k2To62);
 }
 
+// The first divisor is the scale, which has a way of its own.
+TEST(FixedPointSaturation, AQuotientIsGivenOnlyWhenItFits)
+{
+  constexpr int64_t k2To62 = int64_t{1} << 62;
+  constexpr int64_t untouched = 4242;
+
+  for (const int64_t size : {int64_t{100'000'000}, int64_t{100'000'001}, int64_t{7}})
+  {
+    for (const int64_t d : {size, -size})
+    {
+      const auto gives = [&](int64_t a, int64_t b, int64_t expected)
+      {
+        SCOPED_TRACE(::testing::Message() << a << " * " << b << " / " << d);
+        int64_t result = untouched;
+        EXPECT_TRUE(mulDivFitsI64(a, b, d));
+        EXPECT_TRUE(mulDivIfFitsI64(a, b, d, result));
+        EXPECT_EQ(result, expected);
+        EXPECT_EQ(result, mulDivI64(a, b, d));
+      };
+      const auto refuses = [&](int64_t a, int64_t b)
+      {
+        SCOPED_TRACE(::testing::Message() << a << " * " << b << " / " << d);
+        int64_t result = untouched;
+        EXPECT_FALSE(mulDivFitsI64(a, b, d));
+        EXPECT_FALSE(mulDivIfFitsI64(a, b, d, result));
+        EXPECT_EQ(result, untouched);
+      };
+
+      for (const int64_t signOfA : {1, -1})
+      {
+        for (const int64_t signOfB : {1, -1})
+        {
+          const int64_t sign = signOfA * signOfB * (d > 0 ? 1 : -1);
+          gives(signOfA * kMax, signOfB * size, sign * kMax);
+          gives(signOfA * (k2To62 - 1), signOfB * 2 * size, sign * (kMax - 1));
+          refuses(signOfA * k2To62, signOfB * 2 * size);  // 2^63
+          refuses(signOfA * kMax, signOfB * (size + 1));
+          refuses(signOfA * kMax, signOfB * kMax);
+        }
+      }
+
+      gives(kMin, 0, 0);
+      gives(0, kMin, 0);
+      gives(kMax, 0, 0);
+      gives(0, kMax, 0);
+      gives(0, 0, 0);
+      gives(kMin, 1, kMin / d);
+      gives(1, kMin, kMin / d);
+      refuses(kMin, size);
+      refuses(size, kMin);
+      refuses(kMin, -size);
+      refuses(kMin, kMin);
+      refuses(kMin, kMax);
+    }
+  }
+}
+
+TEST(FixedPointSaturation, AQuotientMayReplaceItsFirstFactor)
+{
+  for (const int64_t d : {int64_t{100'000'000}, int64_t{7}})
+  {
+    SCOPED_TRACE(d);
+    int64_t number = -6'000'000'000'021;
+    const int64_t factor = d + d / 2;
+    const int64_t expected = mulDivI64(number, factor, d);
+    EXPECT_TRUE(mulDivIfFitsI64(number, factor, d, number));
+    EXPECT_EQ(number, expected);
+
+    number = kMax;
+    EXPECT_FALSE(mulDivIfFitsI64(number, d + 1, d, number));
+    EXPECT_EQ(number, kMax);
+  }
+}
+
 TEST(FixedPointSaturation, ASumFitsUpToBothEnds)
 {
   EXPECT_TRUE(addFitsI64(kMax - 1, 1));
@@ -730,6 +804,41 @@ TEST(FixedPointSaturation, ProductsNextToTheEndOfTheRangeAgreeWithAWideDivision)
           << a << " * " << below + 1 << " / " << d;
       ASSERT_EQ(mulDivSaturatedI64(a, sign * (below + 1), d), sign > 0 ? kMax : kMin);
       ASSERT_EQ(mulDivSaturatedI64(a, sign * (below + 1), -d), sign > 0 ? kMin : kMax);
+    }
+  }
+}
+
+TEST(FixedPointSaturation, AQuotientThatIsGivenAgreesWithAWideDivision)
+{
+  constexpr int64_t untouched = 4242;
+  const auto agrees = [](int64_t a, int64_t b, int64_t d)
+  {
+    const __int128_t quotient = static_cast<__int128_t>(a) * b / d;
+    // -2^63 counts as past the end.
+    const bool fits = quotient > kMin && quotient <= kMax;
+    int64_t result = untouched;
+    return mulDivIfFitsI64(a, b, d, result) == fits && mulDivFitsI64(a, b, d) == fits &&
+           result == (fits ? static_cast<int64_t>(quotient) : untouched) &&
+           (!fits || result == mulDivI64(a, b, d));
+  };
+  for (const int64_t d : {kScale, int64_t{1'000'000'007}, int64_t{-10'000}})
+  {
+    const __int128_t limit = static_cast<__int128_t>(d < 0 ? -d : d) << 63;
+    std::mt19937_64 rng(1);
+    for (int step = 0; step < 200'000; ++step)
+    {
+      const int64_t a = ofAnyMagnitude(rng);
+      const int64_t b = ofAnyMagnitude(rng);
+      ASSERT_TRUE(agrees(a, b, d)) << a << " * " << b << " / " << d;
+
+      // The two products on either side of 2^63 x d.
+      const auto large = static_cast<int64_t>((rng() >> (1 + rng() % 30)) | (uint64_t{1} << 32));
+      const auto below = static_cast<int64_t>((limit - 1) / large);
+      for (const int64_t other : {below, below + 1, -below, -below - 1})
+      {
+        ASSERT_TRUE(agrees(large, other, d)) << large << " * " << other << " / " << d;
+        ASSERT_TRUE(agrees(-large, other, d)) << -large << " * " << other << " / " << d;
+      }
     }
   }
 }

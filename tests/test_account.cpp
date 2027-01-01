@@ -1119,6 +1119,73 @@ TEST(Account, TheMultiplierIsInThePnlOfLegsThatOffsetEachOther)
   }
 }
 
+TEST(Account, AMultiplierNextToOneCountsToTheRaw)
+{
+  // Three coins from 1 to 2 are 6 at the mark and have won 3.
+  for (const int64_t more : {-1, 0, 1})
+  {
+    SCOPED_TRACE(more);
+    Account a(1, 0.0);
+    a.openPosition(BTC, Quantity::fromDouble(3.0), Price::fromDouble(1.0), Volume{},
+                   Quantity::fromRaw(Quantity::Scale + more));
+    a.setMark(BTC, Price::fromDouble(2.0));
+    EXPECT_EQ(a.totalNotional().raw(), 600'000'000 + 6 * more);
+    EXPECT_EQ(a.marginNotional().raw(), 600'000'000 + 6 * more);
+    EXPECT_EQ(a.totalUnrealisedPnl().raw(), 300'000'000 + 3 * more);
+    EXPECT_EQ(a.marginUnrealisedPnl().raw(), 300'000'000 + 3 * more);
+  }
+}
+
+TEST(Account, APriceMovePastTheRangeStillGivesASmallPnl)
+{
+  // From -9e10 to 9e10: the move is past the range of a Price, its thousandth is not.
+  for (const int64_t side : {1, -1})
+  {
+    SCOPED_TRACE(side > 0 ? "long" : "short");
+    Account a(1, 1e9);
+    a.openPosition(BTC, Quantity::fromRaw(side * 100'000), Price::fromDouble(-9e10));
+    a.setMark(BTC, Price::fromDouble(9e10));
+    const double pnl = static_cast<double>(side) * 1.8e8;
+    expectClose(a.totalUnrealisedPnl(), pnl);
+    expectClose(a.marginUnrealisedPnl(), pnl);
+    expectClose(a.crossHeadroom(0.005), 1e9 + pnl - 4.5e5);
+  }
+}
+
+TEST(Account, TheLargestPriceMoveThatFitsCountsToTheRaw)
+{
+  const Price mark = Price::fromDouble(9e10);
+  for (const int64_t side : {1, -1})
+  {
+    SCOPED_TRACE(side > 0 ? "long" : "short");
+    Account a(1, 0.0);
+    a.openPosition(BTC, Quantity::fromRaw(side * 100'000), Price::fromRaw(mark.raw() - kLargest));
+    a.setMark(BTC, mark);
+    EXPECT_EQ(a.totalUnrealisedPnl().raw(), side * (kLargest / 1000));
+    EXPECT_EQ(a.marginUnrealisedPnl().raw(), side * (kLargest / 1000));
+    // 1e-8 of a tier on a notional of 9e7 is 0.9.
+    EXPECT_EQ(a.crossHeadroom(1e-8).raw(), side * (kLargest / 1000) - 90'000'000);
+  }
+}
+
+TEST(Account, TheLowestQuantityCountsWithoutItsSign)
+{
+  Account a(1, 0.0);
+  a.openPosition(BTC, Quantity::fromRaw(std::numeric_limits<int64_t>::min()),
+                 Price::fromDouble(0.5));
+  a.setMark(BTC, Price::fromDouble(0.5));
+  EXPECT_EQ(a.totalNotional().raw(), int64_t{1} << 62);
+  EXPECT_EQ(a.marginNotional().raw(), int64_t{1} << 62);
+
+  for (const double mark : {1.0, 1.00000001, 3.0})
+  {
+    SCOPED_TRACE(mark);
+    a.setMark(BTC, Price::fromDouble(mark));
+    EXPECT_EQ(a.totalNotional().raw(), kLargest);
+    EXPECT_EQ(a.marginNotional().raw(), kLargest);
+  }
+}
+
 TEST(Account, TheTierIsRoundedToTheScalePastTheRangeToo)
 {
   // A notional of 1.5e11, of which 1e-8 is 1500.

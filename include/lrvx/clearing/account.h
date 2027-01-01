@@ -226,11 +226,11 @@ class Account
 
   void evictExpired(int64_t nowNs);
 
-  // One leg's marked PnL and one leg's notional, in the fixed point both the
-  // aggregates and closePosition() read them through, so the three can never
-  // disagree about what a leg is worth.
+  // One leg's marked PnL, as closePosition() books it. The aggregates round it
+  // at the same two steps.
   static int64_t legUnrealisedPnlRaw(const LeveragedPosition& p, Price mark);
-  static int64_t legNotionalRaw(const LeveragedPosition& p, Price mark);
+  // One leg's notional. False when it does not fit into a raw.
+  static bool legNotional(const LeveragedPosition& p, Price price, int64_t& raw);
 
   enum class Legs
   {

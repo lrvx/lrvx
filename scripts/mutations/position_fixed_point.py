@@ -414,25 +414,31 @@ MUTATIONS: list[Mutation] = [
     ),
     Mutation(
         name="legnotional-uses-entry-not-mark",
-        why="legNotionalRaw is handed the caller's chosen price (mark, or entry when unmarked) "
+        why="legNotional is handed the caller's chosen price (mark, or entry when unmarked) "
             "but ignores it and reads p.entryPrice directly, so a marked position's notional "
             "is reported at its entry price forever",
         file=ACCOUNT_CPP,
-        old="""int64_t Account::legNotionalRaw(const LeveragedPosition& p, Price mark)
+        old="""bool Account::legNotional(const LeveragedPosition& p, Price price, int64_t& raw)
 {
-  const int64_t absQty = p.quantity.raw() < 0 ? -p.quantity.raw() : p.quantity.raw();
   // The multiplier scales money, so it is applied to the notional rather than
   // to the quantity: a fractional multiplier would otherwise round the
   // position size before it ever reached a price.
-  const int64_t notional = mulDivI64(absQty, mark.raw(), Volume::Scale);
-  return mulDivI64(notional, p.contractMultiplier.raw(), Quantity::Scale);
+  if (!product(p.quantity.raw(), price.raw(), p.contractMultiplier.raw(), raw))
+  {
+    return false;
+  }
+  raw = p.quantity.raw() < 0 ? -raw : raw;
+  return true;
 }""",
-        new="""int64_t Account::legNotionalRaw(const LeveragedPosition& p, Price mark)
+        new="""bool Account::legNotional(const LeveragedPosition& p, Price price, int64_t& raw)
 {
-  (void)mark;
-  const int64_t absQty = p.quantity.raw() < 0 ? -p.quantity.raw() : p.quantity.raw();
-  const int64_t notional = mulDivI64(absQty, p.entryPrice.raw(), Volume::Scale);
-  return mulDivI64(notional, p.contractMultiplier.raw(), Quantity::Scale);
+  (void)price;
+  if (!product(p.quantity.raw(), p.entryPrice.raw(), p.contractMultiplier.raw(), raw))
+  {
+    return false;
+  }
+  raw = p.quantity.raw() < 0 ? -raw : raw;
+  return true;
 }""",
         targets=CLEARING_TARGETS,
         gtest_filter="ClearingFixedPoint.TotalNotionalIsExactAcrossManyLegs:"
