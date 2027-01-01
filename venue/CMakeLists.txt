@@ -304,7 +304,7 @@ endif()
         PRIVATE LRVX_JOURNAL_WRITER="$<TARGET_FILE:venue_journal_writer>")
       add_dependencies(${test_name} venue_journal_writer)
     endif()
-    add_test(NAME ${test_name} COMMAND ${test_name})
+    lrvx_register_gtest(${test_name})
   endforeach()
 
   # Same two groups as at the end of tests/CMakeLists.txt: tests that assert
