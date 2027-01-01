@@ -560,6 +560,62 @@ static void expectSmaStreamMatches(const std::vector<double>& input, const std::
   }
 }
 
+// An input leaves nothing behind once it is out of the window, however large it
+// was. Every mean is that of a series without it.
+TEST(SMA, HugeValueLeavesNoTrace)
+{
+  for (size_t period : {1u, 2u, 3u, 7u, 20u})
+  {
+    SCOPED_TRACE(period);
+    std::vector<double> clean;
+    for (int i = 0; i < 70; ++i)
+    {
+      clean.push_back(0.1 * (1 + i % 3));
+    }
+    const SMA sma(period);
+    const auto expected = sma.compute(clean);
+    for (size_t at : {size_t{0}, period - 1, period, size_t{25}})
+    {
+      SCOPED_TRACE(at);
+      auto input = clean;
+      input[at] = 1e15;
+      const auto result = sma.compute(input);
+      for (size_t i = at + period; i < input.size(); ++i)
+      {
+        EXPECT_EQ(result[i], expected[i]) << i;
+      }
+    }
+  }
+}
+
+TEST(SMA, WindowOfZerosIsZero)
+{
+  // A volume that stops: 0, and not what is left of the sum.
+  const auto result = SMA(3).compute(std::vector<double>{0.1, 0.7, 1234.3, 0.2, 0, 0, 0, 0});
+  EXPECT_EQ(result[6], 0.0);
+  EXPECT_EQ(result[7], 0.0);
+}
+
+TEST(Bollinger, HugeValueLeavesNoTrace)
+{
+  std::vector<double> clean;
+  for (int i = 0; i < 30; ++i)
+  {
+    clean.push_back(0.1 * (1 + i % 3));
+  }
+  auto input = clean;
+  input[6] = 1e15;
+  const Bollinger bollinger(5, 2.0);
+  const auto expected = bollinger.compute(clean);
+  const auto bands = bollinger.compute(input);
+  for (size_t i = 11; i < input.size(); ++i)
+  {
+    EXPECT_EQ(bands.middle[i], expected.middle[i]) << i;
+    EXPECT_EQ(bands.upper[i], expected.upper[i]) << i;
+    EXPECT_EQ(bands.lower[i], expected.lower[i]) << i;
+  }
+}
+
 // An infinite value is treated as missing, like NaN: windows that hold it give
 // NaN, and the average comes back once it slides out.
 TEST(SMA, InfinityInMiddleRecovers)
