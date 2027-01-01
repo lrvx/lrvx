@@ -746,7 +746,7 @@ void SimulatedExecutor::submit(Order order, bool holdsId)
       standInLine({.action = BufferedAction::SUBMIT,
                    .order = order,
                    .of = {.id = order.id},
-                   .seq = ++_requestSeq});
+                   .seq = nextHeldSeq()});
       return;
     }
     const std::optional<Order> after = whileUnsent(order, sendOlder);
@@ -757,9 +757,9 @@ void SimulatedExecutor::submit(Order order, bool holdsId)
     order = *after;
   }
   order.createdAt = fromUnixNs(_clock.nowNs());
+  const size_t ahead = holdsId ? countAhead(order.id) : _outageBuffer.size();
   if (!closesTheRun(order.id) &&
-      ((_inTurn && !_outageBuffer.empty()) ||
-       mustWait(BufferedAction::SUBMIT, {.id = order.id}, _outageBuffer.size())))
+      ((_inTurn && ahead > 0) || mustWait(BufferedAction::SUBMIT, {.id = order.id}, ahead)))
   {
     // An id that is taken now may be free by the time the order goes out: the
     // cancel of the order that has it can be waiting in front of this one.
@@ -771,11 +771,26 @@ void SimulatedExecutor::submit(Order order, bool holdsId)
     }
     BufferedRequest request{.action = BufferedAction::SUBMIT, .order = order, .holdsId = holdsId};
     request.of = {.id = order.id, .order = holdsId ? _heldIds.at(order.id).order : 0};
-    request.seq = ++_requestSeq;
-    _outageBuffer.push_back(std::move(request));
+    request.seq =
+        ahead < _outageBuffer.size() ? _outageBuffer[ahead].seq - 1 : nextHeldSeq();
+    _outageBuffer.insert(_outageBuffer.begin() + static_cast<std::ptrdiff_t>(ahead),
+                         std::move(request));
     return;
   }
   sendSubmit(std::move(order), holdsId);
+}
+
+size_t SimulatedExecutor::countAhead(OrderId id)
+{
+  if (_outageBuffer.empty())
+  {
+    return 0;
+  }
+  const auto own = std::ranges::find(_outageBuffer, _heldIds.at(id).order,
+                                     [](const BufferedRequest& held)
+                                     { return held.of.order; });
+  const auto place = own == _outageBuffer.end() ? own : heldAs(own->seq).begin();
+  return static_cast<size_t>(place - _outageBuffer.begin());
 }
 
 bool SimulatedExecutor::goesOn(OrderId id) const
@@ -804,7 +819,7 @@ bool SimulatedExecutor::isNoneAhead() const
 
 void SimulatedExecutor::hold(BufferedRequest&& request)
 {
-  request.seq = ++_requestSeq;
+  request.seq = nextHeldSeq();
   request.without = request.of;
   request.of = namedAfter(_outageBuffer.size(), request.of.id, request.without);
   if (isNoneAhead())
@@ -1798,32 +1813,13 @@ void SimulatedExecutor::cancelAllOrders(SymbolId symbol)
 
 void SimulatedExecutor::requestCancelAll(SymbolId symbol)
 {
-  catchUp();
-
-  // Orders the venue has not seen yet are part of "all orders" as far
-  // as the strategy is concerned -- it submitted them and never got them back.
-  std::vector<Order> unsent;
-  std::erase_if(_heldBarOrders, [&](const Order& order)
-                {
-                  if (order.symbol != symbol)
-                  {
-                    return false;
-                  }
-                  unsent.push_back(order);
-                  return true; });
-  for (std::optional<Order>* leg : _unsent)
-  {
-    if (*leg && (*leg)->symbol == symbol)
-    {
-      unsent.push_back(**leg);
-      leg->reset();
-    }
-  }
-
+  // The orders are the ones that are there now. A callback can submit more of
+  // them before the simulator is brought up to this request.
   std::vector<Target> ready;
   std::vector<BufferedRequest> waiting;
-  const bool goesFirst = _venue == nullptr && _outageBuffer.empty();
-  const uint64_t seq = ++_requestSeq;
+  const bool goesFirst = isNoneAhead();
+  const uint64_t seq = nextHeldSeq();
+  const uint64_t lastOrder = _idSerial;
   const auto collect = [&](const Order& order, const Target& of)
   {
     if (order.symbol != symbol)
@@ -1843,6 +1839,11 @@ void SimulatedExecutor::requestCancelAll(SymbolId symbol)
   };
   const auto collectLive = [&](const Order& order)
   { collect(order, {.id = order.id, .order = _heldIds.at(order.id).order}); };
+  if (!_waitingRecords.empty())
+  {
+    // A bar among them sends the orders held for it.
+    std::ranges::for_each(_heldBarOrders, collectLive);
+  }
   std::ranges::for_each(_pending_orders, collectLive);
   std::ranges::for_each(_conditional_orders, collectLive);
   std::ranges::for_each(_pendingSubmissions, collectLive, &PendingSubmission::order);
@@ -1860,7 +1861,8 @@ void SimulatedExecutor::requestCancelAll(SymbolId symbol)
   std::ranges::move(waiting, std::back_inserter(_outageBuffer));
   whileInHand(seq, [&]
               {
-                sendCancelAll(ready, std::move(unsent));
+                catchUp();
+                sendCancelAll(ready, takeUnsent(symbol, lastOrder));
                 followVenue(/*marketEvent=*/false, _clock.nowNs().raw()); });
   if (_inTurn)
   {
@@ -1868,6 +1870,28 @@ void SimulatedExecutor::requestCancelAll(SymbolId symbol)
     return;
   }
   releaseHeldRequests();
+}
+
+std::vector<Order> SimulatedExecutor::takeUnsent(SymbolId symbol, uint64_t lastOrder)
+{
+  std::vector<Order> unsent;
+  std::erase_if(_heldBarOrders, [&](const Order& order)
+                {
+                  if (order.symbol != symbol || _heldIds.at(order.id).order > lastOrder)
+                  {
+                    return false;
+                  }
+                  unsent.push_back(order);
+                  return true; });
+  for (std::optional<Order>* leg : _unsent)
+  {
+    if (*leg && (*leg)->symbol == symbol)
+    {
+      unsent.push_back(**leg);
+      leg->reset();
+    }
+  }
+  return unsent;
 }
 
 void SimulatedExecutor::sendCancelAll(const std::vector<Target>& orders,

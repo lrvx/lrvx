@@ -798,6 +798,8 @@ class SimulatedExecutor : public IOrderExecutor
   // the held ones before the simulator is brought up to it: an event on the way
   // can move its order, or already be about what it asks for.
   void hold(BufferedRequest&& request);
+  // Leaves the number before it to the submits that countAhead() puts in front.
+  uint64_t nextHeldSeq() { return _requestSeq += 2; }
   void standInLine(BufferedRequest request);
   // What `id` names with none of the held requests carried out: the order which
   // has it, or else the one that is the first to come with it.
@@ -854,6 +856,10 @@ class SimulatedExecutor : public IOrderExecutor
   // the rate limit; the cancels of a cancel-all do not.
   // `holdsId`: the order has its id already.
   void submit(Order order, bool holdsId);
+  // How many of the held requests the submit of an order that has its id goes
+  // behind. The ones about the order itself are newer: they were made while it
+  // waited for a bar.
+  size_t countAhead(OrderId id);
   // `held`: the request in case it was held without its id.
   void sendSubmit(Order order, bool holdsId, const BufferedRequest* held = nullptr);
   // Whether an event of the order with this id is being delivered and nothing
@@ -862,6 +868,10 @@ class SimulatedExecutor : public IOrderExecutor
   // `of` has the number of the order only while it is there, see isThere().
   void sendCancel(const Target& of, bool counted);
   void sendCancelAll(const std::vector<Target>& orders, std::vector<Order> cancelled = {});
+  // Takes the orders the venue has not seen out of the wait. They are part of
+  // "all orders" as far as the strategy is concerned, unless it submitted them
+  // after `lastOrder`, the `_idSerial` a cancel-all was called at.
+  std::vector<Order> takeUnsent(SymbolId symbol, uint64_t lastOrder);
   // Ends the other legs of an OCO or a bracket. The venue does it by itself,
   // so it waits for no ack and no end of an outage, and spends no token.
   void cancelLinked(std::span<const OrderId> orderIds);

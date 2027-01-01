@@ -772,6 +772,228 @@ TEST(RequestTarget, ASubmitFromAnEventInsideACancelOfAllStandsBehindIt)
                                    "ACCEPTED 7"}));
 }
 
+// A book waits behind the acceptance of 6 and brings the acceptance of 7 before
+// its prices.
+struct RequestsAheadOfABook : Desk
+{
+  explicit RequestsAheadOfABook(bool hasVenue) : Desk(OutageType::Total)
+  {
+    exec.setVenueAvailability(hasVenue ? &venue : nullptr);
+    exec.setSubmitAckLatency(10, 0);
+    at(20);
+    submit(6);
+    submit(7);
+  }
+  void cancelAll() { at(50).exec.cancelAllOrders(SYM); }
+  Trail run(std::function<void()> onSecondAcceptance)
+  {
+    return run([this]
+               { cancelAll(); }, std::move(onSecondAcceptance));
+  }
+  Trail run(std::function<void()> onFirstAcceptance, std::function<void()> onSecondAcceptance)
+  {
+    on("ACCEPTED 6", std::move(onFirstAcceptance));
+    on("ACCEPTED 7", std::move(onSecondAcceptance));
+    for (const int64_t ns : {40, 60, 80, 99})
+    {
+      at(ns).book(90.0, 101.0);
+    }
+    Trail trail = without(take(), kOnTheWay);
+    std::ranges::sort(trail);
+    return trail;
+  }
+};
+
+void withAndWithoutAVenue(const std::function<void(RequestsAheadOfABook&)>& test)
+{
+  for (const bool hasVenue : {true, false})
+  {
+    SCOPED_TRACE(hasVenue ? "venue" : "no venue");
+    RequestsAheadOfABook desk(hasVenue);
+    test(desk);
+  }
+}
+
+TEST(RequestTarget, ACancelOfAllLeavesWhatIsSubmittedWhileTheMarketComesUpToIt)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        EXPECT_EQ(desk.run([&]
+                           { desk.submit(8); }),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "ACCEPTED 8", "CANCELED 1", "CANCELED 5",
+                         "CANCELED 6", "CANCELED 7", "SUBMITTED 6", "SUBMITTED 7",
+                         "SUBMITTED 8"}));
+        EXPECT_DOUBLE_EQ(desk.left(8), 10.0);
+      });
+}
+
+TEST(RequestTarget, ACancelOfAllFollowsWhatIsReplacedWhileTheMarketComesUpToIt)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        desk.exec.setReplaceAckLatency(10, 0);
+        desk.replace(1, 2);
+        EXPECT_EQ(desk.run([] {}),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "CANCELED 2", "CANCELED 5", "CANCELED 6",
+                         "CANCELED 7", "REPLACED 1->2", "SUBMITTED 6", "SUBMITTED 7"}));
+      });
+}
+
+TEST(RequestTarget, ACancelOfAllStandsBeforeTheReplacesMadeWhileTheMarketComesUpToIt)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        EXPECT_EQ(desk.run([&]
+                           { desk.replace(1, 2); }),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "CANCELED 1", "CANCELED 5", "CANCELED 6",
+                         "CANCELED 7", "REPLACE_REJECTED 1 unknown_order", "SUBMITTED 6",
+                         "SUBMITTED 7"}));
+      });
+}
+
+// An order sent from a bar callback waits for the next open.
+TEST(RequestTarget, ACancelOfAllTakesTheUnsentOrdersThatWereThere)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        desk.at(30).inBarCallback([&]
+                                  { desk.submit(8); });
+        EXPECT_EQ(desk.run([&]
+                           { desk.inBarCallback([&]
+                                                { desk.submit(9); }); }),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "CANCELED 1", "CANCELED 5", "CANCELED 6",
+                         "CANCELED 7", "CANCELED 8", "SUBMITTED 6", "SUBMITTED 7"}));
+        EXPECT_EQ(desk.exec.heldOrderCount(), 1u);
+      });
+}
+
+// The bar comes at 45 and sends the orders held for it. The request is made at
+// 50, while the bar still waits behind the book.
+TEST(RequestTarget, ACancelAheadOfABarReachesTheOrderThatTheBarSends)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        desk.at(30).inBarCallback([&]
+                                  { desk.submit(8); });
+        EXPECT_EQ(desk.run([&]
+                           { desk.at(45).flatBar(96.0); },
+                           [&]
+                           { desk.at(50).exec.cancelOrder(8); }),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "ACCEPTED 8", "CANCELED 8", "SUBMITTED 6",
+                         "SUBMITTED 7", "SUBMITTED 8"}));
+      });
+}
+
+TEST(RequestTarget, AReplaceAheadOfABarReachesTheOrderThatTheBarSends)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        desk.at(30).inBarCallback([&]
+                                  { desk.submit(8); });
+        EXPECT_EQ(desk.run([&]
+                           { desk.at(45).flatBar(96.0); },
+                           [&]
+                           {
+                             desk.at(50);
+ desk.replace(8, 9);
+                             desk.replace(9, 10); }),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "ACCEPTED 8", "REPLACED 8->9",
+                         "REPLACED 9->10", "SUBMITTED 6", "SUBMITTED 7", "SUBMITTED 8"}));
+        EXPECT_DOUBLE_EQ(desk.left(10), 10.0);
+      });
+}
+
+TEST(RequestTarget, ACancelOfAllTakesTheOrdersThatABarAheadOfItSends)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        desk.at(30).inBarCallback([&]
+                                  { desk.submit(8); });
+        EXPECT_EQ(desk.run([&]
+                           { desk.at(45).flatBar(96.0); },
+                           [&]
+                           { desk.cancelAll(); }),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "ACCEPTED 8", "CANCELED 1", "CANCELED 5",
+                         "CANCELED 6", "CANCELED 7", "CANCELED 8", "SUBMITTED 6", "SUBMITTED 7",
+                         "SUBMITTED 8"}));
+      });
+}
+
+// The venue refuses submits when the bar comes, so they wait, and the cancels
+// of their orders wait behind them.
+TEST(RequestTarget, TheOrdersThatABarSendsIntoAnOutageStandBeforeTheirCancels)
+{
+  for (const bool all : {true, false})
+  {
+    SCOPED_TRACE(all ? "cancel of all" : "one by one");
+    RequestsAheadOfABook desk(/*hasVenue=*/true);
+    desk.venue.scheduleOutageEx(45, 20, OutageType::SubmitOnlyDown, OnOutage::HOLD);
+    desk.at(30).inBarCallback([&]
+                              {
+                                desk.submit(8);
+                                desk.submit(9); });
+    const Trail trail = desk.run([&]
+                                 { desk.at(45).flatBar(96.0); },
+                                 [&]
+                                 {
+                                   desk.at(50);
+                                   if (all)
+                                   {
+                                     desk.exec.cancelAllOrders(SYM);
+                                     return;
+                                   }
+                                   desk.cancel(9);
+                                   desk.cancel(8); });
+    for (const char* line : {"SUBMITTED 8", "SUBMITTED 9", "ACCEPTED 8", "ACCEPTED 9",
+                             "CANCELED 8", "CANCELED 9"})
+    {
+      EXPECT_EQ(countOf(trail, line), 1u) << line;
+    }
+  }
+}
+
+TEST(RequestTarget, AnOrderThatABarSendsIntoAnOutageStandsBeforeItsReplace)
+{
+  RequestsAheadOfABook desk(/*hasVenue=*/true);
+  desk.venue.scheduleOutageEx(25, 40, OutageType::SubmitOnlyDown, OnOutage::HOLD);
+  desk.at(30);
+  desk.submit(10);
+  desk.inBarCallback([&]
+                     { desk.submit(8); });
+  EXPECT_EQ(desk.run([&]
+                     { desk.at(45).flatBar(96.0); },
+                     [&]
+                     {
+                       desk.at(50);
+                       desk.replace(8, 9);
+                       desk.cancel(9); }),
+            (Trail{"ACCEPTED 10", "ACCEPTED 6", "ACCEPTED 7", "ACCEPTED 8", "CANCELED 9", "REPLACED 8->9",
+                   "SUBMITTED 10", "SUBMITTED 6", "SUBMITTED 7", "SUBMITTED 8"}));
+}
+
+TEST(RequestTarget, ACancelOfAllLeavesTheUnsentOrdersOfOtherSymbols)
+{
+  Desk desk(OutageType::Total);
+  desk.at(20).inBarCallback([&]
+                            {
+                              Order other = limit(7, Side::BUY, 10.0, 94.0);
+                              other.symbol = SYM + 1;
+                              desk.submit(6);
+                              desk.exec.submitOrder(other); });
+  desk.exec.cancelAllOrders(SYM);
+  const Trail trail = desk.take();
+  EXPECT_EQ(countOf(trail, "CANCELED 6"), 1u);
+  EXPECT_EQ(countOf(trail, "CANCELED 7"), 0u);
+  EXPECT_EQ(desk.exec.heldOrderCount(), 1u);
+}
+
 TEST(RequestTarget, ACancelOfAllFromTheEventOfAHeldRequestTakesEffectWithinTheCall)
 {
   Desk desk(OutageType::Total);
