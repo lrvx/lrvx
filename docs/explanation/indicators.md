@@ -199,6 +199,28 @@ ADX above 25 typically means there's a trend worth following. Below 20 is choppy
 
 Any bar with NaN in `high`, `low` or `close` is treated as missing, and the bar after it has no previous bar so its movement and true range are also unknown. During the DI warm-up a missing bar restarts DI and ADX warm-up from the next valid bar. Once DI has seeded, missing bars (and the bar after) leave smoothed DM/TR and DI unchanged and repeat the last `+DI`/`−DI`; during ADX warm-up that restarts the ADX seed count, and after ADX has seeded it leaves ADX unchanged and repeats the last ADX instead of writing `0`. A genuinely flat market (`sTr == 0`, no NaN) still writes `0`.
 
+### Ichimoku
+
+Four lines that show the trend. Each is the middle between the highest high and the lowest low of some number of bars, the current one included, or the mean of two such lines.
+
+```
+middle(n) = (highest high of n bars + lowest low of n bars) / 2
+
+tenkan = middle(tenkan_period)          [default: 9]
+kijun  = middle(kijun_period)           [default: 26]
+span_a = (tenkan + kijun) / 2
+span_b = middle(senkou_b_period)        [default: 52]
+```
+
+`span_a` and `span_b` are the edges of the cloud. A price above the cloud is commonly read as an uptrend, a price below it as a downtrend, and `tenkan` crossing `kijun` as a change of momentum.
+
+**The shift of the cloud.** Charts draw `span_a` and `span_b` 26 bars to the right and the close 26 bars to the left (the Chikou line). That is only drawing. Here every number is on the bar where it is known:
+
+- The cloud that a chart shows at bar `i` is `span_a[i - 26]` and `span_b[i - 26]`.
+- There is no Chikou output. At bar `i` it is the close of bar `i + 26`, so a backtest that reads it looks into the future. To get the same signal without that, compare the close with the close 26 bars ago.
+
+All four lines start on the same bar, the one where the longest of the three windows is full, and all four are NaN while a NaN is in that window. The periods can have any order, and the smallest is 1.
+
 ### CHOP
 
 *Streaming class `CHOP(period)` with `update(high, low, close)`, and batch `chop(high, low, close, period)`.*

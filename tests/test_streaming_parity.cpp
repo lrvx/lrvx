@@ -25,6 +25,7 @@
 #include "lrvx/indicator/dema.h"
 #include "lrvx/indicator/ema.h"
 #include "lrvx/indicator/hma.h"
+#include "lrvx/indicator/ichimoku.h"
 #include "lrvx/indicator/kama.h"
 #include "lrvx/indicator/kurtosis.h"
 #include "lrvx/indicator/macd.h"
@@ -286,6 +287,26 @@ TEST(StreamingParity, Aroon)
   }
 }
 
+// Ichimoku (multi-output)
+TEST(StreamingParity, Ichimoku)
+{
+  for (const auto& bars : {randomHlc(kLen, 42), withNaNs(randomHlc(kLen, 42), 9)})
+  {
+    Ichimoku a(9, 26, 52);
+    auto r = a.compute(std::span<const double>(bars.high), std::span<const double>(bars.low));
+    Ichimoku stream(9, 26, 52);
+    feedTwice(stream, bars.high.size(), [&](size_t i)
+              {
+              stream.update(bars.high[i], bars.low[i]);
+              expectSame(stream.value(), r.spanB[i], "Ichimoku.value", i);
+              expectSame(stream.tenkanValue(), r.tenkan[i], "Ichimoku.tenkan", i);
+              expectSame(stream.kijunValue(), r.kijun[i], "Ichimoku.kijun", i);
+              expectSame(stream.spanAValue(), r.spanA[i], "Ichimoku.span_a", i);
+              expectSame(stream.spanBValue(), r.spanB[i], "Ichimoku.span_b", i);
+              EXPECT_EQ(stream.ready(), std::isfinite(r.spanB[i])); });
+  }
+}
+
 TEST(StreamingParity, ParkinsonVol)
 {
   for (const auto& bars : {randomHlc(kLen, 42), withNaNs(randomHlc(kLen, 42), 9)})
@@ -391,7 +412,7 @@ TEST(StreamingParity, CoversEveryRegistryRow)
       "EMA", "SMA", "RMA", "RSI", "KAMA",
       "DEMA", "TEMA", "WMA", "HMA", "Slope", "Skewness", "Kurtosis", "ROC",
       "RollingZScore", "ShannonEntropy", "AutoCorrelation",
-      "ATR", "CCI", "CHOP", "Stochastic", "Aroon", "ParkinsonVol", "RogersSatchellVol",
+      "ATR", "CCI", "CHOP", "Stochastic", "Aroon", "Ichimoku", "ParkinsonVol", "RogersSatchellVol",
       "Correlation", "MACD", "Bollinger", "Highest", "Lowest"};
   std::vector<std::string> registry;
 #define LRVX_INDICATOR(Cls, name, Kind, Args) registry.emplace_back(#Cls);

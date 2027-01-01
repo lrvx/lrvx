@@ -31,6 +31,7 @@
 #include "lrvx/indicator/dema.h"
 #include "lrvx/indicator/ema.h"
 #include "lrvx/indicator/hma.h"
+#include "lrvx/indicator/ichimoku.h"
 #include "lrvx/indicator/kama.h"
 #include "lrvx/indicator/kurtosis.h"
 #include "lrvx/indicator/macd.h"
@@ -342,6 +343,8 @@ TEST(IndicatorStreamingCost, NoAllocationPerUpdate)
                     { return Stochastic(14, 3); });
   checkNoAllocation("Aroon", []
                     { return Aroon(25); });
+  checkNoAllocation("Ichimoku", []
+                    { return Ichimoku(9, 26, 52); });
   checkNoAllocation("ParkinsonVol", []
                     { return ParkinsonVol(20); });
   checkNoAllocation("RogersSatchellVol", []

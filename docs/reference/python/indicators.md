@@ -440,6 +440,7 @@ for v in stream:
 | `CHOP` | `lrvx.CHOP(period)` | BarInput |
 | `Stochastic` | `lrvx.Stochastic(k_period, d_period)` | BarInput |
 | `Aroon` | `lrvx.Aroon(period)` | HighLowInput |
+| `Ichimoku` | `lrvx.Ichimoku(tenkan_period, kijun_period, senkou_b_period)` | HighLowInput |
 | `ParkinsonVol` | `lrvx.ParkinsonVol(period)` | HighLowInput |
 | `RogersSatchellVol` | `lrvx.RogersSatchellVol(period)` | OhlcInput |
 | `Correlation` | `lrvx.Correlation(period)` | PairInput |

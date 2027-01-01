@@ -45,6 +45,7 @@ LRVX_INDICATOR(Stochastic,        stochastic,          BarInput,     (size_t k_p
 
 // ---- High/Low only -------------------------------------------------------
 LRVX_INDICATOR(Aroon,             aroon,               HighLowInput, (size_t period))
+LRVX_INDICATOR(Ichimoku,          ichimoku,            HighLowInput, (size_t tenkan_period, size_t kijun_period, size_t senkou_b_period))
 LRVX_INDICATOR(ParkinsonVol,      parkinson_vol,       HighLowInput, (size_t period))
 
 // ---- OHLC ---------------------------------------------------------------

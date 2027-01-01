@@ -20,6 +20,7 @@ refuse them. The rolling `vwap` window is checked the same way.
 | `EMA`, `SMA`, `RMA`, `RSI`, `DEMA`, `TEMA`, `WMA`, `ATR`, `ADX`, `CCI`, `ParkinsonVol`, `RogersSatchellVol`, `Bollinger`, `Aroon` | `period` 1 |
 | `KAMA` | `period`, `fast`, `slow` 1 |
 | `Slope` | `length` 1 |
+| `Ichimoku` | `tenkan_period`, `kijun_period`, `senkou_b_period` 1 |
 | `MACD` | `fast`, `slow`, `signal` 1 |
 | `Stochastic` | `k_period`, `d_period` 1 |
 | `HMA`, `RollingZScore`, `Correlation`, `CHOP` | `period` 2 |
