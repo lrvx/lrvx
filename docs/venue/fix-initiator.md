@@ -90,6 +90,11 @@ price of `100.25` is printed as `100.25`, not as `100.250000` and not as
 `100.24999999`; the printing runs through `lrvx::decwire`, the same code the
 venue uses on its side.
 
+`FixRoutableExecutor::replace()` sends a cancel/replace (`35=G`). The quantity
+it takes goes out as `OrderQty` (38), which in FIX is the size of the whole
+order: count what has already been executed in it. To leave 50 working on an
+order that has filled 30, pass 80.
+
 ## Logon and the sequence space
 
 The outgoing Logon (`35=A`) carries `HeartBtInt` (108) and, by default,
@@ -202,8 +207,7 @@ this side rather than as a declined capability.
 
 `FixInitiatorSidecar` persists the two counters that have to survive: the next
 outbound `34` and the next inbound `34` expected. It writes through a temporary
-file, an `fsync` and an atomic rename, with a trailing CRC32 -- the journal's
-discipline, and the same one the venue's `FixSessionSidecar` uses. A torn or
+file, an `fsync` and an atomic rename, with a trailing CRC32. A torn or
 corrupt file loads as absent, which costs a `141=Y` on the next Logon and never
 a wrong sequence space.
 
@@ -220,6 +224,10 @@ The resend log is deliberately not persisted. A ResendRequest reaching into the
 pre-restart range is answered with GapFill, the same honest signal the venue
 gives for history it no longer holds.
 
+A lrvx venue that has crashed no longer has its half of the numbers. It answers
+a Logon that continues them with a `Logout` whose `58` names `141=Y`; the next
+Logon has to set it ([what the venue keeps](perimeter.md#fix-sessions-across-a-restart)).
+
 ## Reading a lrvx venue's reports
 
 The decoder reads the fields a lrvx venue actually writes, including the ones
@@ -231,6 +239,15 @@ arrive as `ExecType::FillHeld` and `ExecType::TradeCancel` with the ids intact.
 A client that dropped them would read a hold as a plain working order and would
 never learn how it resolved. See [Matching](matching.md) for what the venue
 means by the two.
+
+`ExecutionReport` carries both names of the report: `clOrdId` (11) and
+`origClOrdId` (41). When 41 is there, it is the order, and 11 is the request the
+report answers: a replace, or a cancel sent under a `clOrdId` of its own. When
+41 is zero, 11 is the order.
+
+An identifier that is not a number in full, such as `78-DESK`, reads as zero:
+this client names its orders by number, so the order is not its own. `hasName`
+tells such a report from one that carries neither 11 nor 41.
 
 `OrderCancelReject (35=9)` decodes as its own type rather than as an execution
 report, because that is what it is: an execution report describes the state of
@@ -256,6 +273,10 @@ The router's `cancel()` carries only an `OrderId`, while FIX wants the symbol
 and side of the order being cancelled, so the executor remembers the few bytes
 of each working order and drops the entry on the terminal report. Feed inbound
 reports to `onReport()` for that to stay accurate.
+
+An order replaced through the initiator under a new `clOrdId` stays the same
+order to the executor. It keeps the `OrderId` it was submitted with, and the
+executor's own requests name it by its current `ClOrdID`.
 
 `submit()`, `cancel()` and `replace()` return what the initiator returned. With
 the primary session down, `route()` above sends the order through the backup, and

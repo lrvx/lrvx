@@ -131,8 +131,9 @@ enum class CancelReason : uint8_t
   // whose residual has already traded (a reject after a print would be a lie)
   // and by the paths that lift an order off the book and put it back -- a peg
   // reprice, an amend, a last-look restore -- when the price it returns at has
-  // no level or the pool filled in between. Appended -- the wire enum is
-  // append-only.
+  // no level or the pool filled in between. Also the residual of a stop that
+  // fired and traded while its account was at its open-order cap. Appended --
+  // the wire enum is append-only.
   BookRefused,
 };
 

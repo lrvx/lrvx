@@ -12,11 +12,14 @@
 #include "lrvx-venue/fixed_point_text.h"
 #include "lrvx/util/c_locale_number.h"
 
-#include <cctype>
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -78,7 +81,8 @@ class ControlRequest
   //
   // The same accessors also bound the value. A double past the fixed-point
   // range has no representable answer, so it is rejected at the perimeter
-  // rather than saturated into a limit nobody asked for.
+  // rather than saturated into a limit nobody asked for. So is one that rounds
+  // to zero: a zero limit means no limit, a zero size the whole position.
 
   bool doubleField(const char* k,
                    double& out) const
@@ -90,14 +94,15 @@ class ControlRequest
     }
     const std::string& s = it->second;
     char* end = nullptr;
+    errno = 0;
     const double v = lrvx::util::strtodC(s.c_str(), &end);
     if (end != s.c_str() + s.size())
     {
       return false;  // trailing text, or not a number at all
     }
-    if (!std::isfinite(v))
+    if (!std::isfinite(v) || errno == ERANGE)
     {
-      return false;  // inf / nan, however they were spelled
+      return false;  // inf / nan, however they were spelled, or 1e-400 read as 0
     }
     out = v;
     return true;
@@ -117,7 +122,25 @@ class ControlRequest
     {
       return false;
     }
-    out = D::fromDouble(v);
+    const D value = D::fromDouble(v);
+    if (value.isZero() && v != 0.0)
+    {
+      return false;
+    }
+    out = value;
+    return true;
+  }
+
+  // A size or a limit: a decimal that is not below zero.
+  template <class D>
+  bool nonNegativeField(const char* k, D& out) const
+  {
+    D value{};
+    if (!decimalField(k, value) || value.raw() < 0)
+    {
+      return false;
+    }
+    out = value;
     return true;
   }
 
@@ -153,7 +176,8 @@ class ControlRequest
                 uint64_t& out) const
   {
     auto it = fields_.find(k);
-    if (it == fields_.end() || it->second.empty() || it->second[0] == '-')
+    // strtoull skips spaces and wraps a minus sign: " -11" was account 2^64-11.
+    if (it == fields_.end() || it->second.empty() || it->second.find('-') != std::string::npos)
     {
       return false;
     }
@@ -211,6 +235,37 @@ class ControlRequest
   const CommandSink& sink_;
 };
 
+// The verbs ControlApi answers itself, each with the fields it reads. A field
+// outside its list is refused, so one added to a handler has to be added here.
+struct ControlVerb
+{
+  std::string_view name;
+  std::array<std::string_view, 9> fields;
+};
+
+inline constexpr ControlVerb kControlVerbs[] = {
+    {"listInstrument", {"symbol", "tick", "minPrice", "maxPrice"}},
+    {"halt", {"symbol", "halted"}},
+    {"session", {"symbol", "open"}},
+    {"setFundingSchedule", {"symbol", "intervalNs", "nextFundingNs"}},
+    {"setBand", {"symbol", "minPrice", "maxPrice"}},
+    {"setTriggerRef", {"symbol", "ref"}},
+    {"setStpGroup", {"symbol", "account", "group"}},
+    {"setRiskLimits",
+     {"symbol", "luldBps", "luldHaltNs", "maxOrderQty", "maxOrderNotional", "maxOpenOrders",
+      "maxPositionQty", "initialMarginBps", "maintenanceMarginBps"}},
+    {"delist", {"symbol", "delisted"}},
+    {"setAdmissionProfile",
+     {"symbol", "account", "allowedTypes", "allowedTif", "denyResting", "denyAmend", "denyCancel",
+      "denyQuote", "denyNewOrder"}},
+    {"snapshotNow", {"symbol"}},
+    {"get", {"symbol"}},
+    {"list", {}},
+    {"setAccountRiskLimits",
+     {"symbol", "account", "maxOrderQty", "maxOrderNotional", "maxOpenOrders", "maxPositionQty"}},
+    {"adjustPosition", {"symbol", "account", "qtyDelta", "entry", "reason", "note"}},
+    {"forceClosePosition", {"symbol", "account", "qty"}}};
+
 class ControlApi
 {
  public:
@@ -258,26 +313,20 @@ class ControlApi
   }
 
   // Every verb handle() answers itself. This list is what registerMethod
-  // refuses, so a built-in added to handle() has to be added here too;
-  // test_venue_control_methods walks it and fails on a name handle() does not
-  // know.
-  static constexpr std::string_view kBuiltinMethods[] = {
-      "listInstrument", "halt", "session", "setFundingSchedule",
-      "setBand", "setTriggerRef", "setStpGroup", "setRiskLimits",
-      "delist", "setAdmissionProfile", "snapshotNow", "get",
-      "list", "setAccountRiskLimits", "adjustPosition", "forceClosePosition"};
-
-  static bool isBuiltinMethod(std::string_view name)
+  // refuses; test_venue_control_methods walks it and fails on a name handle()
+  // does not know.
+  static constexpr auto kBuiltinMethods = []
   {
-    for (std::string_view v : kBuiltinMethods)
-    {
-      if (v == name)
-      {
-        return true;
-      }
-    }
-    return false;
-  }
+    std::array<std::string_view, std::size(kControlVerbs)> names{};
+    std::transform(std::begin(kControlVerbs), std::end(kControlVerbs), names.begin(),
+                   [](const ControlVerb& verb)
+                   {
+                     return verb.name;
+                   });
+    return names;
+  }();
+
+  static bool isBuiltinMethod(std::string_view name) { return builtinVerb(name) != nullptr; }
 
   // The response shapes, so a registered method answers in the same one.
   static std::string ok() { return "{\"ok\":true}"; }
@@ -292,6 +341,14 @@ class ControlApi
     }
     const ControlRequest req(f, reg_, sink_);
     const std::string method = req.text("method");
+    if (const ControlVerb* verb = builtinVerb(method))
+    {
+      // A misspelt name is a protection the caller believes was set.
+      if (const std::string* name = unknownField(*verb, f))
+      {
+        return errNaming("unknown_field", "field", *name);
+      }
+    }
 
     if (method == "listInstrument")
     {
@@ -452,7 +509,8 @@ class ControlApi
       uint64_t mmBps = 0;
       if (req.present("luldBps") || req.present("luldHaltNs"))
       {
-        if (!req.i64Field("luldBps", luldBps) || !req.i64Field("luldHaltNs", luldHaltNs))
+        if (!req.i64Field("luldBps", luldBps) || !req.i64Field("luldHaltNs", luldHaltNs) ||
+            luldBps < 0 || luldBps > (std::numeric_limits<int32_t>::max)() || luldHaltNs < 0)
         {
           return err("bad_field");
         }
@@ -462,8 +520,8 @@ class ControlApi
       }
       if (req.present("maxOrderQty") || req.present("maxOrderNotional"))
       {
-        if (!req.decimalField("maxOrderQty", r.maxOrderQty) ||
-            !req.decimalField("maxOrderNotional", r.maxOrderNotional))
+        if (!req.nonNegativeField("maxOrderQty", r.maxOrderQty) ||
+            !req.nonNegativeField("maxOrderNotional", r.maxOrderNotional))
         {
           return err("bad_field");
         }
@@ -481,7 +539,7 @@ class ControlApi
       }
       if (req.present("maxPositionQty"))
       {
-        if (!req.decimalField("maxPositionQty", r.maxPositionQty))
+        if (!req.nonNegativeField("maxPositionQty", r.maxPositionQty))
         {
           return err("bad_field");
         }
@@ -535,8 +593,8 @@ class ControlApi
       uint64_t maxOpenOrders = 0;
       if (req.present("maxOrderQty") || req.present("maxOrderNotional"))
       {
-        if (!req.decimalField("maxOrderQty", r.maxOrderQty) ||
-            !req.decimalField("maxOrderNotional", r.maxOrderNotional))
+        if (!req.nonNegativeField("maxOrderQty", r.maxOrderQty) ||
+            !req.nonNegativeField("maxOrderNotional", r.maxOrderNotional))
         {
           return err("bad_field");
         }
@@ -554,7 +612,7 @@ class ControlApi
       }
       if (req.present("maxPositionQty"))
       {
-        if (!req.decimalField("maxPositionQty", r.maxPositionQty))
+        if (!req.nonNegativeField("maxPositionQty", r.maxPositionQty))
         {
           return err("bad_field");
         }
@@ -621,26 +679,24 @@ class ControlApi
       }
       p.allowedTypes = static_cast<uint32_t>(allowedTypes);
       p.allowedTif = static_cast<uint32_t>(allowedTif);
+      static constexpr std::pair<const char*, uint8_t> kDenyFlags[] = {
+          {"denyResting", AdmissionDeny::DenyResting},
+          {"denyAmend", AdmissionDeny::DenyAmend},
+          {"denyCancel", AdmissionDeny::DenyCancel},
+          {"denyQuote", AdmissionDeny::DenyQuote},
+          {"denyNewOrder", AdmissionDeny::DenyNewOrder}};
       uint8_t deny = 0;
-      if (req.text("denyResting") == "true")
+      for (const auto& [name, bit] : kDenyFlags)
       {
-        deny |= AdmissionDeny::DenyResting;
-      }
-      if (req.text("denyAmend") == "true")
-      {
-        deny |= AdmissionDeny::DenyAmend;
-      }
-      if (req.text("denyCancel") == "true")
-      {
-        deny |= AdmissionDeny::DenyCancel;
-      }
-      if (req.text("denyQuote") == "true")
-      {
-        deny |= AdmissionDeny::DenyQuote;
-      }
-      if (req.text("denyNewOrder") == "true")
-      {
-        deny |= AdmissionDeny::DenyNewOrder;
+        bool denied = false;
+        if (req.present(name) && !req.boolField(name, denied))
+        {
+          return err("bad_field");
+        }
+        if (denied)
+        {
+          deny |= bit;
+        }
       }
       p.deny = deny;
       forward(InboundCommand{SetAdmissionProfile{sym, {}, account, p}});
@@ -681,7 +737,7 @@ class ControlApi
       if (req.present("entry"))
       {
         Price entry{};
-        if (!req.decimalField("entry", entry) || entry.raw() < 0)
+        if (!req.nonNegativeField("entry", entry))
         {
           return err("bad_field");
         }
@@ -734,7 +790,7 @@ class ControlApi
       if (req.present("qty"))
       {
         Quantity q{};
-        if (!req.decimalField("qty", q) || q.raw() < 0)
+        if (!req.nonNegativeField("qty", q))
         {
           return err("bad_field");
         }
@@ -793,10 +849,44 @@ class ControlApi
     {
       return it->second(req);
     }
-    return unknownMethod(method);
+    // An unknown verb answers with the name it did not know. A bare
+    // "unknown_method" reads the same for a typo, a registration that never ran
+    // and a request that reached the wrong process, which leaves the caller
+    // guessing which of the three it is.
+    return errNaming("unknown_method", "method", method);
   }
 
  private:
+  static const ControlVerb* builtinVerb(std::string_view name)
+  {
+    const auto* const it = std::find_if(std::begin(kControlVerbs), std::end(kControlVerbs),
+                                        [name](const ControlVerb& verb)
+                                        {
+                                          return verb.name == name;
+                                        });
+    return it == std::end(kControlVerbs) ? nullptr : it;
+  }
+
+  // The first name in alphabetical order that the verb does not read, null when
+  // it reads them all. A JSON-RPC client adds "jsonrpc" and "id".
+  static const std::string* unknownField(const ControlVerb& verb,
+                                         const ControlRequest::Fields& fields)
+  {
+    const std::string* first = nullptr;
+    // order: the smallest name wins whatever the order of the map
+    for (const auto& [name, value] : fields)
+    {
+      const bool known = name == "method" || name == "jsonrpc" || name == "id" ||
+                         (!name.empty() && std::find(verb.fields.begin(), verb.fields.end(), name) !=
+                                               verb.fields.end());
+      if (!known && (first == nullptr || name < *first))
+      {
+        first = &name;
+      }
+    }
+    return first;
+  }
+
   // The five reasons a position is corrected by hand, spelled the way the
   // enum names them. Unknown text is refused rather than mapped to Manual: an
   // operator who typed a reason this venue does not know said something the
@@ -839,13 +929,9 @@ class ControlApi
     }
   }
 
-  // An unknown verb answers with the name it did not know. A bare
-  // "unknown_method" reads the same for a typo, a registration that never ran
-  // and a request that reached the wrong process, which leaves the caller
-  // guessing which of the three it is.
-  static std::string unknownMethod(const std::string& name)
+  static std::string errNaming(const char* error, const char* key, const std::string& name)
   {
-    return std::string("{\"ok\":false,\"error\":\"unknown_method\",\"method\":\"") + echo(name) +
+    return std::string("{\"ok\":false,\"error\":\"") + error + "\",\"" + key + "\":\"" + echo(name) +
            "\"}";
   }
 
@@ -913,12 +999,59 @@ class ControlApi
     return out;
   }
 
+  // The text of an object or an array, up to the bracket that closes it. Cut at
+  // its first comma, {"symbol":1,"id":{"a":1,"symbol":2}} was a request for
+  // symbol 2.
+  static bool parseNested(const std::string& s, size_t& i, std::string& out)
+  {
+    const size_t st = i;
+    std::string closers;
+    do
+    {
+      const char c = s[i];
+      if (c == '"')
+      {
+        parseString(s, i);
+        continue;
+      }
+      if (c == '{' || c == '[')
+      {
+        closers += c == '{' ? '}' : ']';
+      }
+      else if (c == '}' || c == ']')
+      {
+        if (c != closers.back())
+        {
+          return false;
+        }
+        closers.pop_back();
+      }
+      ++i;
+    } while (!closers.empty() && i < s.size());
+    out = s.substr(st, i - st);
+    return closers.empty();
+  }
+
+  // One flat object and nothing after it. A name given twice is refused: one of
+  // the two values would be dropped, and the answer would still be ok.
   static bool parse(const std::string& s, std::unordered_map<std::string, std::string>& out)
   {
     size_t i = 0;
+    const auto isSpace = [](char c)
+    { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
     auto ws = [&]
-    { while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))){ ++i;
-} };
+    {
+      while (i < s.size() && isSpace(s[i]))
+      {
+        ++i;
+      }
+    };
+    auto closesTheRequest = [&]
+    {
+      ++i;
+      ws();
+      return i == s.size();
+    };
     ws();
     if (i >= s.size() || s[i] != '{')
     {
@@ -928,7 +1061,7 @@ class ControlApi
     ws();
     if (i < s.size() && s[i] == '}')
     {
-      return true;
+      return closesTheRequest();
     }
     while (i < s.size())
     {
@@ -950,17 +1083,24 @@ class ControlApi
       {
         val = parseString(s, i);
       }
+      else if (i < s.size() && (s[i] == '{' || s[i] == '['))
+      {
+        if (!parseNested(s, i, val))
+        {
+          return false;
+        }
+      }
       else
       {
+        // A quote ends it too: in "id":7"qty":2 the size was part of the id.
         const size_t st = i;
-        while (i < s.size() && s[i] != ',' && s[i] != '}' &&
-               !std::isspace(static_cast<unsigned char>(s[i])))
-        {
-          ++i;
-        }
+        i = std::min(s.find_first_of(",\"{}[] \t\r\n", i), s.size());
         val = s.substr(st, i - st);
       }
-      out[key] = val;
+      if (!out.emplace(key, val).second)
+      {
+        return false;
+      }
       ws();
       if (i < s.size() && s[i] == ',')
       {
@@ -969,7 +1109,7 @@ class ControlApi
       }
       if (i < s.size() && s[i] == '}')
       {
-        return true;
+        return closesTheRequest();
       }
       return false;
     }

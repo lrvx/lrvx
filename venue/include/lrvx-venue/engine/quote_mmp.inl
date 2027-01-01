@@ -33,6 +33,8 @@ void MatchingEngine<Book>::onQuote(const Quote& q)
 {
   if (q.symbol != cfg_.id)
   {
+    sink_(OrderRejected{q.bidId, q.symbol, RejectReason::UnknownSymbol, q.accountId,
+                        q.clientOrderId});
     return;
   }
   applyQuote(q, /*clOrdIdChecked=*/false);
@@ -58,6 +60,8 @@ void MatchingEngine<Book>::onQuoteLadder(const QuoteLadder& l)
 {
   if (l.symbol != cfg_.id)
   {
+    sink_(OrderRejected{l.bidIdBase, l.symbol, RejectReason::UnknownSymbol, l.accountId,
+                        l.clientOrderId});
     return;
   }
   if (clOrdIdDuplicate(l.accountId, l.clientOrderId))
@@ -70,6 +74,67 @@ void MatchingEngine<Book>::onQuoteLadder(const QuoteLadder& l)
   {
     applyQuote(engine::QuoteLadderLegs::at(l, i), /*clOrdIdChecked=*/true);
   }
+}
+
+// What is wrong with a quote whatever the book and the account look like: a leg
+// the submitter may not send, a price or a size the instrument does not take,
+// an id that is not free. onNew refuses such a leg too, but by then the quote it
+// replaces is gone.
+//
+// The size of a reduce-only leg is the position's when the position cuts it, so
+// the one the quote gave is not read then. Everything else about the leg is.
+//
+// Not here is what depends on the moment: a post-only leg that would cross, a
+// leg the position or the collateral does not cover, the open-order cap, an
+// external risk owner's answer. Those refuse one leg, and the other is quoted:
+// a maker at its position limit goes on moving the side that reduces it, and a
+// post-only quote that met the market does not leave its old prices standing.
+template <class Book>
+RejectReason MatchingEngine<Book>::quoteRefusal(const std::array<NewOrder, 2>& legs, uint8_t n)
+{
+  if (n == 2 && legs[0].id == legs[1].id)
+  {
+    return RejectReason::DuplicateOrderId;
+  }
+  int64_t luldLo = 0;
+  int64_t luldHi = 0;
+  const bool banded = !session_.auction() && luldBand(luldLo, luldHi);
+  for (uint8_t i = 0; i < n; ++i)
+  {
+    const NewOrder& leg = legs[i];
+    if (const RejectReason r = admissionGate(leg); r != RejectReason::None)
+    {
+      credit_.countAdmissionReject();
+      return r;
+    }
+    bool cut = false;
+    if (cfg_.linearPerp && leg.reduceOnly)
+    {
+      NewOrder sized = leg;
+      (void)perpRiskGate(sized);
+      cut = sized.quantity != leg.quantity;
+    }
+    if (cut && leg.lastLook && matcher_.policy() == MatchPolicy::ProRata)
+    {
+      return RejectReason::LastLookUnsupported;
+    }
+    if (const RejectReason r = cut ? priceRefusal(leg.price) : validateTerms(leg);
+        r != RejectReason::None)
+    {
+      return r;
+    }
+    // Under an id that is not free is the order this leg replaces. A stop is
+    // not one: a quote does not replace it.
+    if (stops_.contains(leg.id))
+    {
+      return RejectReason::DuplicateOrderId;
+    }
+    if (banded && (leg.side == Side::BUY ? luldHi < leg.price.raw() : leg.price.raw() < luldLo))
+    {
+      return RejectReason::LuldBreach;
+    }
+  }
+  return RejectReason::None;
 }
 
 // The quote path both commands run. `clOrdIdChecked` is true for a ladder's
@@ -119,35 +184,47 @@ void MatchingEngine<Book>::applyQuote(const Quote& q, bool clOrdIdChecked)
   // whole book by design (SessionEffect::CancelBookAfter), so there is nothing
   // left for the quote to protect. It is refused here anyway, for the same
   // reason the other two are -- the legs would be refused below.
-  if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
+  //
+  // A quote that places nothing is a cancel, and a cancel is taken in every
+  // state: a maker must be able to leave a book it cannot trade in.
+  const bool places = q.bidQty.raw() > 0 || q.askQty.raw() > 0;
+  if (const RejectReason r = places ? instrumentStateRefusal() : RejectReason::None;
+      r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
+    return;
+  }
+  // What the quote asks for, read off it once: the bid leg, then the ask
+  // leg, each carrying every field the quote carried (engine::QuoteLegs).
+  std::array<NewOrder, 2> legs;
+  const uint8_t n = engine::QuoteLegs::build(q, cfg_.id, legs);
+  if (const RejectReason r = quoteRefusal(legs, n); r != RejectReason::None)
+  {
+    sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
+    if (r == RejectReason::LuldBreach)
+    {
+      tripLuldHalt();  // as a single order out of the band does
+    }
     return;
   }
   rejectHoldsFor(q.bidId);  // a replaced quote may carry open holds
   rejectHoldsFor(q.askId);
   if (auto ro = book_.cancel(q.bidId))
   {
-    const uint64_t acct = ownerOf(q.bidId);
     releaseReservation(q.bidId);
     forgetOrder(q.bidId);
-    sink_(OrderCanceled{q.bidId, cfg_.id, CancelReason::UserRequested, acct, ro->clientOrderId,
-                        ro->leaves + ro->hidden, ro->cumQty});
+    sink_(OrderCanceled{q.bidId, cfg_.id, CancelReason::UserRequested, ro->accountId,
+                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
   }
   if (auto ro = book_.cancel(q.askId))
   {
-    const uint64_t acct = ownerOf(q.askId);
     releaseReservation(q.askId);
     forgetOrder(q.askId);
-    sink_(OrderCanceled{q.askId, cfg_.id, CancelReason::UserRequested, acct, ro->clientOrderId,
-                        ro->leaves + ro->hidden, ro->cumQty});
+    sink_(OrderCanceled{q.askId, cfg_.id, CancelReason::UserRequested, ro->accountId,
+                        ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
   }
-  // What the quote asks for, read off it once: the bid leg, then the ask
-  // leg, each carrying every field the quote carried (engine::QuoteLegs). The
-  // dedup slot was consumed above, for the quote as a whole, so neither leg
-  // asks for one of its own.
-  std::array<NewOrder, 2> legs;
-  const uint8_t n = engine::QuoteLegs::build(q, cfg_.id, legs);
+  // The dedup slot was consumed above, for the quote as a whole, so neither
+  // leg asks for one of its own.
   for (uint8_t i = 0; i < n; ++i)
   {
     onNew(legs[i], /*clOrdIdChecked=*/true);

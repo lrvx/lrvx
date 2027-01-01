@@ -57,24 +57,30 @@
  *
  * State split: the outbound side (seq counter + event log) lives in
  * SessionRegistry::AccountStream; the inbound expectation lives in
- * FixSessionHost::AccountState. Both survive a disconnect. Across a process
- * restart, the SEQUENCE COUNTERS (per-account expectedIn + outbound lastSeq)
- * can be persisted into a sidecar file written at checkpoint time
- * (FixSessionSidecar; the gateway harness hooks
- * SequencedShard::onCheckpoint) and restored on startup -- then a Logon
- * without 141=Y that continues the pre-restart sequence space WORKS. The
- * EVENT LOG is deliberately not persisted: a resend that reaches into the
- * pre-restart range is answered with SequenceReset-GapFill -- the honest
- * signal for history the venue no longer holds; full state reconciliation is
- * the snapshot path. Without a sidecar the old rule stands: the first Logon
- * after a restart must carry 141=Y or it is answered with a Logout naming
- * the reason. See docs/venue/perimeter.md.
+ * FixSessionHost::AccountState. Both survive a disconnect.
+ *
+ * Across a CLEAN STOP of the venue the sequence counters survive in a file
+ * beside the journal (FixSessionSidecar): a Logon without 141=Y that continues
+ * the old numbers works. The event log is deliberately not kept: a resend that
+ * reaches into the range before the stop is answered with
+ * SequenceReset-GapFill -- the honest signal for history the venue no longer
+ * holds; full state reconciliation is the snapshot path.
+ *
+ * After a CRASH there are no counters. Any that were written before it are
+ * older than the journal, and a venue that trusted them would ask the client to
+ * repeat messages the journal has already executed. So the first Logon has to
+ * begin at 1, with 141=Y or with 34=1; one that continues the old numbers is
+ * answered with a Logout naming the reason. Reports the client has not been
+ * sent follow the Logon. See docs/venue/perimeter.md.
  *
  * Transport: FixConnection is transport-independent -- Tcp/Tls carry one FIX
  * message per length-prefixed frame (the framing is added by the writer's
  * WriteFn), Ws carries one FIX message per WebSocket Text frame (the framing
  * is added at enqueue time via setWireWrap, matching the gateway's
  * frame-at-encode model).
+ *
+ * The gateway attaches a FIX connection to the registry held: nothing goes out
+ * before the answer to the Logon.
  */
 #pragma once
 
@@ -87,6 +93,7 @@
 #include "lrvx/util/file_io.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -96,6 +103,8 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -118,8 +127,8 @@ struct FixSessionConfig
 // mirror of the outbound seq + log living in SessionRegistry::AccountStream):
 // the expected inbound MsgSeqNum survives a disconnect so a reconnect without
 // ResetSeqNumFlag resumes the same sequence space. Across a process restart
-// it survives only through serialize()/restore() (the checkpoint sidecar,
-// FixSessionSidecar) -- see the file comment.
+// it survives only through serialize()/restore() (FixSessionSidecar) -- see
+// the file comment.
 class FixSessionHost
 {
  public:
@@ -132,6 +141,7 @@ class FixSessionHost
     std::mutex m;
     uint64_t expectedIn{1};
     bool established{false};  // a Logon completed since process start (or restored state)
+    uint64_t logons{0};       // accepted so far; the connection of the last one owns the session
   };
 
   std::shared_ptr<AccountState> stateOf(uint64_t account)
@@ -230,102 +240,344 @@ class FixSessionHost
   std::unordered_map<uint64_t, std::shared_ptr<AccountState>> states_;
 };
 
-// The FIX session sidecar: per-account sequence counters (inbound expectedIn
-// from FixSessionHost, outbound lastSeq from SessionRegistry) persisted next
-// to the shard journal as `<base>.fixsessions`. Written by the gateway
-// harness at every checkpoint boundary (SequencedShard::onCheckpoint) with
-// the journal's durability discipline -- tmp file, fsync, atomic rename --
-// and a trailing CRC32 over the whole payload (same integrity posture as a
-// journal record: a torn or corrupted sidecar loads as "absent", which
-// degrades to the old 141=Y requirement, never to a wrong sequence space).
-// The event log is NOT in the sidecar (see the file comment: pre-restart
-// ranges resend as GapFill).
+// Carries the session numbers (inbound expectedIn from FixSessionHost, outbound
+// lastSeq from SessionRegistry) from a clean stop of the venue to the next
+// start, in `<base>.fixsessions` beside the journal:
+//
+//   FixSessionSidecar sidecar(base, host, registry);  // outlives the shards
+//   sidecar.follow(shard);                            // before start()
+//   shard.start();                                    // read, deleted, applied
+//   ...
+//   gateway.stop(); shard.stop();                     // written; gateways first
+//
+// The file exists only while the venue is down after such a stop. A number is
+// consumed with every message, so numbers written at any earlier moment, at a
+// checkpoint for instance, are behind the journal, and a venue that starts from
+// them asks for a message it has already executed. For the same reason the file
+// names the last record of every journal it goes with, and is not used with any
+// other. Without usable numbers a FIX session begins anew (see the file
+// comment) and the other streams number above everything the previous run can
+// have given (SessionRegistry::startAfter). Where they begin follows the clock,
+// and `<base>.fixsessions.start` keeps it for the next start: a clock that was
+// set back would give the same numbers again.
+//
+// Several shards behind one host and registry share one sidecar: the numbers
+// are applied when the last of them has recovered and written when the last one
+// has stopped.
 class FixSessionSidecar
 {
  public:
-  static constexpr uint32_t kMagic = 0x46495853;  // "FIXS"
+  static constexpr uint32_t kMagic = 0x32584946;       // "FIX2"
+  static constexpr uint32_t kStartMagic = 0x31545253;  // "SRT1"
+  // More reports than one account gets between two starts.
+  static constexpr uint64_t kNumbersOfARun = 1'000'000'000;
+
+  FixSessionSidecar(const std::string& journalBase, FixSessionHost& host, SessionRegistry& registry)
+      : path_(pathFor(journalBase)), startPath_(path_ + ".start"), host_(host), registry_(registry)
+  {
+  }
+
+  FixSessionSidecar(const FixSessionSidecar&) = delete;
+  FixSessionSidecar& operator=(const FixSessionSidecar&) = delete;
 
   static std::string pathFor(const std::string& journalBase) { return journalBase + ".fixsessions"; }
 
-  static bool write(const std::string& path, FixSessionHost& host, SessionRegistry& registry)
+  template <class Shard>
+  void follow(Shard& shard)
+  {
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      if (!recovered_.empty())
+      {
+        throw std::logic_error("FixSessionSidecar::follow: a shard it follows has already started");
+      }
+      ++shards_;
+    }
+    shard.onRecovered([this, &shard](int64_t lastTs)
+                      { recovered({shard.symbol(), lastTs}, shard.historyDropped()); });
+    shard.onStopped([this, &shard](int64_t lastTs)
+                    { stopped({shard.symbol(), lastTs}); });
+  }
+
+  // Whether the numbers of the previous run are in force.
+  bool restored() const
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    return restored_;
+  }
+
+ private:
+  // Where the journal of one shard ends: {symbol, last record ts}.
+  using Mark = std::array<int64_t, 2>;
+
+  void recovered(const Mark& mark, bool historyDropped)
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    if (recovered_.empty())
+    {
+      take();  // before anything is accepted: from here on the file is outdated
+    }
+    recovered_.push_back(mark);
+    historyDropped_ = historyDropped_ || historyDropped;
+    if (recovered_.size() < shards_)
+    {
+      return;
+    }
+    std::sort(recovered_.begin(), recovered_.end());
+    if (unusable_.empty() && !file_.empty())
+    {
+      unusable_ = historyDropped_ ? "a damaged part of the journal was left out" : apply();
+      restored_ = unusable_.empty();
+    }
+    file_.clear();
+    if (restored_)
+    {
+      return;
+    }
+    int64_t newest = 0;
+    for (const Mark& m : recovered_)
+    {
+      newest = std::max(newest, m[1]);
+    }
+    const std::optional<uint64_t> previous = readStart();
+    const bool first = newest == 0 && unusable_.empty() && !historyDropped_ && !previous;
+    const uint64_t start = first ? 0
+                                 : std::max(static_cast<uint64_t>(std::max(wallClockNs(), newest)) / 1000,
+                                            previous.value_or(0) + kNumbersOfARun);
+    if (!writeStart(start))
+    {
+      std::fprintf(stderr,
+                   "lrvx-venue: WARN %s cannot be written: if the clock is set back, a later run "
+                   "may give the report numbers of this one again\n",
+                   startPath_.c_str());
+    }
+    if (first)
+    {
+      return;
+    }
+    registry_.startAfter(start);
+    std::fprintf(stderr,
+                 "lrvx-venue: WARN session numbers start anew, %s: a FIX client has to log on "
+                 "with ResetSeqNumFlag (141=Y)\n",
+                 unusable_.empty() ? "the previous run did not stop cleanly"
+                                   : (path_ + " is not used, " + unusable_).c_str());
+  }
+
+  void stopped(const Mark& mark)
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    // A connection that is still open consumes numbers after they are written,
+    // and commands for the shard that is gone.
+    connected_ = connected_ || registry_.connections() != 0;
+    stopped_.push_back(mark);
+    if (stopped_.size() < shards_)
+    {
+      return;
+    }
+    const char* why = connected_ ? "a client was still connected; stop the gateways first"
+                      : write()  ? nullptr
+                                 : "the file cannot be written";
+    if (why != nullptr)
+    {
+      std::fprintf(stderr, "lrvx-venue: WARN session numbers are not kept in %s: %s\n",
+                   path_.c_str(), why);
+    }
+  }
+
+  void take()
+  {
+    std::error_code ec;
+    if (!std::filesystem::exists(path_, ec) && !ec)
+    {
+      return;
+    }
+    file_ = read(path_);
+    // Synced, or a power failure brings back numbers this run has moved past.
+    if (!std::filesystem::remove(path_, ec) || !fileio::syncDirectory(directory()))
+    {
+      unusable_ = "it cannot be deleted";
+    }
+    else if (file_.empty())
+    {
+      unusable_ = "it cannot be read";
+    }
+  }
+
+  // Empty when the numbers are in force, otherwise what is wrong with the file.
+  // Body: [magic][u32 shards]{i64 symbol, i64 last record ts}..., the registry's
+  // starts, the host's numbers, the registry's numbers, [crc32 of all before it].
+  std::string apply()
+  {
+    uint32_t magic = 0;
+    uint32_t shards = 0;
+    size_t left = intactBody(file_);
+    if (left < sizeof magic + sizeof shards)
+    {
+      return "it is damaged";
+    }
+    const uint8_t* p = file_.data();
+    const auto skip = [&](size_t n)
+    {
+      p += n;
+      left -= n;
+      return n != 0;
+    };
+    std::memcpy(&magic, p, sizeof magic);
+    if (magic != kMagic)
+    {
+      return "it is of another format";
+    }
+    skip(sizeof magic);
+    std::memcpy(&shards, p, sizeof shards);
+    skip(sizeof shards);
+    const size_t marks = recovered_.size() * sizeof(Mark);
+    if (shards != recovered_.size() || left < marks ||
+        std::memcmp(p, recovered_.data(), marks) != 0)
+    {
+      return "the journal does not end where it did when the file was written";
+    }
+    skip(marks);
+    if (!skip(registry_.restoreStarts(p, left)) || !skip(host_.restore(p, left)) ||
+        !skip(registry_.restoreSeqs(p, left)))
+    {
+      return "it is damaged";
+    }
+    return {};
+  }
+
+  bool write()
   {
     std::vector<uint8_t> body;
     const uint32_t magic = kMagic;
-    body.insert(body.end(), reinterpret_cast<const uint8_t*>(&magic),
-                reinterpret_cast<const uint8_t*>(&magic) + sizeof magic);
-    host.serialize(body);
-    registry.serializeSeqs(body);
-    const uint32_t crc = lrvx::util::Crc32::compute(body.data(), body.size());
-    body.insert(body.end(), reinterpret_cast<const uint8_t*>(&crc),
-                reinterpret_cast<const uint8_t*>(&crc) + sizeof crc);
+    const uint32_t shards = static_cast<uint32_t>(stopped_.size());
+    std::sort(stopped_.begin(), stopped_.end());
+    SessionRegistry::appendBytes(body, &magic, sizeof magic);
+    SessionRegistry::appendBytes(body, &shards, sizeof shards);
+    SessionRegistry::appendBytes(body, stopped_.data(), stopped_.size() * sizeof(Mark));
+    registry_.serializeStarts(body);
+    host_.serialize(body);
+    registry_.serializeSeqs(body);
+    if (!save(path_, std::move(body)))
+    {
+      return false;
+    }
+    // A name lost here is a file that is not there: the next start does without.
+    (void)fileio::syncDirectory(directory());
+    return true;
+  }
 
+  // Where the numbers of the run before began, 0 when the file does not tell;
+  // nothing when there is no file. Body: [magic][u64 start][crc32].
+  std::optional<uint64_t> readStart() const
+  {
+    std::error_code ec;
+    if (!std::filesystem::exists(startPath_, ec) && !ec)
+    {
+      return std::nullopt;
+    }
+    const std::vector<uint8_t> file = read(startPath_);
+    uint32_t magic = 0;
+    uint64_t start = 0;
+    if (intactBody(file) != sizeof magic + sizeof start)
+    {
+      return 0;
+    }
+    std::memcpy(&magic, file.data(), sizeof magic);
+    std::memcpy(&start, file.data() + sizeof magic, sizeof start);
+    return magic == kStartMagic ? start : 0;
+  }
+
+  bool writeStart(uint64_t start) const
+  {
+    std::vector<uint8_t> body;
+    const uint32_t magic = kStartMagic;
+    SessionRegistry::appendBytes(body, &magic, sizeof magic);
+    SessionRegistry::appendBytes(body, &start, sizeof start);
+    return save(startPath_, std::move(body)) && fileio::syncDirectory(directory());
+  }
+
+  // Empty when it cannot be read.
+  static std::vector<uint8_t> read(const std::string& path)
+  {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    std::vector<uint8_t> file(ec ? 0 : static_cast<size_t>(size));
+    std::ifstream in(path, std::ios::binary);
+    if (!in.read(reinterpret_cast<char*>(file.data()), static_cast<std::streamsize>(file.size())))
+    {
+      file.clear();
+    }
+    return file;
+  }
+
+  // How much of a file save() wrote comes before its CRC32; 0 when it is damaged.
+  static size_t intactBody(const std::vector<uint8_t>& file)
+  {
+    uint32_t crc = 0;
+    if (file.size() < sizeof crc)
+    {
+      return 0;
+    }
+    const size_t body = file.size() - sizeof crc;
+    std::memcpy(&crc, file.data() + body, sizeof crc);
+    return lrvx::util::Crc32::compute(file.data(), body) == crc ? body : 0;
+  }
+
+  // `body` and its CRC32, whole or not at all. The caller syncs the directory.
+  static bool save(const std::string& path, std::vector<uint8_t> body)
+  {
+    const uint32_t crc = lrvx::util::Crc32::compute(body.data(), body.size());
+    SessionRegistry::appendBytes(body, &crc, sizeof crc);
     const std::string tmp = path + ".tmp";
     const fileio::Fd fd = fileio::openForWrite(tmp, fileio::OpenMode::Truncate);
     if (fd == fileio::kInvalidFd)
     {
       return false;
     }
-    if (!fileio::writeAll(fd, body.data(), body.size()))
-    {
-      fileio::closeFd(fd);
-      return false;
-    }
-    fileio::syncFd(fd);
+    const bool written = fileio::writeAll(fd, body.data(), body.size()) && fileio::syncFd(fd);
     fileio::closeFd(fd);
     std::error_code ec;
-    std::filesystem::rename(tmp, path, ec);
-    return !ec;
+    if (written)
+    {
+      std::filesystem::rename(tmp, path, ec);
+    }
+    if (!written || ec)
+    {
+      std::filesystem::remove(tmp, ec);
+      return false;
+    }
+    return true;
   }
 
-  // Load a sidecar into a fresh host + registry (before any connection is
-  // accepted). False = absent / torn / corrupt: nothing is applied and the
-  // session layer falls back to requiring 141=Y after the restart.
-  static bool load(const std::string& path, FixSessionHost& host, SessionRegistry& registry)
+  std::string directory() const
   {
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-    {
-      return false;
-    }
-    std::vector<uint8_t> body((std::istreambuf_iterator<char>(in)),
-                              std::istreambuf_iterator<char>());
-    if (body.size() < sizeof(uint32_t) * 2)
-    {
-      return false;
-    }
-    uint32_t crc = 0;
-    std::memcpy(&crc, body.data() + body.size() - sizeof crc, sizeof crc);
-    body.resize(body.size() - sizeof crc);
-    if (lrvx::util::Crc32::compute(body.data(), body.size()) != crc)
-    {
-      return false;
-    }
-    uint32_t magic = 0;
-    std::memcpy(&magic, body.data(), sizeof magic);
-    if (magic != kMagic)
-    {
-      return false;
-    }
-    const uint8_t* p = body.data() + sizeof magic;
-    size_t left = body.size() - sizeof magic;
-    const size_t usedHost = host.restore(p, left);
-    if (usedHost == 0)
-    {
-      return false;
-    }
-    p += usedHost;
-    left -= usedHost;
-    return registry.restoreSeqs(p, left) != 0;
+    const auto dir = std::filesystem::path(path_).parent_path();
+    return dir.empty() ? std::string(".") : dir.string();
   }
+
+  const std::string path_;
+  const std::string startPath_;
+  FixSessionHost& host_;
+  SessionRegistry& registry_;
+  mutable std::mutex m_;  // the shards of one venue may start on different threads
+  size_t shards_{0};
+  std::vector<Mark> recovered_;  // of each shard, at the start
+  std::vector<Mark> stopped_;    // and at the stop
+  std::vector<uint8_t> file_;
+  std::string unusable_;  // why the file found at the start is not used
+  bool historyDropped_{false};
+  bool restored_{false};
+  bool connected_{false};
 };
 
 // One live FIX connection. Owned by the gateway's connection loop: onFrame()
 // gates every inbound message (session-layer traffic is consumed here;
 // in-sequence application messages fall through to the normal decoder path),
 // onTick() runs the heartbeat timers on the gateway's SO_RCVTIMEO idle tick.
-// All outbound traffic goes through the SessionRegistry (seq allocation and
-// enqueue are atomic on the account-stream mutex), so the single-writer
-// contract of SessionWriter is preserved.
+// Outbound traffic goes through the SessionRegistry (seq allocation and
+// enqueue are atomic on the account-stream mutex) and names this connection's
+// own writer: once another connection has logged on for the account, this one
+// can neither answer into its socket nor move the numbers of the session.
 class FixConnection
 {
  public:
@@ -342,13 +594,16 @@ class FixConnection
   // frame here, because its registry carries fully-framed WS bytes.
   using WireWrap = std::function<std::vector<uint8_t>(const uint8_t*, size_t)>;
   // Wire-negotiated cancel-on-disconnect (Logon tag 20003): the gateway
-  // applies the value to the live session + DisconnectCanceller.
+  // applies the value to the live session.
   using CodListener = std::function<void(bool)>;
 
-  FixConnection(FixSessionHost& host, SessionRegistry& registry, uint64_t account, int64_t nowNs)
+  // `writer` is what registry.attach(..., held = true) returned for `account`.
+  FixConnection(FixSessionHost& host, SessionRegistry& registry, uint64_t account,
+                std::shared_ptr<SessionWriter> writer, int64_t nowNs)
       : cfg_(host.config()),
         registry_(registry),
         account_(account),
+        writer_(std::move(writer)),
         state_(host.stateOf(account)),
         lastInNs_(nowNs),
         lastOutNs_(nowNs)
@@ -369,7 +624,8 @@ class FixConnection
     }
     auto f = FixCodec::parseFields(msg);
     const std::string type = f.count(35) != 0 ? f[35] : std::string{};
-    if (!loggedOn_)
+    std::lock_guard<std::mutex> lk(state_->m);
+    if (logon_ == 0)
     {
       if (type != "A")
       {
@@ -377,10 +633,15 @@ class FixConnection
       }
       return onLogon(f, nowNs);
     }
+    if (logon_ != state_->logons)
+    {
+      // Another connection has logged on since. What is still in the buffers of
+      // this one is a gap over there, and the client is asked for it.
+      return Verdict::Disconnect;
+    }
     const uint64_t seq = u64(f, 34);
     const bool possDup = f.count(43) != 0 && f[43] == "Y";
 
-    std::lock_guard<std::mutex> lk(state_->m);
     if (type == "4")
     {
       // SequenceReset repairs the inbound sequence itself: handled before the
@@ -515,7 +776,7 @@ class FixConnection
   // Timer pass on the gateway idle tick. False = liveness lost, disconnect.
   bool onTick(int64_t nowNs)
   {
-    if (!loggedOn_)
+    if (!loggedOn())
     {
       return nowNs - lastInNs_ < cfg_.logonTimeoutNs;
     }
@@ -540,7 +801,7 @@ class FixConnection
     return true;
   }
 
-  bool loggedOn() const noexcept { return loggedOn_; }
+  bool loggedOn() const noexcept { return logon_ != 0; }
 
  private:
   static uint64_t u64(std::unordered_map<int, std::string>& f, int tag)
@@ -548,65 +809,68 @@ class FixConnection
     return f.count(tag) != 0 ? std::strtoull(f[tag].c_str(), nullptr, 10) : 0;
   }
 
+  // state_->m held by the caller.
   Verdict onLogon(std::unordered_map<int, std::string>& f, int64_t nowNs)
   {
     if (f.count(108) != 0)
     {
-      const long hb = std::atol(f[108].c_str());
+      const int64_t hb =
+          std::min<int64_t>(std::strtoll(f[108].c_str(), nullptr, 10), INT32_MAX);
       if (hb > 0)
       {
-        hbNs_ = static_cast<int64_t>(hb) * 1'000'000'000LL;
+        hbNs_ = hb * 1'000'000'000LL;
       }
     }
-    // Custom tag 20003 (CancelOnDisconnect=Y/N): per-session COD negotiation
-    // on the wire. Applied on any accepted Logon, before order flow exists.
-    const bool hasCod = f.count(20003) != 0;
-    const bool codOn = hasCod && f[20003] == "Y";
-    const auto applyCod = [&]
-    {
-      if (hasCod && codListener_)
-      {
-        codListener_(codOn);
-      }
-    };
     const uint64_t seq = u64(f, 34);
     const bool reset = f.count(141) != 0 && f[141] == "Y";
-    std::lock_guard<std::mutex> lk(state_->m);
+    if (!reset)
+    {
+      if (seq == 0)
+      {
+        return logout("MsgSeqNum (34) missing", nowNs);
+      }
+      if (seq < state_->expectedIn)
+      {
+        return logout("MsgSeqNum too low on Logon, expected " + std::to_string(state_->expectedIn),
+                      nowNs);
+      }
+      if (seq > state_->expectedIn && !state_->established)
+      {
+        // The numbers of the session are gone (venue restart after a crash):
+        // the counterparty still runs the old ones and continuing would corrupt
+        // both directions. Require an explicit reset.
+        return logout("session state lost (venue restart): Logon must set ResetSeqNumFlag (141=Y)",
+                      nowNs);
+      }
+    }
+    // Both directions begin at 1: asked for (141=Y), or a session new to this
+    // run, whatever its events have been numbered so far.
+    const bool restart = reset || !state_->established;
+    std::vector<std::pair<int, std::string>> reply{{108, std::to_string(hbNs_ / 1'000'000'000LL)}};
     if (reset)
     {
-      // ResetSeqNumFlag: both directions restart at 1. The outbound stream
-      // (seq counter + resend log) is cleared -- nothing from the previous
-      // sequence space may replay into the new one.
-      registry_.resetStream(account_);
-      state_->expectedIn = (seq == 0 ? 1 : seq) + 1;
-      state_->established = true;
-      loggedOn_ = true;
-      applyCod();
-      logonReply(true, nowNs);
-      return Verdict::Handled;
+      reply.emplace_back(141, "Y");
     }
-    if (seq == 0)
+    lastOutNs_ = nowNs;
+    // Before the answer: it is what tells the client the setting is in force.
+    // Custom tag 20003 (CancelOnDisconnect=Y/N): per-session COD negotiation on
+    // the wire, applied on any accepted Logon, before order flow exists.
+    if (f.count(20003) != 0 && codListener_)
     {
-      return logout("MsgSeqNum (34) missing", nowNs);
+      codListener_(f[20003] == "Y");
     }
-    if (seq < state_->expectedIn)
+    if (!registry_.logOn(writer_, restart, admin("A", reply)))
     {
-      return logout("MsgSeqNum too low on Logon, expected " + std::to_string(state_->expectedIn),
-                    nowNs);
-    }
-    if (seq > state_->expectedIn && !state_->established)
-    {
-      // In-memory session state was lost (venue restart): the counterparty
-      // still runs the old sequence space and continuing would corrupt both
-      // directions. Require an explicit reset.
-      return logout("session state lost (venue restart): Logon must set ResetSeqNumFlag (141=Y)",
-                    nowNs);
+      return Verdict::Disconnect;  // a newer connection has the account
     }
     state_->established = true;
-    loggedOn_ = true;
-    applyCod();
-    logonReply(false, nowNs);
-    if (seq == state_->expectedIn)
+    logon_ = ++state_->logons;
+    if (restart)
+    {
+      state_->expectedIn = (seq == 0 ? 1 : seq) + 1;
+      gapPending_ = false;
+    }
+    else if (seq == state_->expectedIn)
     {
       ++state_->expectedIn;
     }
@@ -652,52 +916,44 @@ class FixConnection
   // Their 35=2: replay [7=BeginSeqNo, 16=EndSeqNo] (16=0 -> everything).
   // Logged application events re-encode with PossDup + OrigSendingTime; seqs
   // absent from the log (admin traffic, trimmed history) collapse into
-  // SequenceReset-GapFill. Replay frames carry ORIGINAL seqs and bypass seq
-  // allocation (enqueueRaw).
+  // SequenceReset-GapFill. Replay frames carry ORIGINAL seqs.
   void serveResend(std::unordered_map<int, std::string>& f, int64_t nowNs)
   {
-    const uint64_t last = registry_.lastSeq(account_);
-    const uint64_t beginReq = u64(f, 7);
-    const uint64_t endReq = u64(f, 16);
-    const uint64_t begin = beginReq == 0 ? 1 : beginReq;
-    const uint64_t end = (endReq == 0 || endReq > last) ? last : endReq;
-    if (begin > end)
-    {
-      return;  // nothing in range (or nothing ever sent)
-    }
+    const uint64_t begin = std::max<uint64_t>(u64(f, 7), 1);
     const std::string now52 = FixSession::sendingTime(nowNs);
-    // Counted by the decision, before the first frame is queued: the writer
-    // thread delivers as it goes and a requester can have read the whole
-    // replay before a count taken at the end of this loop was visible.
-    registry_.noteResendServed();  // same counter as the SBE resend path
-    uint64_t cur = begin;
-    for (const auto& logged : registry_.logSlice(account_, begin, end))
-    {
-      if (logged.seq > cur)
-      {
-        gapFill(cur, logged.seq, now52);
-      }
-      const std::string m =
-          FixCodec::encode(logged.event, logged.seq, cfg_.senderCompId, cfg_.targetCompId, now52,
-                           /*possDup*/ true, FixSession::sendingTime(logged.tsNs));
-      if (!m.empty())
-      {
-        registry_.enqueueRaw(account_, toWire(m));
-      }
-      cur = logged.seq + 1;
-    }
-    if (cur <= end)
-    {
-      gapFill(cur, end + 1, now52);
-    }
+    registry_.replay(writer_, begin, u64(f, 16),
+                     [&](const std::vector<SessionRegistry::Logged>& events, uint64_t end)
+                     {
+                       Frames frames;
+                       uint64_t cur = begin;
+                       for (const auto& logged : events)
+                       {
+                         const std::string m = FixCodec::encode(
+                             logged.event, logged.seq, cfg_.senderCompId, cfg_.targetCompId, now52,
+                             /*possDup*/ true, FixSession::sendingTime(logged.tsNs), logged.text);
+                         if (m.empty())
+                         {
+                           continue;  // no FIX form: part of the gap in front of the next one
+                         }
+                         if (logged.seq > cur)
+                         {
+                           frames.push_back(gapFill(cur, logged.seq, now52));
+                         }
+                         frames.push_back(toWire(m));
+                         cur = logged.seq + 1;
+                       }
+                       if (cur <= end)
+                       {
+                         frames.push_back(gapFill(cur, end + 1, now52));
+                       }
+                       return frames; });
   }
 
-  void gapFill(uint64_t seq, uint64_t newSeq, const std::string& now52)
+  std::vector<uint8_t> gapFill(uint64_t seq, uint64_t newSeq, const std::string& now52) const
   {
-    const std::string m =
-        FixCodec::encodeAdmin("4", seq, cfg_.senderCompId, cfg_.targetCompId, now52,
-                              {{123, "Y"}, {36, std::to_string(newSeq)}}, /*possDup*/ true);
-    registry_.enqueueRaw(account_, toWire(m));
+    return toWire(FixCodec::encodeAdmin("4", seq, cfg_.senderCompId, cfg_.targetCompId, now52,
+                                        {{123, "Y"}, {36, std::to_string(newSeq)}},
+                                        /*possDup*/ true));
   }
 
   // state_->m held by the caller.
@@ -782,23 +1038,22 @@ class FixConnection
     sendAdmin("0", fields, nowNs);
   }
 
-  void logonReply(bool reset, int64_t nowNs)
-  {
-    std::vector<std::pair<int, std::string>> fields{
-        {108, std::to_string(hbNs_ / 1'000'000'000LL)}};
-    if (reset)
-    {
-      fields.emplace_back(141, "Y");
-    }
-    sendAdmin("A", fields, nowNs);
-  }
-
+  // state_->m held by the caller.
   Verdict logout(const std::string& text, int64_t nowNs)
   {
     if (!logoutSent_)
     {
       logoutSent_ = true;
-      sendAdmin("5", {{58, text}}, nowNs);
+      if (state_->established)
+      {
+        sendAdmin("5", {{58, text}}, nowNs);
+      }
+      else
+      {
+        // No session to number it in. Whatever the stream has reached, a client
+        // that is about to begin at 1 has to be able to read the reason.
+        writer_->enqueue(admin("5", {{58, text}})(1, wallClockNs()));
+      }
     }
     return Verdict::Disconnect;
   }
@@ -807,16 +1062,17 @@ class FixConnection
                  int64_t nowNs)
   {
     lastOutNs_ = nowNs;
-    return registry_.sendSequencedRaw(
-        account_,
-        [&](uint64_t seq, int64_t tsNs, std::vector<uint8_t>& out)
-        {
-          const std::string m = FixCodec::encodeAdmin(type, seq, cfg_.senderCompId,
-                                                      cfg_.targetCompId,
-                                                      FixSession::sendingTime(tsNs), fields);
-          out = toWire(m);
-          return true;
-        });
+    return registry_.sendSequencedRaw(writer_, admin(type, fields));
+  }
+
+  SessionRegistry::SequencedBuild admin(const std::string& type,
+                                        const std::vector<std::pair<int, std::string>>& fields) const
+  {
+    return [this, type, fields](uint64_t seq, int64_t tsNs)
+    {
+      return toWire(FixCodec::encodeAdmin(type, seq, cfg_.senderCompId, cfg_.targetCompId,
+                                          FixSession::sendingTime(tsNs), fields));
+    };
   }
 
   // Transport framing for a raw FIX message (see setWireWrap).
@@ -832,13 +1088,14 @@ class FixConnection
   FixSessionConfig cfg_;
   SessionRegistry& registry_;
   uint64_t account_;
+  std::shared_ptr<SessionWriter> writer_;
   std::shared_ptr<FixSessionHost::AccountState> state_;
   WireWrap wrap_;
   CodListener codListener_;
   int64_t hbNs_;
   int64_t lastInNs_;
   int64_t lastOutNs_;
-  bool loggedOn_{false};
+  uint64_t logon_{0};  // which Logon of the account this connection made; 0 = none yet
   bool logoutSent_{false};
   bool testReqPending_{false};
   int64_t testReqNs_{0};

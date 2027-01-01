@@ -191,9 +191,8 @@ MUTATIONS = [
         file=SESSION,
         old=("        if (!v.decrement && !v.cancelBid && !v.cancelAsk)\n"
              "        {\n"
-             "          cancelForStp(bidId, bAcct);\n"
-             "          cancelForStp(askId, aAcct);\n"
-             "          continue;\n"
+             "          v.cancelBid = true;\n"
+             "          v.cancelAsk = true;\n"
              "        }\n"),
         new="",
         target=RANGE,

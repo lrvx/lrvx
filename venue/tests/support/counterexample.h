@@ -145,12 +145,29 @@ inline void printCounterexample(const ShrinkReport& r)
     const InboundCommand& c = r.commands[i];
     if (const auto* o = std::get_if<NewOrder>(&c))
     {
-      std::printf("  [%zu] NewOrder id=%llu acct=%llu %s type=%d px=%lld qty=%lld tif=%d stp=%d\n", i,
+      std::printf("  [%zu] NewOrder id=%llu acct=%llu %s type=%d px=%lld qty=%lld tif=%d stp=%d", i,
                   static_cast<unsigned long long>(o->id),
                   static_cast<unsigned long long>(o->accountId),
                   o->side == Side::BUY ? "BUY" : "SELL", static_cast<int>(o->type),
                   static_cast<long long>(o->price.raw()), static_cast<long long>(o->quantity.raw()),
                   static_cast<int>(o->tif), static_cast<int>(o->stp));
+      std::printf("%s%s%s%s%s", o->lastLook ? " lastLook" : "", o->postOnly ? " postOnly" : "",
+                  o->reduceOnly ? " reduceOnly" : "", o->visibleQuantity.isZero() ? "" : " iceberg",
+                  o->triggerPrice.isZero() ? "" : " trigger");
+      if (o->ocoGroup != 0)
+      {
+        std::printf(" oco=%llu", static_cast<unsigned long long>(o->ocoGroup));
+      }
+      std::printf("\n");
+    }
+    else if (const auto* d = std::get_if<LastLookDecision>(&c))
+    {
+      std::printf("  [%zu] LastLookDecision held=%llu %s\n", i,
+                  static_cast<unsigned long long>(d->heldId), d->accept ? "accept" : "reject");
+    }
+    else if (const auto* a = std::get_if<AdminCmd>(&c))
+    {
+      std::printf("  [%zu] AdminCmd action=%d\n", i, static_cast<int>(a->action));
     }
     else if (const auto* x = std::get_if<CancelOrder>(&c))
     {

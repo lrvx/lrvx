@@ -20,6 +20,10 @@
 // The second property is the handler's exception. It runs as a thread body, so
 // an escape is std::terminate for the whole venue -- one malformed admin
 // request taking the matching engines with it.
+//
+// The third is the listener's end. A descriptor closed while the accept thread
+// is entering accept() on it can leave both threads waiting forever (macOS), so
+// the thread has to end first. The interposed close asks for that directly.
 
 #include "lrvx-venue/control_api.h"
 #include "lrvx-venue/control_plane.h"
@@ -37,11 +41,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 
 using namespace lrvx;
 using namespace lrvx::venue;
@@ -52,6 +58,7 @@ namespace
 std::mutex g_closeMutex;
 std::unordered_map<int, int> g_closeCounts;
 std::atomic<bool> g_counting{false};
+thread_local std::function<void()> t_beforeClose;  // runs once, in this thread's next close
 
 void noteClose(int fd)
 {
@@ -114,6 +121,10 @@ int connectLoopback(int port)
 extern "C" int close(int fd)
 {
   noteClose(fd);
+  if (t_beforeClose)
+  {
+    std::exchange(t_beforeClose, nullptr)();
+  }
   using CloseFn = int (*)(int);
   static CloseFn real = reinterpret_cast<CloseFn>(::dlsym(RTLD_NEXT, "close"));
   return real != nullptr ? real(fd) : -1;
@@ -236,4 +247,67 @@ TEST(VenueConnectionLifecycle, HandlerExceptionKillsOnlyItsConnection)
   EXPECT_EQ(served.load(), 1);
   ::close(client2);
   acc2.stop();
+}
+
+TEST(VenueConnectionLifecycle, NobodyAcceptsWhenTheListenerIsClosed)
+{
+  std::atomic<int> served{0};
+  SocketAcceptor acc;
+  const int port = acc.start(0, [&served](int)
+                             { served.fetch_add(1); });
+  ASSERT_GT(port, 0);
+
+  // One connection served, so the accept thread is running and waits again.
+  const int first = connectLoopback(port);
+  ASSERT_GE(first, 0);
+  for (int i = 0; i < 400 && served.load() == 0; ++i)
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_EQ(served.load(), 1);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  bool closed = false;
+  t_beforeClose = [&]
+  {
+    closed = true;
+    const int late = connectLoopback(port);  // refused where the shutdown already ended the listener
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    if (late >= 0)
+    {
+      ::close(late);
+    }
+  };
+  acc.stop();
+  t_beforeClose = nullptr;
+  ::close(first);
+
+  ASSERT_TRUE(closed) << "no close was observed; the interposition did not take";
+  EXPECT_EQ(served.load(), 1) << "the accept thread still used the descriptor being closed";
+}
+
+// The listener does not block, and some platforms hand that on to the
+// connections it accepts. A handler's read has to wait for its peer.
+TEST(VenueConnectionLifecycle, AHandlerWaitsForItsPeersFirstByte)
+{
+  std::atomic<int> got{-2};
+  SocketAcceptor acc;
+  const int port = acc.start(0, [&got](int fd)
+                             {
+                               char b = 0;
+                               got.store(static_cast<int>(::recv(fd, &b, 1, 0))); });
+  ASSERT_GT(port, 0);
+
+  const int client = connectLoopback(port);
+  ASSERT_GE(client, 0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(got.load(), -2) << "the read returned before anything was sent";
+  ASSERT_EQ(::send(client, "x", 1, 0), 1);
+  for (int i = 0; i < 400 && got.load() == -2; ++i)
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_EQ(got.load(), 1);
+  ::close(client);
+  acc.stop();
 }

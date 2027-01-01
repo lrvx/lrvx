@@ -49,53 +49,16 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
   assert(scalesValid(cfg_.priceScale, cfg_.qtyScale));
   // Wrap the user sink to observe the trade stream (last price for stops,
   // fees, MM-protection counters) and maintain per-account resting state.
+  // The matcher and the auction know an order as the book has it; one with
+  // open last-look holds is reported whole (engine::LastLook::onFill).
   emit_ = [this](const OutboundEvent& e)
   {
-    if (const auto* t = std::get_if<Trade>(&e))
+    if (const auto* x = std::get_if<OrderExecuted>(&e); x != nullptr && hasHoldsFor(x->id))
     {
-      lastPrice_ = t->price;
-      hasLast_ = true;
-      onTradeObserved(*t);
+      publishTracked(lastLook_.onFill(*x));
+      return;
     }
-    else if (const auto* x = std::get_if<OrderExecuted>(&e))
-    {
-      // Hold-aware: an order can report complete while a last-look hold on it
-      // is still pending (its held slice already left `leaves`); releasing the
-      // whole reservation here would strand the eventual accept with nothing
-      // to settle from. Cleanup is deferred to resolveHeld in that case.
-      if (x->complete && !hasHoldsFor(x->id))
-      {
-        releaseReservation(x->id);  // free any over-reserved remainder
-        forgetOrder(x->id);
-      }
-    }
-    else if (const auto* c = std::get_if<OrderCanceled>(&e))
-    {
-      // Only the matcher's own removals (self-trade prevention, a fill-time
-      // risk block) reach this branch -- every engine-side cancel path emits
-      // through sink_ and does its own cleanup. Those removals resolve the
-      // order's holds first (Matcher's resting-hold hook), so the common case
-      // has no hold left here. The guard is the belt to that brace: stripping
-      // the reservation while a hold is still open would leave the eventual
-      // accept nothing to settle from, and settlement without a reservation
-      // is exactly the path that used to mint value. Hold-aware, like the
-      // executed branch above: release only what no hold needs, and defer
-      // dropping the order until resolveHeld cleans it up.
-      if (!hasHoldsFor(c->id))
-      {
-        releaseReservation(c->id);
-        forgetOrder(c->id);
-      }
-      else
-      {
-        releaseReservationExceptHeld(c->id);
-      }
-    }
-    sink_(e);
-    if (const auto* t = std::get_if<Trade>(&e))
-    {
-      settleTrade(*t);  // move base/quote + fees; emits FeeCharged via sink_
-    }
+    publishTracked(e);
   };
 
   // Last look: the matcher hands each held fill here. lastLookWindowNs == 0
@@ -113,14 +76,10 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
     // collateral an open hold still needs. Only wired when last look is on:
     // with the window at 0 no hold can exist.
     matcher_.setRestingHoldHook(
-        [this](OrderId resting)
+        [this](OrderId resting, OrderId taker, Quantity& leaves)
         {
-          if (!hasHoldsFor(resting))
-          {
-            return false;
-          }
-          rejectHoldsFor(resting);
-          return true;  // liquidity may have been restored: the caller re-peeks
+          engine::LastLook::Sweep sweep{taker, leaves};
+          return resolveHoldsFor(resting, &sweep);
         });
   }
 
@@ -141,6 +100,56 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
     matcher_.setFillLimitDryHook([this](const RestingOrder& maker, const NewOrder& taker,
                                         Quantity want, const PositionDeltas& deltas)
                                  { return fillLimitDry(maker, taker, want, deltas); });
+  }
+}
+
+// Every trade, and every report that goes with it, leaves through here.
+template <class Book>
+void MatchingEngine<Book>::publishTracked(const OutboundEvent& e)
+{
+  if (const auto* t = std::get_if<Trade>(&e))
+  {
+    lastPrice_ = t->price;
+    hasLast_ = true;
+    onTradeObserved(*t);
+  }
+  else if (const auto* x = std::get_if<OrderExecuted>(&e))
+  {
+    // Complete means nothing of the order rests and no hold has any of it.
+    // While one does, the order is not complete and its reservation stays:
+    // an accept settles from it, and resolving the last hold cleans up.
+    if (x->complete)
+    {
+      releaseReservation(x->id);  // free any over-reserved remainder
+      forgetOrder(x->id);
+    }
+  }
+  else if (const auto* c = std::get_if<OrderCanceled>(&e))
+  {
+    // Only the matcher's own removals (self-trade prevention, a fill-time
+    // risk block) reach this branch -- every engine-side cancel path emits
+    // through sink_ and does its own cleanup. Those removals resolve the
+    // order's holds first (Matcher's resting-hold hook), so the common case
+    // has no hold left here. The guard is the belt to that brace: stripping
+    // the reservation while a hold is still open would leave the eventual
+    // accept nothing to settle from, and settlement without a reservation
+    // is exactly the path that used to mint value. Release only what no hold
+    // needs, and defer dropping the order until resolving the hold cleans it
+    // up.
+    if (!hasHoldsFor(c->id))
+    {
+      releaseReservation(c->id);
+      forgetOrder(c->id);
+    }
+    else
+    {
+      releaseReservationExceptHeld(c->id);
+    }
+  }
+  sink_(e);
+  if (const auto* t = std::get_if<Trade>(&e))
+  {
+    settleTrade(*t);  // move base/quote + fees; emits FeeCharged via sink_
   }
 }
 
@@ -300,6 +309,13 @@ void MatchingEngine<Book>::submit(const InboundCommand& cmd, SeqNanos tsNs)
       onAdjustPosition(*ap);
     }
   }
+  else if (const auto* rs = std::get_if<ReleaseSession>(&cmd))
+  {
+    if (rs->symbol == cfg_.id)
+    {
+      sessions_.release(rs->session);
+    }
+  }
   else if (std::get_if<TimeTick>(&cmd) != nullptr)
   {
     // Pure time sweep: expireHolds/expireOrders already ran above. Sequenced
@@ -312,12 +328,12 @@ void MatchingEngine<Book>::submit(const InboundCommand& cmd, SeqNanos tsNs)
   // it is dropped, and the venue carries on as if it had never been sent.
   // Snapshot-only records are supposed to land here; a new LIVE command is
   // not, and nothing but this says so.
-  static_assert(std::variant_size_v<InboundCommand> == 37,
+  static_assert(std::variant_size_v<InboundCommand> == 38,
                 "new InboundCommand alternative: give it a branch in submit(), or confirm it "
                 "is snapshot-only and handled in applySnapshotRecord");
   processOco();
-  repeg();
   mmpEnforce();
+  repeg();  // last: a peg follows the book the passes above leave
 }
 
 // Idempotent time sweep: advance engine time and resolve overdue last-look

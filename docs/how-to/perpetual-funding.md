@@ -77,6 +77,10 @@ sched.set_constant_rate(0.00005)  # fallback for missing rows
 payments = sched.tick(now_ns, [1, 2], [pos1, pos2], [mark1, mark2])
 ```
 
+`symbols`, `positions` and `mark_prices` describe the same symbols in the same
+order. When their lengths differ, `tick` raises `ValueError`
+(`std::invalid_argument` in C++) and the schedule stays where it was.
+
 `load_tape` returns `False` when the file cannot be opened and the schedule keeps
 the tape it had. The reason is then in `lrvx.last_error()`.
 

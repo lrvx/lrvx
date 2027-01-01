@@ -18,6 +18,7 @@
 #include "lrvx/connector/fix/fix_initiator.h"
 #include "lrvx/connector/fix/fix_tcp_client.h"
 #include "lrvx/connector/fix/fix_wire.h"
+#include "lrvx/execution/order_router.h"
 
 #include <gtest/gtest.h>
 #include <unistd.h>
@@ -27,6 +28,9 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <initializer_list>
+#include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -2606,4 +2610,527 @@ TEST(FixRoutableExecutor, ARouterFailsOverAndTheRefusedOrderStaysUnsent)
   out = 3;
   EXPECT_EQ(route(4, out), RoutingError::NotSent);
   EXPECT_EQ(out, 3);
+}
+
+// ---- the names of an order ---------------------------------------------------
+
+namespace
+{
+using Tags = std::vector<std::pair<int, std::string>>;
+using Working = std::map<OrderId, std::string>;
+
+struct NamesHarness : ExecutorHarness
+{
+  std::set<OrderId> submitted;
+
+  explicit NamesHarness(std::initializer_list<OrderId> ids)
+  {
+    for (const OrderId id : ids)
+    {
+      enter(id);
+    }
+  }
+
+  void send(OrderId id)
+  {
+    EXPECT_TRUE(submit(id));
+    submitted.insert(id);
+  }
+
+  // Sent and accepted. The venue numbers it 9000 above ours.
+  void enter(OrderId id)
+  {
+    send(id);
+    report(id, "0", "0");
+  }
+
+  void execution(Tags names, const char* execType, const char* ordStatus)
+  {
+    names.insert(names.end(), {{55, "1"}, {150, execType}, {39, ordStatus}});
+    initiator.onFrame(peer.admin("8", names), 0);
+  }
+
+  void canceled(Tags names) { execution(std::move(names), "4", "4"); }
+
+  void replaced(const char* orig, const char* next) { execution({{11, next}, {41, orig}}, "5", "5"); }
+
+  // The orders the executor still has, and what each is called on the wire.
+  Working working()
+  {
+    Working out;
+    for (const OrderId id : submitted)
+    {
+      if (!exec.cancel(id))
+      {
+        continue;
+      }
+      fix::Fields f = fix::parseFields(sent.back());
+      EXPECT_EQ(f[35], "F");
+      EXPECT_EQ(f[11], f[41]);
+      out[id] = f[41];
+    }
+    EXPECT_EQ(out.size(), exec.liveOrderCount());
+    return out;
+  }
+};
+}  // namespace
+
+TEST(FixRoutableExecutor, AReportIsMatchedBy41Then11Then37)
+{
+  struct Case
+  {
+    const char* name;
+    Tags names;
+    OrderId ends;  // 0 = none of them
+  };
+  const Case cases[] = {
+      {"11 is a request", {{11, "900"}, {41, "1"}}, 1},
+      {"11 is a request with the number of another order", {{11, "2"}, {41, "1"}}, 1},
+      {"11 repeats 41", {{11, "1"}, {41, "1"}}, 1},
+      {"41 alone", {{41, "1"}}, 1},
+      {"11 alone", {{11, "1"}}, 1},
+      {"41 is unknown", {{11, "1"}, {41, "777"}}, 1},
+      {"41 is not a number", {{11, "1"}, {41, "2A"}}, 1},
+      {"both are unknown", {{11, "900"}, {41, "777"}}, 0},
+      {"both are unknown, 37 is not", {{37, "9001"}, {11, "900"}, {41, "777"}}, 1},
+      {"41 and the 37 of another order", {{37, "9002"}, {41, "1"}}, 1},
+      {"11 and the 37 of another order", {{37, "9002"}, {11, "1"}}, 1},
+      {"37 alone is the venue's number before it is ours", {{37, "9001"}}, 1},
+      {"37 alone is our number", {{37, "1"}}, 1},
+      {"37 beside an unknown 11 is not our number", {{37, "1"}, {11, "900"}}, 0},
+      {"37 beside an unknown 41 is not our number", {{37, "1"}, {41, "777"}}, 0},
+      {"37 beside an empty 11 is our number", {{37, "1"}, {11, ""}}, 1},
+      {"11 only begins with our number", {{37, "555"}, {11, "1-DESK"}}, 0},
+      {"37 beside an 11 that is not a number is not our number", {{37, "1"}, {11, "DESK"}}, 0},
+      {"37 beside a 41 that is not a number is not our number", {{37, "1"}, {41, "DESK"}}, 0},
+      {"the venue's 37 beside an 11 that is not a number", {{37, "9001"}, {11, "DESK"}}, 1},
+      {"no name and no number", {}, 0},
+  };
+  const std::pair<const char*, const char*> finals[] = {{"4", "4"}, {"F", "2"}};
+  for (const Case& c : cases)
+  {
+    for (const auto& [execType, ordStatus] : finals)
+    {
+      SCOPED_TRACE(std::string(c.name) + ", 150=" + execType);
+      NamesHarness h({1, 2, 9001});
+      h.execution(c.names, execType, ordStatus);
+      Working left{{1, "1"}, {2, "2"}, {9001, "9001"}};
+      left.erase(c.ends);
+      EXPECT_EQ(h.working(), left);
+    }
+  }
+}
+
+// A report that did not come from the codec, with nothing in hasName.
+TEST(FixRoutableExecutor, AReportBuiltByHandIsMatchedTheSameWay)
+{
+  const auto built = [](uint64_t number, uint64_t clOrdId, uint64_t origClOrdId)
+  {
+    fix::ExecutionReport e;
+    e.orderId = number;
+    e.clOrdId = clOrdId;
+    e.origClOrdId = origClOrdId;
+    e.execType = fix::ExecType::Canceled;
+    return fix::InboundReport{e};
+  };
+  NamesHarness h({1, 2});
+  h.exec.onReport(built(1, 900, 0));
+  h.exec.onReport(built(1, 0, 900));
+  EXPECT_EQ(h.working(), (Working{{1, "1"}, {2, "2"}}));
+  h.exec.onReport(built(1, 0, 0));
+  EXPECT_EQ(h.working(), (Working{{2, "2"}}));
+}
+
+// 0 is how an absent name reads, so an order with that number is not the order
+// of every report without 41.
+TEST(FixRoutableExecutor, AnOrderNumberedZeroTakesNoReportOfAnother)
+{
+  NamesHarness h({0, 1});
+  h.canceled({{11, "1"}});
+  EXPECT_EQ(h.working(), (Working{{0, "0"}}));
+}
+
+TEST(FixRoutableExecutor, AnOrderReplacedTwiceEndsUnderItsLastNameAndFreesThemAll)
+{
+  const std::pair<Tags, bool> cases[] = {
+      {{{11, "3"}}, true},
+      {{{11, "900"}, {41, "3"}}, true},
+      {{{11, "900"}, {41, "1"}}, true},
+      {{{37, "9001"}, {11, "900"}}, true},
+      {{{11, "2"}}, false},
+      {{{11, "900"}, {41, "2"}}, false},
+  };
+  for (const auto& [names, ends] : cases)
+  {
+    SCOPED_TRACE(::testing::PrintToString(names));
+    NamesHarness h({1, 4});
+    h.replaced("1", "2");
+    h.replaced("2", "3");
+    EXPECT_EQ(h.working(), (Working{{1, "3"}, {4, "4"}}));
+    h.canceled(names);
+    EXPECT_EQ(h.working(), ends ? (Working{{4, "4"}}) : (Working{{1, "3"}, {4, "4"}}));
+    if (!ends)
+    {
+      continue;
+    }
+
+    // New orders under the same numbers have nothing of the old one.
+    h.send(1);
+    h.canceled({{11, "3"}});
+    h.canceled({{37, "9001"}, {11, "900"}});
+    EXPECT_EQ(h.working(), (Working{{1, "1"}, {4, "4"}}));
+    h.enter(2);
+    h.enter(3);
+    h.execution({{11, "3"}}, "F", "1");
+    EXPECT_EQ(h.working(), (Working{{1, "1"}, {2, "2"}, {3, "3"}, {4, "4"}}));
+    h.canceled({{11, "3"}});
+    EXPECT_EQ(h.working(), (Working{{1, "1"}, {2, "2"}, {4, "4"}}));
+    h.canceled({{11, "2"}});
+    EXPECT_EQ(h.working(), (Working{{1, "1"}, {4, "4"}}));
+  }
+}
+
+TEST(FixRoutableExecutor, OnlyATakenReplaceRenames)
+{
+  struct Case
+  {
+    const char* name;
+    const char* msgType;
+    Tags tags;
+    std::string goesBy;
+  };
+  for (const std::string now : {"1", "2"})
+  {
+    const Case cases[] = {
+        {"replaced", "8", {{11, "3"}, {41, now}, {150, "5"}, {39, "0"}}, "3"},
+        {"replaced, 41 is our number", "8", {{11, "3"}, {41, "1"}, {150, "5"}, {39, "0"}}, "3"},
+        {"replaced, no 41", "8", {{37, "9001"}, {11, "3"}, {150, "5"}, {39, "0"}}, "3"},
+        {"replaced, no 11", "8", {{41, now}, {150, "5"}, {39, "0"}}, now},
+        {"replaced under the same name", "8", {{11, now}, {41, now}, {150, "5"}, {39, "0"}}, now},
+        {"pending replace", "8", {{11, "3"}, {41, now}, {150, "E"}, {39, "E"}}, now},
+        {"pending cancel", "8", {{11, "3"}, {41, now}, {150, "6"}, {39, "6"}}, now},
+        {"new", "8", {{11, "3"}, {41, now}, {150, "0"}, {39, "0"}}, now},
+        {"status", "8", {{11, "3"}, {41, now}, {150, "I"}, {39, "0"}}, now},
+        {"fill", "8", {{11, "3"}, {41, now}, {150, "F"}, {39, "1"}}, now},
+        {"held fill", "8", {{11, "3"}, {41, now}, {150, "U"}, {39, "0"}}, now},
+        {"refused replace", "9", {{11, "3"}, {41, now}, {39, "0"}, {434, "2"}}, now},
+        {"refused cancel", "9", {{11, "3"}, {41, now}, {39, "0"}, {434, "1"}}, now},
+        {"refused as unknown", "9", {{11, "3"}, {41, now}, {39, "8"}, {434, "2"}}, now},
+    };
+    for (const Case& c : cases)
+    {
+      SCOPED_TRACE(std::string(c.name) + ", 41=" + now);
+      NamesHarness h({1});
+      if (now != "1")
+      {
+        h.replaced("1", now.c_str());
+      }
+      h.initiator.onFrame(h.peer.admin(c.msgType, c.tags), 0);
+      EXPECT_EQ(h.working(), (Working{{1, c.goesBy}}));
+      if (c.goesBy != "3")
+      {
+        h.canceled({{11, "3"}});
+        EXPECT_EQ(h.working(), (Working{{1, c.goesBy}}));
+      }
+      h.canceled({{11, c.goesBy}});
+      EXPECT_EQ(h.working(), Working{});
+    }
+  }
+}
+
+// While order 2 works, 2 is that order. Whichever way it ends, the name it
+// shared is still the other order's.
+TEST(FixRoutableExecutor, AnOrdersNumberComesBeforeTheNameOfAnother)
+{
+  struct Case
+  {
+    const char* name;
+    void (*endOfOrder2)(NamesHarness&);
+  };
+  const Case cases[] = {
+      {"it was there before the name",
+       [](NamesHarness& h)
+       {
+         h.enter(2);
+         h.replaced("1", "2");
+         EXPECT_EQ(h.working(), (Working{{1, "2"}, {2, "2"}}));
+         h.execution({{11, "2"}}, "F", "2");
+       }},
+      {"it was replaced and kept its number",
+       [](NamesHarness& h)
+       {
+         h.enter(2);
+         h.replaced("1", "2");
+         h.replaced("2", "2");
+         h.execution({{11, "2"}}, "F", "2");
+       }},
+      {"the venue refused it",
+       [](NamesHarness& h)
+       {
+         h.replaced("1", "2");
+         h.send(2);
+         h.execution({{11, "2"}}, "8", "8");
+       }},
+      {"it was not sent",
+       [](NamesHarness& h)
+       {
+         h.replaced("1", "2");
+         h.failWrites = 1;
+         EXPECT_FALSE(h.submit(2));
+       }},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    NamesHarness h({1});
+    c.endOfOrder2(h);
+    EXPECT_EQ(h.working(), (Working{{1, "2"}}));
+    h.canceled({{11, "2"}});
+    EXPECT_EQ(h.working(), Working{});
+  }
+}
+
+// A replace that trades at once: its fills come under the new name before any
+// report says whose name that is.
+TEST(FixRoutableExecutor, AFillUnderAnUnexplainedNameIsMatchedByTheVenuesNumber)
+{
+  const Tags unexplained{{37, "9001"}, {11, "5"}};
+  const Tags explained{{37, "9001"}, {11, "5"}, {41, "1"}};
+  {
+    SCOPED_TRACE("filled whole");
+    NamesHarness h({1, 2});
+    h.execution(unexplained, "F", "2");
+    EXPECT_EQ(h.working(), (Working{{2, "2"}}));
+    h.execution(explained, "5", "5");
+    EXPECT_EQ(h.working(), (Working{{2, "2"}}));
+  }
+  {
+    SCOPED_TRACE("filled in part");
+    NamesHarness h({1, 2});
+    h.execution(unexplained, "F", "1");
+    EXPECT_EQ(h.working(), (Working{{1, "1"}, {2, "2"}}));
+    h.execution(explained, "5", "5");
+    EXPECT_EQ(h.working(), (Working{{1, "5"}, {2, "2"}}));
+    h.execution({{11, "5"}}, "F", "2");
+    EXPECT_EQ(h.working(), (Working{{2, "2"}}));
+  }
+  {
+    SCOPED_TRACE("no report has given the order this number");
+    NamesHarness h({2});
+    h.send(1);
+    h.execution(unexplained, "F", "2");
+    EXPECT_EQ(h.working(), (Working{{1, "1"}, {2, "2"}}));
+    h.execution({{37, "9001"}, {11, "1"}}, "F", "1");
+    h.execution(unexplained, "F", "2");
+    EXPECT_EQ(h.working(), (Working{{2, "2"}}));
+  }
+  {
+    SCOPED_TRACE("the venue numbers the replaced order anew");
+    NamesHarness h({1, 2});
+    h.execution({{37, "9101"}, {11, "5"}, {41, "1"}}, "5", "5");
+    h.execution({{37, "9101"}, {11, "6"}}, "F", "2");
+    EXPECT_EQ(h.working(), (Working{{2, "2"}}));
+  }
+}
+
+TEST(FixRoutableExecutor, AVenueNumberThatIsNotWhollyANumberMatchesNothing)
+{
+  const Working all{{1, "1"}, {2, "2"}, {12, "12"}};
+  for (const char* number :
+       {"12AB", "12CD", "12EF", "12.0", "12 ", " 12", "+12", "012X", "AB12", "", "18446744073709551628"})
+  {
+    SCOPED_TRACE(number);
+    NamesHarness h({12});
+    h.send(1);
+    h.send(2);
+    h.execution({{37, "12AB"}, {11, "1"}}, "0", "0");
+    h.execution({{37, "12CD"}, {11, "2"}}, "0", "0");
+    h.canceled({{37, number}, {11, "900"}});
+    EXPECT_EQ(h.working(), all);
+    h.canceled({{37, number}});
+    EXPECT_EQ(h.working(), all);
+    h.canceled({{37, number}, {11, "1"}});
+    EXPECT_EQ(h.working(), (Working{{2, "2"}, {12, "12"}}));
+  }
+}
+
+TEST(FixRoutableExecutor, AnOrderRenamedBackGoesByItsNumberAlone)
+{
+  NamesHarness h({1, 4});
+  h.replaced("1", "2");
+  h.replaced("2", "1");
+  h.canceled({{11, "2"}});
+  EXPECT_EQ(h.working(), (Working{{1, "1"}, {4, "4"}}));
+  h.replaced("1", "2");
+  EXPECT_EQ(h.working(), (Working{{1, "2"}, {4, "4"}}));
+  h.replaced("2", "1");
+  h.canceled({{11, "1"}});
+  EXPECT_EQ(h.working(), (Working{{4, "4"}}));
+}
+
+TEST(FixRoutableExecutor, AnOrderSentAgainUnderItsNumberHasNoneOfTheOldNames)
+{
+  NamesHarness h({1});
+  h.replaced("1", "2");
+  h.send(1);
+  EXPECT_EQ(h.working(), (Working{{1, "1"}}));
+  h.canceled({{11, "2"}});
+  h.canceled({{37, "9001"}, {11, "900"}});
+  EXPECT_EQ(h.working(), (Working{{1, "1"}}));
+}
+
+TEST(FixRoutableExecutor, RequestsAreTheSameBytesButForTheCurrentName)
+{
+  using Texts = std::vector<std::string>;
+  const auto requests = [](const char* name)
+  {
+    ExecutorHarness h;
+    EXPECT_TRUE(h.submit(1));
+    if (name != nullptr)
+    {
+      h.initiator.onFrame(h.peer.admin("8", {{11, name}, {41, "1"}, {150, "5"}, {39, "0"}}), 0);
+    }
+    const size_t from = h.sent.size();
+    EXPECT_TRUE(h.exec.cancel(1));
+    EXPECT_TRUE(h.exec.replace(1, Price::fromDouble(99.5).raw(), Quantity::fromDouble(3).raw()));
+    EXPECT_TRUE(h.exec.cancel(1));
+    Texts out(h.sent.begin() + static_cast<std::ptrdiff_t>(from), h.sent.end());
+    for (std::string& m : out)
+    {
+      std::replace(m.begin(), m.end(), fix::kSoh, '|');
+    }
+    return out;
+  };
+  const Texts underItsNumber{
+      "8=FIX.4.4|9=79|35=F|34=3|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
+      "41=1|11=1|55=1|54=1|38=5|10=077|",
+      "8=FIX.4.4|9=92|35=G|34=4|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
+      "41=1|11=1|55=1|54=1|38=3|40=2|44=99.5|10=151|",
+      "8=FIX.4.4|9=79|35=F|34=5|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
+      "41=1|11=1|55=1|54=1|38=3|10=077|",
+  };
+  const Texts underSeven{
+      "8=FIX.4.4|9=79|35=F|34=3|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
+      "41=7|11=7|55=1|54=1|38=5|10=089|",
+      "8=FIX.4.4|9=92|35=G|34=4|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
+      "41=7|11=7|55=1|54=1|38=3|40=2|44=99.5|10=163|",
+      "8=FIX.4.4|9=79|35=F|34=5|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
+      "41=7|11=7|55=1|54=1|38=3|10=089|",
+  };
+  EXPECT_EQ(requests(nullptr), underItsNumber);
+  EXPECT_EQ(requests("1"), underItsNumber);
+  EXPECT_EQ(requests("7"), underSeven);
+}
+
+// The replay of the first of two replaces, under the number it had and, as a
+// PossResend, under one of its own.
+TEST(FixRoutableExecutor, ARepeatedReplacedReportLeavesTheOrderFindable)
+{
+  const Tags finals[] = {
+      {{37, "9001"}, {11, "3"}},
+      {{11, "900"}, {41, "1"}},
+      {{37, "9001"}, {11, "900"}, {41, "3"}},
+  };
+  const Tags first{{37, "9001"}, {11, "2"}, {41, "1"}, {150, "5"}, {39, "0"}};
+  const Tags second{{37, "9001"}, {11, "3"}, {41, "2"}, {150, "5"}, {39, "0"}};
+  for (const bool sameNumber : {true, false})
+  {
+    for (const Tags& last : finals)
+    {
+      SCOPED_TRACE(::testing::PrintToString(last) + (sameNumber ? ", 43=Y" : ", 97=Y"));
+      NamesHarness h({1, 4});
+      const uint64_t seq = h.peer.seq;
+      h.initiator.onFrame(h.peer.admin("8", first), 0);
+      h.initiator.onFrame(h.peer.admin("8", second), 0);
+      ASSERT_EQ(h.working(), (Working{{1, "3"}, {4, "4"}}));
+      if (sameNumber)
+      {
+        h.initiator.onFrame(h.peer.admin("8", first, seq, /*possDup*/ true), 0);
+        EXPECT_EQ(h.working(), (Working{{1, "3"}, {4, "4"}}));
+      }
+      else
+      {
+        Tags resent = first;
+        resent.emplace_back(97, "Y");
+        h.initiator.onFrame(h.peer.admin("8", resent), 0);
+        EXPECT_EQ(h.exec.liveOrderCount(), 2u);
+      }
+      h.canceled(last);
+      EXPECT_EQ(h.working(), (Working{{4, "4"}}));
+
+      h.send(1);
+      for (const char* name : {"2", "3", "900"})
+      {
+        h.canceled({{37, "9001"}, {11, name}});
+      }
+      EXPECT_EQ(h.working(), (Working{{1, "1"}, {4, "4"}}));
+    }
+  }
+}
+
+// 37, 11 and 41 are read whole or not at all.
+TEST(FixClientCodec, AnIdentifierThatIsNotWhollyANumberReadsAsZero)
+{
+  const std::pair<const char*, uint64_t> cases[] = {
+      {nullptr, 0},
+      {"77", 77},
+      {"18446744073709551615", UINT64_MAX},
+      {"18446744073709551616", 0},
+      {"12AB", 0},
+      {"AB12", 0},
+      {"12.0", 0},
+      {"12 ", 0},
+      {" 12", 0},
+      {"+12", 0},
+      {"-12", 0},
+      {"", 0},
+  };
+  const auto read = [](const char* type, const std::vector<std::pair<int, std::string>>& tags)
+  {
+    return *fix::ClientCodec::decode(
+        fix::encodeAdmin(type, 2, "VENUE", "CLIENT", fix::sendingTime(0), tags));
+  };
+  for (const auto& [text, value] : cases)
+  {
+    SCOPED_TRACE(text == nullptr ? "absent" : text);
+    for (const int tag : {37, 11, 41})
+    {
+      SCOPED_TRACE(tag);
+      std::vector<std::pair<int, std::string>> tags{{150, "5"}, {39, "0"}};
+      for (const int other : {37, 11, 41})
+      {
+        if (other != tag)
+        {
+          tags.emplace_back(other, std::to_string(other));
+        }
+        else if (text != nullptr)
+        {
+          tags.emplace_back(tag, text);
+        }
+      }
+      const auto of = [&](int asked) -> uint64_t
+      { return asked == tag ? value : static_cast<uint64_t>(asked); };
+      const auto e = std::get<fix::ExecutionReport>(read("8", tags));
+      EXPECT_EQ(e.orderId, of(37));
+      EXPECT_EQ(e.clOrdId, of(11));
+      EXPECT_EQ(e.origClOrdId, of(41));
+      EXPECT_EQ(e.execType, fix::ExecType::Replaced);
+      EXPECT_TRUE(e.hasName);
+      const auto refused = std::get<fix::CancelReject>(read("9", tags));
+      EXPECT_EQ(refused.orderId, of(37));
+      EXPECT_EQ(refused.clOrdId, of(11));
+      EXPECT_EQ(refused.origClOrdId, of(41));
+    }
+    for (const int tag : {11, 41})
+    {
+      SCOPED_TRACE(tag);
+      std::vector<std::pair<int, std::string>> tags{{37, "1"}, {150, "5"}, {39, "0"}};
+      if (text != nullptr)
+      {
+        tags.emplace_back(tag, text);
+      }
+      EXPECT_EQ(std::get<fix::ExecutionReport>(read("8", tags)).hasName,
+                text != nullptr && *text != '\0');
+    }
+  }
 }

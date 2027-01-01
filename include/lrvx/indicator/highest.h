@@ -74,6 +74,11 @@ class RollingExtremeKernel
     return _slots[_head].value;
   }
 
+  // How many steps ago the value step() just gave came in, 0 for the current
+  // input. Of equal values the latest counts. Meaningful only after a step()
+  // that did not return NaN.
+  size_t stepsAgo() const noexcept { return static_cast<size_t>(_seen - 1 - _slots[_head].index); }
+
   void reset()
   {
     _head = 0;

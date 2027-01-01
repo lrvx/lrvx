@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -150,12 +151,16 @@ int main(int argc, char** argv)
   {
     r = replayWindow<MatchingBook>(cfg, snapshot, segments, q);
   }
-  catch (const JournalFormatError& e)
+  catch (const std::runtime_error& e)
   {
     // Not softened into a partial answer. A short history that looks complete
     // is the one outcome a dispute cannot survive.
     std::fprintf(stderr, "refused: %s\n", e.what());
     return 3;
+  }
+  if (!r.tornTail.empty())
+  {
+    std::fprintf(stderr, "note: %s\n", r.tornTail.c_str());
   }
 
   std::printf("# records replayed: %llu\n", static_cast<unsigned long long>(r.recordsReplayed));

@@ -24,6 +24,7 @@
 #include "lrvx/book/resting_order.h"
 
 #include <functional>
+#include <iterator>
 #include <list>
 #include <map>
 #include <optional>
@@ -59,10 +60,22 @@ class MatchingBook
   // Every price has a place on a map.
   bool canRest(Price) const noexcept { return true; }
 
+  // Every price has a level here, the limit included. See LadderBook::farthest.
+  Price farthest(Side, Price limit) const noexcept { return limit; }
+
   const RestingOrder* find(OrderId id) const
   {
     auto it = index_.find(id);
     return it == index_.end() ? nullptr : &*it->second.pos;
+  }
+
+  // Give a resting order another clientOrderId, keeping FIFO position.
+  void rename(OrderId id, uint64_t clientOrderId)
+  {
+    if (auto it = index_.find(id); it != index_.end())
+    {
+      it->second.pos->clientOrderId = clientOrderId;
+    }
   }
 
   // In-place leaves reduction (keeps FIFO position). Caller guarantees
@@ -100,6 +113,16 @@ class MatchingBook
       o.hidden = newTotal - o.leaves;
     }
     return true;
+  }
+
+  // Count a fill on an order whose size does not change here: the quantity
+  // left it earlier, or never rested. Nothing happens when it does not rest.
+  void addFilled(OrderId id, Quantity by)
+  {
+    if (auto it = index_.find(id); it != index_.end())
+    {
+      it->second.pos->cumQty += by;
+    }
   }
 
   // Reduce an order (by id) by `by`, with iceberg refill+requeue when its peak
@@ -284,6 +307,28 @@ class MatchingBook
     return lst.empty() ? nullptr : &asks_.begin()->second.front();
   }
 
+  const RestingOrder* peekBest(Side restingSide) const noexcept
+  {
+    if (restingSide == Side::BUY)
+    {
+      return bids_.empty() ? nullptr : &bids_.begin()->second.front();
+    }
+    return asks_.empty() ? nullptr : &asks_.begin()->second.front();
+  }
+
+  // The order behind `id` for a sweep of its side: the next in its queue, else
+  // the head of the next level. Null when it is the last one, or does not rest.
+  const RestingOrder* orderAfter(OrderId id) const
+  {
+    const auto it = index_.find(id);
+    if (it == index_.end())
+    {
+      return nullptr;
+    }
+    return it->second.side == Side::BUY ? orderAfter(bids_, it->second)
+                                        : orderAfter(asks_, it->second);
+  }
+
   // Reduce the best head by `by`; drop it (and its level) when depleted.
   void fillBest(Side restingSide, Quantity by)
   {
@@ -315,21 +360,24 @@ class MatchingBook
     return asks_.begin()->first;
   }
 
+  // The best price of `side` as if the order `id` were not there.
+  std::optional<Price> bestWithout(Side side, OrderId id) const noexcept
+  {
+    return side == Side::BUY ? bestWithout(bids_, id) : bestWithout(asks_, id);
+  }
+
   // Total resting quantity a taker of `takerSide` could sweep at prices that
-  // cross `limit` (or the whole opposite side when `isMarket`). Used for the
-  // FOK all-or-none precheck.
+  // cross `limit` (or the whole opposite side when `isMarket`). It decides an
+  // all-or-none order that no limit and no self-trade prevention applies to.
   Quantity availableWithin(Side takerSide, Price limit, bool isMarket) const
   {
     return availableWithinExcl(takerSide, limit, isMarket, [](const RestingOrder&)
                                { return false; });
   }
 
-  // availableWithin, skipping makers for which skip(order) is true. An STP-aware
-  // FOK precheck uses this: same-STP-scope liquidity can never fill the taker (it
-  // is canceled/decremented, not traded), so it must not count toward "can this
-  // order fully fill" -- otherwise a FOK+STP rests instead of being killed. The
-  // predicate sees the whole resting order so non-firm (last-look) liquidity can
-  // be excluded the same way.
+  // availableWithin, skipping makers for which skip(order) is true. The predicate
+  // sees every resting order of the crossing range, whole: that is how the matcher
+  // looks for depth that is not firm (last look).
   template <class Skip>
   Quantity availableWithinExcl(Side takerSide, Price limit, bool isMarket, Skip skip) const
   {
@@ -378,6 +426,31 @@ class MatchingBook
     Price price{};
     std::list<RestingOrder>::iterator pos{};
   };
+
+  template <class Map>
+  static std::optional<Price> bestWithout(const Map& m, OrderId id) noexcept
+  {
+    for (const auto& [px, lst] : m)
+    {
+      if (lst.size() > 1 || lst.front().id != id)
+      {
+        return px;
+      }
+    }
+    return std::nullopt;
+  }
+
+  template <class Map>
+  static const RestingOrder* orderAfter(const Map& m, const Loc& loc)
+  {
+    const auto lvl = m.find(loc.price);
+    if (const auto next = std::next(loc.pos); next != lvl->second.end())
+    {
+      return &*next;
+    }
+    const auto behind = std::next(lvl);
+    return behind == m.end() ? nullptr : &behind->second.front();
+  }
 
   template <class Map>
   void fillFront(Map& m, Quantity by)

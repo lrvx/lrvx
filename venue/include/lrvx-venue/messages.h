@@ -147,6 +147,15 @@ constexpr bool inRange(TriggerRef r) noexcept
   return false;
 }
 
+// An order can be tied to the connection that placed it: `session` on NewOrder,
+// Quote and QuoteLadder. The engine keeps the number for as long as the order
+// lives, or until a ReleaseSession names it, and a MassCancel that names it
+// takes down that connection's orders and no others. The gateways number the
+// connections and fill it in where cancel-on-disconnect is on. Numbers are not
+// unique across restarts, so a recovered venue first cancels what still carries
+// one (SequencedShard::start), with this value: every session.
+inline constexpr uint32_t kEverySession = UINT32_MAX;
+
 struct NewOrder
 {
   OrderId id{};
@@ -163,7 +172,8 @@ struct NewOrder
   TimeInForce tif{TimeInForce::GTC};
   bool postOnly{false};
   STPMode stp{STPMode::None};
-  uint8_t pad1_[5]{};  // explicit alignment padding
+  uint8_t pad1_[1]{};   // explicit alignment padding
+  uint32_t session{0};  // the connection whose end cancels it (see kEverySession), 0 = none
   uint64_t accountId{0};
   uint64_t clientOrderId{0};
   Quantity visibleQuantity{};  // iceberg display size; 0 or >= quantity = fully visible
@@ -179,33 +189,74 @@ struct NewOrder
   int64_t pegOffsetRaw{0};     // signed price offset from the peg reference (raw ticks)
 };
 
+// What the id of a cancel or an amend is. The zero is the venue's own number.
+// FIX names an order by the ClOrdID of the last request accepted on it
+// (OrigClOrdID, tag 41); the number it was entered under works there as well.
+enum class OrderRef : uint8_t
+{
+  VenueId = 0,
+  ClientName = 1,
+};
+
 struct CancelOrder
 {
   OrderId id{};
   SymbolId symbol{};
   uint8_t pad0_[4]{};  // explicit alignment padding
   uint64_t accountId{0};
+  OrderRef idIs{OrderRef::VenueId};
+  uint8_t pad1_[7]{};  // explicit alignment padding, tail
+  // What the client calls this request (FIX 11), 0 when it gave no name. It
+  // comes back on the answer and never becomes a name of the order.
+  uint64_t clientOrderId{0};
+};
+
+// What the quantity of an amend counts. FIX names the whole order, executed
+// part included (OrderQty, tag 38); the other protocols name what is left.
+// Only the engine knows how much has been executed by the time the amend is
+// applied, so the message carries the meaning and the engine subtracts.
+enum class AmendQty : uint32_t
+{
+  Remaining = 0,
+  WholeOrder = 1,
 };
 
 struct ModifyOrder  // cancel/replace
 {
   OrderId id{};
   SymbolId symbol{};
-  uint8_t pad0_[4]{};  // explicit alignment padding
-  Price newPrice{};    // raw 0 = keep current price
-  // New leaves target. On an iceberg this is the TOTAL remaining -- displayed
-  // peak plus hidden reserve -- which is the same number an execution report
-  // gives as that order's leavesQty. The peak itself is preserved across the
-  // amend; there is no way to change it without a fresh order.
+  AmendQty qtyMeans{AmendQty::Remaining};  // was padding: 0 in every older journal
+  Price newPrice{};                        // raw 0 = keep current price
+  // New leaves target, or the new size of the whole order (see qtyMeans). On
+  // an iceberg the leaves are the TOTAL remaining -- displayed peak plus
+  // hidden reserve -- which is the same number an execution report gives as
+  // that order's leavesQty. The peak itself is preserved across the amend;
+  // there is no way to change it without a fresh order.
   Quantity newQty{};
   uint64_t accountId{0};
+  // The clientOrderId the order goes by once the amend is accepted. 0 keeps the
+  // one it has, which is what every protocol but FIX does.
+  uint64_t newClientOrderId{0};
+  OrderRef idIs{OrderRef::VenueId};
+  uint8_t pad1_[7]{};  // explicit alignment padding, tail
 };
 
-struct MassCancel  // cancel every resting order of an account (MM cancel-all)
+// Cancel every order of an account, waiting stops included (MM cancel-all). With
+// a `session`, cancel that session's orders instead, whatever account each was
+// placed for: `accountId` is then not looked at.
+struct MassCancel
 {
   uint64_t accountId{};
   SymbolId symbol{};
-  uint8_t pad0_[4]{};  // explicit alignment padding, tail
+  uint32_t session{0};
+};
+
+// A connection turned cancel-on-disconnect off: the orders it has on this
+// instrument stay when it ends. They are tied to no connection from here on.
+struct ReleaseSession
+{
+  SymbolId symbol{};
+  uint32_t session{0};
 };
 
 struct Quote  // two-sided market-maker quote (replace prior quote on this symbol)
@@ -213,7 +264,7 @@ struct Quote  // two-sided market-maker quote (replace prior quote on this symbo
   OrderId bidId{};
   OrderId askId{};
   SymbolId symbol{};
-  uint8_t pad0_[4]{};  // explicit alignment padding
+  uint32_t session{0};  // see kEverySession
   Price bidPrice{};
   Quantity bidQty{};  // 0 = no bid side
   Price askPrice{};
@@ -308,7 +359,8 @@ struct QuoteLadder
   bool postOnly{false};
   bool reduceOnly{false};
   TimeInForce tif{TimeInForce::GTC};
-  uint8_t pad0_[6]{};  // explicit alignment padding
+  uint8_t pad0_[2]{};   // explicit alignment padding
+  uint32_t session{0};  // see kEverySession
   QuoteLadderLevel level[kQuoteLadderLevels]{};
 };
 
@@ -692,13 +744,15 @@ struct RestoreOrder  // one resting book order, applied straight to the TAIL of 
   Price price{};
   Quantity leaves{};  // displayed peak
   Side side{};
-  uint8_t pad0_[4]{};  // explicit alignment padding
-  Quantity hidden{};   // iceberg reserve (0 = none)
-  Quantity peak{};     // iceberg display size (0 = non-iceberg)
+  uint32_t session{0};  // see kEverySession
+  Quantity hidden{};    // iceberg reserve (0 = none)
+  Quantity peak{};      // iceberg display size (0 = non-iceberg)
   bool lastLook{false};
   bool reduceOnly{false};
-  bool postOnly{false};  // may never take, including after an amend
-  uint8_t pad1_[5]{};    // explicit alignment padding
+  bool postOnly{false};       // may never take, including after an amend
+  bool renamed{false};        // an amend gave it the clientOrderId below (engine/order_names.h)
+  bool auctionMarket{false};  // a market order waiting for the uncross; `price` is not its own
+  uint8_t pad1_[3]{};         // explicit alignment padding
   // The identifier the submitter gave the order. The resting record carries
   // it now (see RestingOrder), so this is the real value and not a placeholder
   // -- a restored order reports under the same name its submitter chose.
@@ -748,7 +802,7 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   OrderId taker{};
   uint64_t takerAccount{};
   Side takerSide{};
-  uint8_t pad0_[4]{};  // explicit alignment padding
+  uint32_t takerSession{0};  // see kEverySession
   OrderId maker{};
   uint64_t makerAccount{};
   Price price{};
@@ -756,17 +810,27 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   SeqNanos deadline{};
   TimeInForce takerTif{TimeInForce::GTC};
   OrderType takerType{OrderType::LIMIT};
-  uint8_t pad1_[6]{};  // explicit alignment padding
+  uint8_t pad1_[2]{};  // explicit alignment padding
+  uint32_t makerSession{0};
   Price takerPrice{};
   SeqNanos takerExpiryNs{};
   bool makerReduceOnly{false};
   bool takerReduceOnly{false};
-  // Whether the maker is in the engine's live-order tracking maps. Normally
-  // true (a held maker stays tracked even fully off the book), but an
-  // STP-cancel can legally remove a maker while its hold stays open -- the
-  // write side records the live truth instead of re-deriving it.
+  // Whether the maker is in the engine's live-order tracking maps. A held maker
+  // stays there even fully off the book, and whatever removes an order resolves
+  // its holds first, so this is true for every hold the engine opens.
   bool makerTracked{true};
-  uint8_t pad2_[5]{};  // explicit alignment padding
+  // The same for the taker. One that never rested is not tracked; one held whole
+  // after an amend is.
+  bool takerTracked{false};
+  // Whether an amend gave the leg the clientOrderId below: a leg held out of
+  // the book whole has no RestoreOrder to say so.
+  bool makerRenamed{false};
+  bool takerRenamed{false};
+  // What else a leg was sent with, for one that is held out of the book whole
+  // and has no RestoreOrder to say so.
+  bool makerPostOnly{false};
+  bool takerLastLook{false};
   // Reference when the hold was taken; the move that last look is about is
   // measured from here. Appended -- the record grows, and this module has not
   // shipped.
@@ -775,8 +839,8 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   // after a restart reports under the names they chose.
   uint64_t makerClientOrderId{0};
   uint64_t takerClientOrderId{0};
-  // Each leg's CONFIRMED cumulative fill as of the moment this hold
-  // was taken (mirrors Held::makerCumQtyAtHold/takerCumQtyAtHold). Needed so
+  // Each leg's CONFIRMED cumulative fill as of the moment the snapshot was
+  // written (mirrors Held::makerCumQtyAtHold/takerCumQtyAtHold). Needed so
   // a hold that resolves after a restart reports the same FIX 14 (CumQty) it
   // would have without the restart, on both the reject-restore path
   // (rebuilding a maker/taker that left the book entirely) and FillRejected
@@ -784,6 +848,14 @@ struct RestoreHeld  // one open last-look hold (mirrors MatchingEngine::Held)
   // uint64_t, so no new padding.
   Quantity makerCumQtyAtHold{};
   Quantity takerCumQtyAtHold{};
+  // An order held out of the book whole has no RestoreOrder, so its deadline and
+  // its OCO group are said here. Zero for an order that also rests.
+  SeqNanos makerDueNs{};
+  SeqNanos takerDueNs{};
+  uint64_t makerOcoGroup{0};
+  uint64_t takerOcoGroup{0};
+  Quantity makerPeak{};  // iceberg display size of each leg (0 = shown whole)
+  Quantity takerPeak{};
 };
 
 struct RestorePosition  // one perp position (qty, average entry, posted margin)
@@ -933,7 +1005,7 @@ struct ForceClosePosition
   uint64_t accountId{};
   SymbolId symbol{};
   uint8_t pad0_[4]{};  // explicit alignment padding
-  int64_t qtyRaw{};    // 0 = the whole position
+  int64_t qtyRaw{};    // size to close, never negative; 0 = the whole position
 };
 
 // Why a position was corrected by hand. The venue's books and an external
@@ -985,7 +1057,7 @@ using InboundCommand =
                  RestorePosition, RestoreMmpCfg, RestoreClOrdIds, SnapshotEnd, RestoreReservation,
                  RestoreBalance, RestoreMmpFills, SetStpGroup, SetFundingSchedule, RestoreFunding,
                  ForceClosePosition, RestoreOrderStp, SetAdmissionProfile, SetRiskLimits,
-                 AdjustPosition, QuoteLadder, SetAccountRiskLimits>;
+                 AdjustPosition, QuoteLadder, SetAccountRiskLimits, ReleaseSession>;
 
 // The wire tag of each alternative, by its position in the variant.
 //
@@ -1037,6 +1109,7 @@ inline constexpr uint8_t kWireTag[] = {
     34,  // AdjustPosition
     35,  // QuoteLadder
     36,  // SetAccountRiskLimits
+    37,  // ReleaseSession
 };
 static_assert(std::size(kWireTag) == std::variant_size_v<InboundCommand>,
               "every alternative needs a wire tag, and only alternatives have one");
@@ -1082,7 +1155,7 @@ inline bool isSnapshotRecord(const InboundCommand& c) noexcept
   // A snapshot-only record this predicate does not recognise is treated as
   // live traffic: accepted from a client, journaled into the live stream, and
   // replayed as a command.
-  static_assert(std::variant_size_v<InboundCommand> == 37,
+  static_assert(std::variant_size_v<InboundCommand> == 38,
                 "new InboundCommand alternative: if it is snapshot-only, add its tag to "
                 "kSnapshotOnlyTags -- otherwise it is treated as live traffic a client may send");
   const uint8_t tag = wireTagOf(c);
@@ -1111,9 +1184,9 @@ struct OrderAccepted  // order accepted / working
   SymbolId symbol{};
   Side side{};
   Price price{};
-  Quantity leavesQty{};      // full working quantity (for the owner's ack)
+  Quantity leavesQty{};      // the whole remaining (peak + hidden + held), for the owner's ack
   bool restingOnBook{true};  // false = working but not on the visible book (pending stop)
-  Quantity displayQty{};     // publicly visible size (== leavesQty unless iceberg; 0 = use leavesQty)
+  Quantity displayQty{};     // publicly visible size: what rests, an iceberg's peak (0 = use leavesQty)
   uint64_t account{0};       // owner (appended: delivery routing)
   // The identifier the submitter gave the order (0 = none). A submitter
   // reconciles reports against the identifier it chose, not the one the venue
@@ -1149,6 +1222,10 @@ struct OrderRejected
   // unexercised today. No leavesQty field: a rejected order is never left
   // resting, so it is always 0 by construction, not merely by observation.
   Quantity cumQty{};
+  // An amend re-entered an order that was working and the order was refused there:
+  // it is off the book, and whoever follows the book drops it. False for an order
+  // that was never taken; its id may be that of another one, which still works.
+  bool wasReplace{false};
 };
 
 struct Trade
@@ -1169,9 +1246,9 @@ struct OrderExecuted  // per-order execution report on a fill
   OrderId id{};
   SymbolId symbol{};
   Quantity lastQty{};
-  Quantity leavesQty{};
+  Quantity leavesQty{};   // still outstanding, open last-look holds included
   bool aggressor{false};  // true = taker leg
-  bool complete{false};   // fully filled
+  bool complete{false};   // fully filled: nothing rests and nothing is held
   Price lastPx{};         // price of this fill (for the exec report / client reconciliation)
   // Displayed remaining after this fill, for the PUBLIC market-data feed. For a
   // non-iceberg this equals leavesQty; for an iceberg it is only the visible peak
@@ -1184,10 +1261,9 @@ struct OrderExecuted  // per-order execution report on a fill
   // assigned, so every report about an order carries it.
   uint64_t clientOrderId{0};
   // FIX 14 (CumQty) -- appended field, wire codecs place it last. The
-  // total filled over this leg's whole life, AS OF this fill (inclusive): a
-  // maker's running RestingOrder::cumQty after this fill, or a taker's
-  // running total across its own crossing sweep (which may include prior
-  // fills from before a modify re-entered matching).
+  // total filled over this leg's whole life, AS OF this fill (inclusive),
+  // fills from before a modify re-entered matching included. A quantity in an
+  // open last-look hold has not traded and is not part of it.
   Quantity cumQty{};
 };
 
@@ -1210,6 +1286,9 @@ struct OrderCanceled
   // from "the remainder was silently canceled" -- this is the fix.
   Quantity leavesQty{};
   Quantity cumQty{};
+  // What its owner called the request this cancel answers (FIX 11). 0 = nobody
+  // asked under a name: the venue took the order off, or someone else did.
+  uint64_t requestClientOrderId{0};
 };
 
 struct OrderModified
@@ -1217,7 +1296,7 @@ struct OrderModified
   OrderId id{};
   SymbolId symbol{};
   Price price{};
-  Quantity leavesQty{};
+  Quantity leavesQty{};      // the whole remaining (peak + hidden + held), for the owner
   bool priorityKept{false};  // false = re-entered at the tail (lost time priority)
   uint64_t account{0};       // owner (appended: delivery routing)
   // The identifier the submitter gave the order (0 = none). A submitter
@@ -1230,6 +1309,12 @@ struct OrderModified
   // (price/qty change) so an order that filled before being amended does
   // not report cumQty resetting to 0.
   Quantity cumQty{};
+  // Displayed remaining, for the PUBLIC market-data feed: the peak of an iceberg,
+  // and of any other order all that rests (see OrderExecuted::displayLeaves).
+  Quantity displayLeaves{};
+  // The clientOrderId the order went by until this amend, when the amend
+  // changed it (FIX 41). 0 = the name is the one it had.
+  uint64_t origClientOrderId{0};
 };
 
 struct OrderTriggered  // a stop / take-profit activated and was injected into matching
@@ -1298,10 +1383,10 @@ struct FillRejected  // last-look: the held fill was rejected (or timed out)
   // reject is the report that never gets a second chance, so this is where a
   // client that named its own order needs the name back most.
   uint64_t clientOrderId{0};
-  // FIX 14 (CumQty) -- appended field, wire codecs place it last. Same
-  // value FillHeld reported when this hold opened (Held::takerCumQtyAtHold):
-  // the taker's confirmed fill total as of hold creation, not touched by
-  // this rejection since nothing here traded.
+  // FIX 14 (CumQty) -- appended field, wire codecs place it last. The
+  // taker's confirmed fill total (Held::takerCumQtyAtHold): what FillHeld
+  // reported plus any fill since, not touched by this rejection since nothing
+  // here traded.
   Quantity cumQty{};
 };
 
@@ -1468,6 +1553,11 @@ struct CancelRejected
   RejectReason reason{};
   uint64_t account{0};
   bool wasReplace{false};  // false = cancel request, true = cancel/replace
+  // The clientOrderId of the refused request (FIX 11), which for an amend is the
+  // one it would have given the order, and the name the request used for the
+  // order (FIX 41). 0 = the request carried none and named the order by `id`.
+  uint64_t clientOrderId{0};
+  uint64_t origClientOrderId{0};
 };
 
 // A position was corrected by hand. Carries what it became, not only what

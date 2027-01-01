@@ -198,14 +198,14 @@ MUTATIONS: list[Mutation] = [
              "zero increment and the held quantity is lost instead of published later"),
         file=BYBIT_CONN,
         old="""          ev.status = OrderEventStatus::ACCEPTED;
-          publishPrivate(std::move(ev), venueOrderId, linkIdOpt);
+          publishVenueEvent(_orderTracker, *_orderBus, name, std::move(ev));
           continue;
         }
 
         // cumExecQty is cumulative,""",
         new="""          ev.status = OrderEventStatus::ACCEPTED;
-          (void)_reportedFill.advance(ev.order.id, ev.order.filledQuantity);
-          publishPrivate(std::move(ev), venueOrderId, linkIdOpt);
+          (void)_reportedFill.advance(key, ev.order.filledQuantity);
+          publishVenueEvent(_orderTracker, *_orderBus, name, std::move(ev));
           continue;
         }
 
@@ -302,9 +302,9 @@ MUTATIONS: list[Mutation] = [
         why=("the watermark still de-duplicates, but the event carries the order's cumulative "
              "filled quantity as fillQty instead of the increment"),
         file=BYBIT_CONN,
-        old="""          ev.fillQty = _reportedFill.advance(ev.order.id, traded, ev.fillPrice);""",
+        old="""          ev.fillQty = _reportedFill.advance(key, traded, ev.fillPrice);""",
         new="""          ev.fillQty =
-              _reportedFill.advance(ev.order.id, traded, ev.fillPrice).isZero() ? Quantity{} : traded;""",
+              _reportedFill.advance(key, traded, ev.fillPrice).isZero() ? Quantity{} : traded;""",
         target=BY,
         test="BybitFillContract.OrderAndExecutionFramesForOneFillDispatchOneFill",
     ),
@@ -658,8 +658,8 @@ MUTATIONS: list[Mutation] = [
         why=("the order topic keeps its watermark per symbol instead of per order: two orders "
              "live on one symbol share a cumulative total, so one order's fill cancels the other's"),
         file=BYBIT_CONN,
-        old="""_reportedFill.advanceToAverage(ev.order.id, ev.order.filledQuantity, ev.fillPrice);""",
-        new="""_reportedFill.advanceToAverage(static_cast<OrderId>(ev.order.symbol),
+        old="""_reportedFill.advanceToAverage(key, ev.order.filledQuantity, ev.fillPrice);""",
+        new="""_reportedFill.advanceToAverage(std::to_string(ev.order.symbol),
                                              ev.order.filledQuantity, ev.fillPrice);""",
         target=BY,
         test=None,
@@ -669,8 +669,8 @@ MUTATIONS: list[Mutation] = [
         why=("the execution topic counts an execution again each time the venue repeats it, so a "
              "replayed execution frame is booked twice"),
         file=BYBIT_CONN,
-        old="""_reportedFill.addExecution(ev.order.id, execId, *qtyOpt);""",
-        new="""_reportedFill.addExecution(ev.order.id, {}, *qtyOpt);""",
+        old="""_reportedFill.addExecution(key, execId, *qtyOpt);""",
+        new="""_reportedFill.addExecution(key, {}, *qtyOpt);""",
         target=BY,
         test=None,
     ),
@@ -694,11 +694,11 @@ MUTATIONS: list[Mutation] = [
         file=BITGET_CONN,
         old="""        if (ev.status == OrderEventStatus::FILLED || ev.status == OrderEventStatus::CANCELED)
         {
-          _reportedFill.complete(ev.order.id);
+          _reportedFill.complete(key);
         }""",
         new="""        if (ev.status == OrderEventStatus::FILLED)
         {
-          _reportedFill.complete(ev.order.id);
+          _reportedFill.complete(key);
         }""",
         target=BG,
         test=None,

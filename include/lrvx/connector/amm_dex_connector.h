@@ -40,7 +40,8 @@ class AmmDexConnector : public IExchangeConnector, public IPoolQuoteView
   // baseIdx / quoteIdx: the pair this connector presents (base priced in quote).
   // baseDecimals / quoteDecimals: the tokens' native decimals, for the wei ->
   // Quantity conversion. levels: synthetic book depth per side. levelSizeBaseWei:
-  // base amount per level (native wei), also the depth step used to price levels.
+  // base amount per bid level (native wei); the ask side steps quote by what
+  // that amount of base sells for.
   AmmDexConnector(std::string name, SymbolId symbol, INTokenCurve& curve, std::size_t baseIdx,
                   std::size_t quoteIdx, unsigned baseDecimals, unsigned quoteDecimals, int levels,
                   u256 levelSizeBaseWei)
@@ -109,36 +110,34 @@ class AmmDexConnector : public IExchangeConnector, public IPoolQuoteView
     return lrvx::util::stodC(wei.toDecimalString(decimals));
   }
 
-  // Marginal quote-per-base from a small base-in probe (a millionth of the base
-  // reserve), small enough to be near-marginal, large enough that the integer
-  // floor does not dominate.
-  double spotPrice() const
+  // Add a level to a side, joining it with an existing level of the same price.
+  static void addLevel(std::pmr::vector<BookLevel>& side, Price price, Quantity qty)
   {
-    u256 probe = _curve->balances()[_baseIdx] / u256(1000000);
-    if (probe.isZero())
+    for (BookLevel& level : side)
     {
-      probe = u256(1);
+      if (level.price.raw() == price.raw())
+      {
+        level.quantity += qty;
+        return;
+      }
     }
-    const double in = toHuman(probe, _baseDec);
-    if (in <= 0.0)
-    {
-      return 0.0;
-    }
-    const double out = toHuman(_curve->amountOut(_baseIdx, _quoteIdx, probe), _quoteDec);
-    return out / in;
+    side.emplace_back(price, qty);
   }
 
-  // Synthesize a snapshot book: bids below spot and asks above, each level priced
-  // by the realized price impact of selling that depth of base. The ask side
-  // mirrors the bid-side impact, a reference approximation.
+  // Synthesize a snapshot book from the curve. Bid level k is the quote that
+  // selling levelSizeBaseWei of base on top of (k - 1) levels adds. Ask level k
+  // is the base that buying one more equal quote step adds; the quote step is
+  // what one levelSizeBaseWei of base sells for. Each level is priced on its
+  // own, so the sum over any prefix is the curve's amountOut for that total.
+  // A side ends when the curve has nothing more to give. Levels with the same
+  // price are joined, so a side can have fewer levels than asked for.
   void publishBook(int64_t tsNs = 0)
   {
-    const double spot = spotPrice();
-    if (spot <= 0.0 || _levels <= 0)
+    if (_levels <= 0)
     {
       return;
     }
-    const Quantity levelQty = Quantity::fromDouble(toHuman(_levelSize, _baseDec));
+    const double levelQty = toHuman(_levelSize, _baseDec);
 
     BookUpdateEvent ev(std::pmr::new_delete_resource());
     ev.update.symbol = _symbol;
@@ -148,17 +147,53 @@ class AmmDexConnector : public IExchangeConnector, public IPoolQuoteView
     ev.update.asks.reserve(static_cast<std::size_t>(_levels));
 
     u256 depth(0);
-    for (int k = 1; k <= _levels; ++k)
+    u256 prevQuoteOut(0);
+    for (int k = 0; k < _levels; ++k)
     {
       depth = depth + _levelSize;
-      const double baseIn = toHuman(depth, _baseDec);
-      const double quoteOut = toHuman(_curve->amountOut(_baseIdx, _quoteIdx, depth), _quoteDec);
-      const double realized = baseIn > 0.0 ? quoteOut / baseIn : spot;
-      const double impact = spot > 0.0 ? 1.0 - realized / spot : 0.0;
-      ev.update.bids.emplace_back(Price::fromDouble(spot * (1.0 - impact)), levelQty);
-      ev.update.asks.emplace_back(Price::fromDouble(spot * (1.0 + impact)), levelQty);
+      const u256 quoteOut = _curve->amountOut(_baseIdx, _quoteIdx, depth);
+      if (!(prevQuoteOut < quoteOut))
+      {
+        break;
+      }
+      const double levelQuote = toHuman(quoteOut - prevQuoteOut, _quoteDec);
+      prevQuoteOut = quoteOut;
+      const Price price = Price::fromDouble(levelQty > 0.0 ? levelQuote / levelQty : 0.0);
+      const Quantity qty = Quantity::fromDouble(levelQty);
+      if (price.raw() <= 0 || qty.raw() <= 0)
+      {
+        break;
+      }
+      addLevel(ev.update.bids, price, qty);
     }
 
+    const u256 quoteStep = _curve->amountOut(_baseIdx, _quoteIdx, _levelSize);
+    const double stepQuote = toHuman(quoteStep, _quoteDec);
+    u256 spent(0);
+    u256 prevBaseOut(0);
+    for (int k = 0; k < _levels && !quoteStep.isZero(); ++k)
+    {
+      spent = spent + quoteStep;
+      const u256 baseOut = _curve->amountOut(_quoteIdx, _baseIdx, spent);
+      if (!(prevBaseOut < baseOut))
+      {
+        break;
+      }
+      const double levelBase = toHuman(baseOut - prevBaseOut, _baseDec);
+      prevBaseOut = baseOut;
+      const Price price = Price::fromDouble(levelBase > 0.0 ? stepQuote / levelBase : 0.0);
+      const Quantity qty = Quantity::fromDouble(levelBase);
+      if (price.raw() <= 0 || qty.raw() <= 0)
+      {
+        break;
+      }
+      addLevel(ev.update.asks, price, qty);
+    }
+
+    if (ev.update.bids.empty() && ev.update.asks.empty())
+    {
+      return;
+    }
     emitBookUpdate(ev);
   }
 

@@ -217,6 +217,29 @@ TEST(EventBusStep, DrainOnStopStillHappensWithoutConsumerThreads)
   EXPECT_EQ(c.count.load(), 4);
 }
 
+TEST(EventBusStep, APollAfterADrainGoesOnFromWhereTheDrainEnded)
+{
+  StepBus bus;
+  Counting c;
+  bus.setOwnConsumerThreads(false);
+  ASSERT_TRUE(bus.subscribe(&c, /*required=*/true));
+  bus.start();
+
+  for (int i = 0; i < 4; ++i)
+  {
+    bus.publish(ev(i));
+  }
+  bus.drainConsumer(0);
+  ASSERT_EQ(c.count.load(), 4);
+  EXPECT_FALSE(bus.pollConsumer(0));
+
+  bus.publish(ev(4));
+  EXPECT_TRUE(bus.pollConsumer(0));
+  EXPECT_EQ(c.count.load(), 5);
+  EXPECT_EQ(c.last.load(), 4);
+  bus.stop();
+}
+
 // ---------------------------------------------------------------------------
 // A failed listener takes down its slot, not its driver.
 

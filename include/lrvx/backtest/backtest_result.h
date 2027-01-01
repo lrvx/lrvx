@@ -112,6 +112,12 @@ struct OpenPosition
   Volume unrealizedPnl{};
 };
 
+// The books of a run. Money and quantity are fixed-point and end at about 92
+// billion. A number past that stops the accounting with std::overflow_error
+// that names it, from the constructor (the initial capital), the record
+// functions, computeStats() or openPositions(). An amount that is not a number
+// stops it with std::invalid_argument. What the object holds after that is not
+// complete.
 class BacktestResult
 {
  public:
@@ -154,7 +160,7 @@ class BacktestResult
   // mark every price they replay, so their results are marked at the run's
   // last price per symbol.
   void markPrice(SymbolId symbol, Price price);
-  void markPrice(SymbolId symbol, double price) { markPrice(symbol, Price::fromDouble(price)); }
+  void markPrice(SymbolId symbol, double price);
   // Every symbol with a position open, ascending symbol id.
   std::vector<OpenPosition> openPositions() const;
 

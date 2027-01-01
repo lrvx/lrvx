@@ -9,143 +9,110 @@
 #pragma once
 
 #include "lrvx-venue/messages.h"
+#include "lrvx-venue/session.h"
 
-#include <algorithm>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <exception>
 #include <functional>
-#include <mutex>
-#include <unordered_map>
+#include <set>
 #include <variant>
-#include <vector>
 
 namespace lrvx::venue
 {
 
-// Tracks the session's live orders so a disconnect can pull them.
+// Pulls what a session still has at the venue when its connection ends.
 //
-// Memory is bounded by pruning: untrack(id) drops an order once a terminal
-// exec report (complete fill / cancel / reject) is observed for it -- the
-// gateway wires this through the per-session delivery observer. Without
-// pruning this grew one entry per NewOrder forever and the disconnect flush
-// sent cancels for orders that had been gone for hours.
+// Which orders are left is the engine's to say: they carry the number of the
+// session that placed them, through every fill, replace and hold, and one
+// MassCancel naming that session ends them all. A client that turns
+// cancel-on-disconnect off keeps what it has sent: a ReleaseSession takes the
+// number off those orders at once. So the end of the connection, a restart and
+// a crash all cancel the same orders, the ones that carry a number. What is
+// kept here is only the instruments where the session has such orders, since an
+// engine serves one of them.
 //
-// Thread-safe: track/flush run on the connection reader thread, untrack is
-// called from the delivery (matching-side) path.
+// Belongs to the connection's reader thread.
 class DisconnectCanceller
 {
  public:
   using Responder = std::function<void(const uint8_t*, size_t)>;
   // Third argument: steady-clock receipt time of the frame that carried the
-  // command, 0 when there is no frame (synthetic cancels from flush). The
+  // command, 0 when there is no frame (the mass cancels from flush). The
   // stamp exists so a shard can decompose latency; a handler that does not
   // care simply ignores it.
   using Handler = std::function<void(const InboundCommand&, const Responder&, int64_t)>;
 
-  explicit DisconnectCanceller(bool enabled) noexcept : enabled_(enabled) {}
+  explicit DisconnectCanceller(const GatewaySession& session) noexcept : session_(session) {}
 
-  // Wire-negotiated cancel-on-disconnect (FIX Logon tag 20003 / SBE
-  // SetSessionConfig): flips the live flag. Negotiation happens at logon /
-  // before order flow, so there is no tracked backlog to reconcile; orders
-  // placed while disabled are simply never tracked.
-  void setEnabled(bool on) noexcept { enabled_.store(on, std::memory_order_relaxed); }
-
-  // Record a command placed on this session (only NewOrders are cancellable).
+  // To be called before the command is handed over: a handler that throws may
+  // have placed the order first.
   void track(const InboundCommand& cmd)
   {
-    if (!enabled())
+    std::visit(
+        [this](const auto& c)
+        {
+          if constexpr (requires { c.symbol; c.session; })
+          {
+            if (c.session == session_.sessionId())
+            {
+              symbols_.insert(c.symbol);
+            }
+          }
+        },
+        cmd);
+  }
+
+  // To be called once the client may have changed the setting.
+  void releaseIfOff(const Handler& handler) noexcept
+  {
+    if (!session_.cancelOnDisconnect())
     {
-      return;
-    }
-    if (const auto* n = std::get_if<NewOrder>(&cmd))
-    {
-      std::lock_guard<std::mutex> lk(m_);
-      placed_[n->id] = CancelOrder{n->id, n->symbol, {}, n->accountId};
+      settle(handler);
     }
   }
 
-  // Terminal exec report seen for `id`: no cancel needed on disconnect.
-  void untrack(OrderId id)
-  {
-    if (!enabled())
-    {
-      return;
-    }
-    std::lock_guard<std::mutex> lk(m_);
-    placed_.erase(id);
-  }
-
-  // Observe a routed outbound event and prune terminally-resolved orders.
-  void observe(const OutboundEvent& e)
-  {
-    if (!enabled())
-    {
-      return;
-    }
-    if (const auto* x = std::get_if<OrderExecuted>(&e))
-    {
-      if (x->complete)
-      {
-        untrack(x->id);
-      }
-    }
-    else if (const auto* c = std::get_if<OrderCanceled>(&e))
-    {
-      untrack(c->id);
-    }
-    else if (const auto* r = std::get_if<OrderRejected>(&e))
-    {
-      untrack(r->id);
-    }
-    // CancelRejected is deliberately NOT untracked: a refused cancel leaves the
-    // order resting, and forgetting it here would leave an order this is
-    // supposed to pull on disconnect.
-  }
-
-  // On disconnect, cancel everything this session still has live.
-  void flush(const Handler& handler)
-  {
-    if (!enabled())
-    {
-      return;
-    }
-    std::unordered_map<OrderId, CancelOrder> live;
-    {
-      std::lock_guard<std::mutex> lk(m_);
-      live.swap(placed_);
-    }
-    // Deterministic cancel order (id-sorted), independent of map layout.
-    std::vector<CancelOrder> ordered;
-    ordered.reserve(live.size());
-    // order: collected here, id-sorted below -- the handler cancels in this
-    // order and the venue publishes an OrderCanceled per entry
-    for (const auto& [id, c] : live)
-    {
-      (void)id;
-      ordered.push_back(c);
-    }
-    std::sort(ordered.begin(), ordered.end(),
-              [](const CancelOrder& a, const CancelOrder& b)
-              { return a.id < b.id; });
-    const Responder noop = [](const uint8_t*, size_t) {};
-    for (const auto& c : ordered)
-    {
-      handler(InboundCommand{c}, noop, 0);
-    }
-  }
-
-  bool enabled() const noexcept { return enabled_.load(std::memory_order_relaxed); }
-  size_t tracked() const
-  {
-    std::lock_guard<std::mutex> lk(m_);
-    return placed_.size();
-  }
+  // The connection is over.
+  void flush(const Handler& handler) noexcept { settle(handler); }
 
  private:
-  std::atomic<bool> enabled_;
-  mutable std::mutex m_;
-  std::unordered_map<OrderId, CancelOrder> placed_;
+  // One command per instrument: the session's orders go, or with the setting
+  // off they are no longer its own. A handler that throws for one of them is
+  // reported and does not keep the others from being sent, and that instrument
+  // is tried again the next time.
+  void settle(const Handler& handler) noexcept
+  {
+    for (auto it = symbols_.begin(); it != symbols_.end();)
+    {
+      const SymbolId symbol = *it;
+      try
+      {
+        handler(session_.cancelOnDisconnect() ? InboundCommand{MassCancel{session_.account(), symbol, session_.sessionId()}} : InboundCommand{ReleaseSession{symbol, session_.sessionId()}}, [](const uint8_t*, size_t) {}, 0);
+        it = symbols_.erase(it);
+        continue;
+      }
+      catch (const std::exception& e)
+      {
+        reportFailure(symbol, e.what());
+      }
+      catch (...)
+      {
+        reportFailure(symbol, "unknown exception");
+      }
+      ++it;
+    }
+  }
+
+  void reportFailure(SymbolId symbol, const char* what) const noexcept
+  {
+    std::fprintf(stderr, "lrvx-venue: ERROR the orders of session %s on symbol %u could not be %s: %s\n",
+                 session_.name().c_str(), static_cast<unsigned>(symbol),
+                 session_.cancelOnDisconnect() ? "cancelled at its end" : "released from it", what);
+  }
+
+  const GatewaySession& session_;
+  std::set<SymbolId> symbols_;
 };
 
 }  // namespace lrvx::venue

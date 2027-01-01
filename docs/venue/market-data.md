@@ -554,15 +554,30 @@ An iceberg shows a peak and hides the rest. The public feed must only ever see
 the peak, or the book can be probed for hidden size by watching what the feed
 reports.
 
-That is why `OrderExecuted` carries two quantities:
+That is why `OrderExecuted` and `OrderModified` carry two quantities:
 
-- `leavesQty`: the whole remaining (peak + hidden), for the owner's execution
-  report. You should see your own order in full.
+- `leavesQty`: the whole remaining (peak, hidden and held by last look), for the
+  owner's execution report. You should see your own order in full.
 - `displayLeaves`: the displayed peak, for the public feed.
 
 The publisher drives depth from `displayLeaves`. Using the whole remaining
 would leak the reserve and, on a partial peak fill, corrupt the level
 aggregate.
+
+An amended order that trades on its way back in reports those trades as the
+aggressor, and as the aggressor it has no peak yet: `displayLeaves` is all it
+has left. The feed still has the order at its old price at that moment, so a
+trade never makes it show more of the order than it did.
+
+## An amend that is refused
+
+An amend with a new price or a larger size takes the order off the book and
+matches it again. If it is refused there (the account cannot fund it, a
+post-only order would cross), the order is gone. Its owner gets
+`OrderRejected`, and `wasReplace` is set in it. The feed drops the order on
+that report. Any other `OrderRejected` is about an order that was never on the
+book, and the feed ignores it: a rejected duplicate carries the id of an order
+that is still working.
 
 ## Depth is the aggregate, kept in step
 

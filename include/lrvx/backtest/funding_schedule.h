@@ -20,6 +20,7 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -264,11 +265,22 @@ class FundingSchedule
   // positive, so amount is negative for the long; short receives
   // (amount positive). Update internal lastTickNs so subsequent
   // calls do not re-emit the same events.
+  //
+  // The three lists describe the same symbols in the same order. Lists of
+  // different length throw std::invalid_argument and leave the schedule as it
+  // was.
   std::vector<FundingPayment> tick(int64_t nowNs,
                                    const std::vector<SymbolId>& symbols,
                                    const std::vector<double>& positions,
                                    const std::vector<double>& markPrices)
   {
+    if (positions.size() != symbols.size() || markPrices.size() != symbols.size())
+    {
+      throw std::invalid_argument(
+          "FundingSchedule.tick: one position and one mark price per symbol are needed, got " +
+          std::to_string(symbols.size()) + " symbols, " + std::to_string(positions.size()) +
+          " positions and " + std::to_string(markPrices.size()) + " mark prices");
+    }
     std::vector<FundingPayment> out;
 
     // A schedule that has never ticked sits at _lastTickNs == 0, i.e. the

@@ -88,6 +88,10 @@ if acct.has_stale_marks(now_ns=now, budget_ns=60_000_000_000):
 liq.on_marks(current_marks, ts_ns=now)
 ```
 
+A mark that is `NaN`, infinite, zero or negative is skipped: the last
+mark and its timestamp stay, so the symbol shows up here once the
+budget is over.
+
 When a profitable short backs a losing long, the account stays
 solvent and no liquidation fires. When both legs bleed, the engine
 closes the worst leg, re-checks, and continues until the account

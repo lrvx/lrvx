@@ -535,11 +535,12 @@ TEST(SessionPerimeter, AnEventNamingTwoAccountsOfOneSessionArrivesOnce)
   registry.detach(std::vector<uint64_t>{kFirst, kSecond}, writer);
   EXPECT_EQ(written.size(), 2u);
 
-  // After the detach the borrowed account is free again -- an alias left
-  // pointing at a session that is gone would send that account's events to
-  // nobody, and hand it the other session's sequence numbers on reconnect.
-  EXPECT_EQ(registry.lastSeq(kSecond), 0u);
-  EXPECT_EQ(registry.lastSeq(kFirst), 2u);
+  // After the detach the events of both accounts still go to that stream, under
+  // its numbers: the session asks for them when it is back.
+  registry.route(OutboundEvent{acc});
+  EXPECT_EQ(registry.lastSeq(kFirst), 3u);
+  EXPECT_EQ(registry.logSlice(kFirst, 3).size(), 1u);
+  EXPECT_EQ(written.size(), 2u);
 
   uint64_t targets[2] = {0, 0};
   int n = 0;

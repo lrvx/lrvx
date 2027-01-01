@@ -50,11 +50,14 @@ MATCH_ENTRY = "cross"
 # processTriggers a resting stop re-enters matching; it was validated when it
 #                was parked, so it re-runs the risk and funding gates and the
 #                instrument-state check that guards the whole sweep.
-# onModify       a modified order re-enters matching as a new aggressor.
+# onModify       a modified order re-enters matching as a new aggressor, so it
+#                owes what validate() asks of a new one: the instrument's state,
+#                the price, the size and the volatility band.
 REQUIRED_GATES: dict[str, set[str]] = {
-    "onNew": {"admissionGate", "perpRiskGate", "validate", "reserveFunds"},
+    "onNew": {"admissionGate", "perpRiskGate", "validate", "beyondLuld", "reserveFunds"},
     "processTriggers": {"perpRiskGate", "reserveFunds", "tradingStatus"},
-    "onModify": {"admissionDenies", "perpRiskGate", "reserveFunds"},
+    "onModify": {"admissionDenies", "instrumentStateRefusal", "priceRefusal", "sizeLimitRefusal",
+                 "beyondLuld", "tradingStatus", "perpRiskGate", "reserveFunds"},
 }
 
 # Gates read for their value rather than called for a reject code. A guard on

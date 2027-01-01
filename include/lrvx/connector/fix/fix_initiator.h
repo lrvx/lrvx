@@ -48,10 +48,11 @@
  * discipline the venue's sidecar uses -- tmp file, fsync, atomic rename,
  * trailing CRC32, and a torn file that loads as absent rather than as a wrong
  * sequence space. With a restored sidecar, a Logon without 141=Y continues the
- * pre-restart space and the acceptor accepts it. The resend LOG is not
- * persisted, so a ResendRequest reaching into the pre-restart range is answered
- * with GapFill -- the same honest signal the venue gives for history it no
- * longer holds.
+ * pre-restart space, and an acceptor that has kept its half accepts it (a lrvx
+ * venue keeps it across a clean stop, not across a crash). The resend LOG is
+ * not persisted, so a ResendRequest reaching into the pre-restart range is
+ * answered with GapFill -- the same honest signal the venue gives for history it
+ * no longer holds.
  *
  * Transport: none. FixInitiator hands finished FIX messages to a SendFn and is
  * fed complete messages through onFrame(), so it runs over the framed TCP

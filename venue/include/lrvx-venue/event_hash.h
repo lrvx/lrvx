@@ -71,6 +71,10 @@ inline uint64_t hashEvent(uint64_t h, const OutboundEvent& e) noexcept
       // reject, hashes exactly as it did before cumQty existed.
       h = mix(h, static_cast<uint64_t>(x->cumQty.raw()));
     }
+    if (x->wasReplace)
+    {
+      h = mix(h, 0xC19U);  // only when an amend took the order off the book
+    }
   }
   else if (const auto* x = std::get_if<CancelRejected>(&e))
   {
@@ -80,6 +84,12 @@ inline uint64_t hashEvent(uint64_t h, const OutboundEvent& e) noexcept
     h = mix(h, static_cast<uint64_t>(x->reason));
     h = mix(h, x->account);
     h = mix(h, x->wasReplace ? 1U : 0U);
+    // Only when the request named the order by a clientOrderId or brought one.
+    if (x->clientOrderId != 0 || x->origClientOrderId != 0)
+    {
+      h = mix(h, x->clientOrderId);
+      h = mix(h, x->origClientOrderId);
+    }
   }
   else if (const auto* x = std::get_if<Trade>(&e))
   {
@@ -147,6 +157,11 @@ inline uint64_t hashEvent(uint64_t h, const OutboundEvent& e) noexcept
       // digest unchanged.
       h = mix(h, static_cast<uint64_t>(x->cumQty.raw()));
     }
+    if (x->requestClientOrderId != 0)
+    {
+      h = mix(h, 0xC22U);  // only for a cancel its owner asked for under a name
+      h = mix(h, x->requestClientOrderId);
+    }
   }
   else if (const auto* x = std::get_if<OrderModified>(&e))
   {
@@ -165,6 +180,16 @@ inline uint64_t hashEvent(uint64_t h, const OutboundEvent& e) noexcept
     {
       // 0 whenever the order has never filled -- most reprices/resizes.
       h = mix(h, static_cast<uint64_t>(x->cumQty.raw()));
+    }
+    if (x->displayLeaves != x->leavesQty)
+    {
+      h = mix(h, 0xC20U);  // only for an order that hides a part
+      h = mix(h, static_cast<uint64_t>(x->displayLeaves.raw()));
+    }
+    if (x->origClientOrderId != 0)
+    {
+      h = mix(h, 0xC21U);  // only when the amend changed the name
+      h = mix(h, x->origClientOrderId);
     }
   }
   else if (const auto* x = std::get_if<OrderTriggered>(&e))

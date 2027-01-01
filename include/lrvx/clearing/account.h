@@ -135,6 +135,9 @@ class Account
   // the stale-mark guard must pass a real timestamp. The
   // default 0 keeps backwards compatibility with callers that don't
   // care about staleness checks.
+  //
+  // A price that is not a number, is infinite or is not above zero is no
+  // mark: the last mark and its timestamp stay.
   void setMark(SymbolId symbol, Price price, int64_t tsNs = 0);
   void setMark(SymbolId symbol, double price, int64_t tsNs = 0);
   Price markFor(SymbolId symbol) const;
