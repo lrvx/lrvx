@@ -51,6 +51,8 @@ A captured signal's id is the id of the order it asks for, all 64 bits of it (`(
 
 A captured stop, take-profit or trailing-stop signal carries its trigger in the record's payload (`{"trigger_price_raw":N}`, or `{"trailing_bps":N,"trailing_offset_raw":N}` for a trailing stop), the same payload a reproducibility bundle writes; the order events other than a modify keep the order's limit price in `price_raw`.
 
+A record that cannot be written, on a full disk or after `close()`, is lost, and the signal or the order event goes on to the inner handler. The first loss of a recorder is one error in the log. After a full disk `close()` throws as well, because the trace is incomplete.
+
 A `nullptr` recorder pointer disables capture without removing the inner-handler delegation, so attaching the wrapper unconditionally during setup is safe.
 
 ## Phase status

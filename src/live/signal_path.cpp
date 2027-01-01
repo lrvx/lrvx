@@ -11,7 +11,6 @@
 
 #include "lrvx/backtest/modified_order.h"
 #include "lrvx/log/log.h"
-#include "lrvx/run/trace_handlers.h"
 #include "lrvx/strategy/signal_order.h"
 
 #include <utility>
@@ -116,7 +115,7 @@ void SignalPath::setExecutor(const std::shared_ptr<IOrderExecutor>& executor)
 void SignalPath::setTraceRecorder(std::shared_ptr<run::TraceRecorder> recorder)
 {
   _trace.exchange(std::move(recorder));
-  _failedTrace.store(nullptr);
+  _traceWrites.attached();
 }
 
 std::unique_ptr<ISignalHandler> SignalPath::handler(Observer onSignal)
@@ -130,18 +129,8 @@ void SignalPath::send(const Signal& signal, const Observer& onSignal)
   // return. A recorder that cannot write costs the record and not the order.
   if (const auto recorder = _trace.get())
   {
-    try
-    {
-      run::writeSignal(*recorder, signal, traceFeedTsNs());
-    }
-    catch (const std::exception& error)
-    {
-      // Every record after it is lost as well, and close() says so again.
-      if (_failedTrace.exchange(recorder.get()) != recorder.get())
-      {
-        LRVX_LOG_ERROR(error.what());
-      }
-    }
+    _traceWrites(*recorder, [&]
+                 { run::writeSignal(*recorder, signal, traceFeedTsNs()); });
   }
 
   // What a Modify makes of the order it names, judged once against the record

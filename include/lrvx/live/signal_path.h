@@ -12,7 +12,7 @@
 #include "lrvx/execution/abstract_executor.h"
 #include "lrvx/live/attached.h"
 #include "lrvx/live/forwarded_orders.h"
-#include "lrvx/run/trace_recorder.h"
+#include "lrvx/run/trace_handlers.h"
 #include "lrvx/strategy/abstract_signal_handler.h"
 #include "lrvx/strategy/signal.h"
 #include "lrvx/strategy/signal_refusal.h"
@@ -113,8 +113,7 @@ class SignalPath
   Attached<Observer> _storageSink;
   AttachedSubsystem<IOrderExecutor> _executor;
   Attached<run::TraceRecorder> _trace;
-  // The recorder whose failure is in the log already.
-  std::atomic<const run::TraceRecorder*> _failedTrace{nullptr};
+  run::TraceWrites _traceWrites;
   std::atomic<int64_t> _traceFeedTsNs{0};
   SignalRefusalHandler _onRefusal;
 };

@@ -10,6 +10,7 @@
 #pragma once
 
 #include "lrvx/execution/abstract_execution_listener.h"
+#include "lrvx/log/log.h"
 #include "lrvx/run/trace_recorder.h"
 #include "lrvx/strategy/abstract_signal_handler.h"
 #include "lrvx/strategy/signal.h"
@@ -17,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <span>
 #include <string>
 
@@ -97,8 +99,41 @@ inline void writeSignal(TraceRecorder& recorder, const Signal& signal, int64_t f
 }
 
 /**
+ * Writes to a trace from a place where an order or an event has to go on: a
+ * record that cannot be written is lost, and nothing else is. Every record
+ * after it is lost as well, and `TraceRecorder::close` says so again, so a
+ * recorder is reported in the log once.
+ */
+class TraceWrites
+{
+ public:
+  template <typename Write>
+  void operator()(const TraceRecorder& recorder, Write&& write)
+  {
+    try
+    {
+      write();
+    }
+    catch (const std::exception& error)
+    {
+      if (_failed.exchange(&recorder) != &recorder)
+      {
+        LRVX_LOG_ERROR(error.what());
+      }
+    }
+  }
+
+  /// Another recorder is attached, or the same one again.
+  void attached() noexcept { _failed.store(nullptr); }
+
+ private:
+  std::atomic<const TraceRecorder*> _failed{nullptr};
+};
+
+/**
  * Thin `ISignalHandler` wrapper that forwards to the inner handler and
- * writes every emitted signal into a `TraceRecorder`.
+ * writes every emitted signal into a `TraceRecorder`. A record that cannot be
+ * written is lost and reported in the log; the signal goes on.
  *
  * Usage: attach this in front of the strategy's normal signal handler
  * during the strategy's wiring so signals get captured automatically.
@@ -114,7 +149,11 @@ class TraceSignalHandler : public ISignalHandler
   TraceSignalHandler(ISignalHandler* inner, TraceRecorder* recorder)
       : _inner(inner), _recorder(recorder) {}
 
-  void setRecorder(TraceRecorder* rec) noexcept { _recorder = rec; }
+  void setRecorder(TraceRecorder* rec) noexcept
+  {
+    _recorder = rec;
+    _writes.attached();
+  }
   TraceRecorder* recorder() const noexcept { return _recorder; }
 
   void setFeedTsNs(int64_t ts) noexcept { _feed_ts_ns.store(ts, std::memory_order_relaxed); }
@@ -147,13 +186,15 @@ class TraceSignalHandler : public ISignalHandler
  private:
   ISignalHandler* _inner;
   TraceRecorder* _recorder;
+  TraceWrites _writes;
   std::atomic<int64_t> _feed_ts_ns{0};
 
   void record(const Signal& signal)
   {
     if (_recorder)
     {
-      writeSignal(*_recorder, signal, _feed_ts_ns.load(std::memory_order_relaxed));
+      _writes(*_recorder, [&]
+              { writeSignal(*_recorder, signal, _feed_ts_ns.load(std::memory_order_relaxed)); });
     }
   }
 };
@@ -211,8 +252,9 @@ constexpr uint32_t traceOrderFlags(const Order& o) noexcept
  * reject / expire) into a `TraceRecorder`. Every callback of the
  * interface goes on to the inner listener if there is one, those the
  * format has no record for included, so attaching the trace listener
- * does not displace existing behavior. A callback added to the
- * interface has to be passed on here too.
+ * does not displace existing behavior. A record that cannot be written
+ * is lost and reported in the log; the event goes on. A callback added
+ * to the interface has to be passed on here too.
  */
 class TraceExecutionListener : public IOrderExecutionListener
 {
@@ -221,7 +263,11 @@ class TraceExecutionListener : public IOrderExecutionListener
                          TraceRecorder* recorder)
       : IOrderExecutionListener(id), _inner(inner), _recorder(recorder) {}
 
-  void setRecorder(TraceRecorder* rec) noexcept { _recorder = rec; }
+  void setRecorder(TraceRecorder* rec) noexcept
+  {
+    _recorder = rec;
+    _writes.attached();
+  }
   void setFeedTsNs(int64_t ts) noexcept { _feed_ts_ns.store(ts, std::memory_order_relaxed); }
 
   void onOrderSubmitted(const Order& o) override
@@ -415,8 +461,9 @@ class TraceExecutionListener : public IOrderExecutionListener
  private:
   IOrderExecutionListener* _inner;
   TraceRecorder* _recorder;
+  TraceWrites _writes;
   std::atomic<int64_t> _feed_ts_ns{0};
-  // Fills written so far: a fill's id is its number in the run, 1, 2, 3, ...
+  // Fills heard so far: a fill's id is its number in the run, 1, 2, 3, ...
   std::atomic<uint64_t> _fills{0};
 
   static int64_t nowNs() noexcept
@@ -470,7 +517,8 @@ class TraceExecutionListener : public IOrderExecutionListener
     {
       e.reason = reason;
     }
-    _recorder->writeOrderEvent(e);
+    _writes(*_recorder, [&]
+            { _recorder->writeOrderEvent(e); });
   }
 
   void writeFill(const Order& o, Quantity q, Price fillPrice)
@@ -492,7 +540,8 @@ class TraceExecutionListener : public IOrderExecutionListener
     f.symbol_id = o.symbol;
     f.side = (o.side == Side::BUY) ? 0 : 1;
     f.liquidity = FillLiquidity::Unknown;
-    _recorder->writeFill(f);
+    _writes(*_recorder, [&]
+            { _recorder->writeFill(f); });
   }
 };
 

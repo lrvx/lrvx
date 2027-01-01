@@ -29,6 +29,16 @@ SymbolId instrumentOf(const SymbolRegistry& registry, SymbolId symbol)
   const auto group = registry.getEquivalentSymbols(symbol);
   return group.empty() ? symbol : group[0];
 }
+
+// The way back: the symbol an exchange has for the instrument, 0 if it does not have it.
+SymbolId symbolOn(const SymbolRegistry& registry, ExchangeId exchange, SymbolId instrument)
+{
+  if (registry.getExchangeForSymbol(instrument) == exchange)
+  {
+    return instrument;
+  }
+  return registry.getEquivalentOnExchange(instrument, exchange);
+}
 // --8<-- [end:instrument]
 
 // --8<-- [start:books]
@@ -107,7 +117,7 @@ class ExchangeOrders : public IRoutableExecutor
   bool submit(SymbolId instrument, Side side, Price price, Quantity quantity,
               OrderId orderId) override
   {
-    const SymbolId symbol = _registry.getEquivalentOnExchange(instrument, _exchange);
+    const SymbolId symbol = symbolOn(_registry, _exchange, instrument);
     if (symbol == 0)
     {
       return false;  // the exchange does not have it: the router may try another one
@@ -259,5 +269,19 @@ int main()
             << "Position on all exchanges: " << total.quantity.toDouble() << "\n"
             << "PnL at 50200: " << pnl.toDouble() << "\n";
   // --8<-- [end:total]
+
+  // An instrument of one exchange is in no group and goes the same way, under its own symbol.
+  const SymbolId mnt = instrumentOf(registry, registry.registerSymbol(bybit, "MNTUSDT"));
+  PaperExchange mntExecutor("Bybit", registry, fills, Price::fromDouble(1.25));
+  ExchangeOrders mntOrders(registry, bybit, mntExecutor);
+  const auto buyMnt = [&](ExchangeOrders& orders)
+  {
+    return orders.submit(mnt, Side::BUY, Price::fromDouble(1.25), Quantity::fromDouble(2.0),
+                         /*orderId=*/3);
+  };
+  if (buyMnt(mntOrders) && !buyMnt(toKraken))
+  {
+    std::cout << "Kraken does not have MNTUSDT\n";
+  }
   return 0;
 }

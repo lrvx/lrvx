@@ -149,7 +149,7 @@ A single signal can carry several symbol ids because cross-symbol decisions are 
 | 48 | 4 | `symbol_id` | |
 | 52 | 1 | `event_kind` | `1` submit, `2` cancel, `3` modify, `4` ack, `5` reject, `6` expire. |
 | 53 | 1 | `side` | `0` buy, `1` sell. |
-| 54 | 1 | `order_type` | `0` market, `1` limit, `2` stop, `3` stop-limit, `4` take-profit at market, `5` take-profit limit, `6` trailing stop, `7` iceberg. |
+| 54 | 1 | `order_type` | `0` market, `1` limit, `2` stop, `3` stop-limit, `4` take-profit at market, `5` take-profit limit, `6` trailing stop, `7` iceberg. These are not the codes of `lrvx.order_type_code()` and `lrvx.order_type_name()`, where `0` is a limit order and `1` a market order. |
 | 55 | 1 | `_pad0` | Zero. |
 | 56 | 4 | `reason_len` | Bytes of UTF-8 reason text in the payload (e.g. for reject). |
 | 60 | 4 | `flags` | Bit `0x01` = post-only, `0x02` = reduce-only (or closes the position), `0x04` = ioc. |

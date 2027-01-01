@@ -7,19 +7,27 @@
  * license information.
  */
 
+#include "lrvx/execution/bus/order_execution_bus.h"
 #include "lrvx/execution/events/order_event.h"
 #include "lrvx/run/trace_handlers.h"
 #include "lrvx/run/trace_reader.h"
 
+#include "support/captured_log.h"
+
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <memory>
+#include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1059,5 +1067,163 @@ TEST(TraceHandlers, OrderEventsAndFillsKeepTheirKindsPricesAndIds)
     EXPECT_EQ(fills[i].qty_raw, quantity.raw());
     EXPECT_EQ(fills[i].feed_ts_ns, kFeedTs);
   }
+  std::filesystem::remove_all(tmp);
+}
+
+// A write that threw left the wrapper before the inner listener was called, so a
+// full disk took the event from it, and a bus stopped the consumer for good.
+TEST(TraceHandlers, ARecordThatCannotBeWrittenCostsTheRecordAndNotTheEvent)
+{
+  const auto tmp = std::filesystem::temp_directory_path() / "lrvx_trace_handler_lost_event";
+  auto rec = makeRec(tmp);
+  rec.close();
+  for (const ListenerCall& call : everyListenerCallback())
+  {
+    SCOPED_TRACE(call.name);
+    CallLogWithFillPrices direct;
+    call.make(direct);
+    CallLogWithFillPrices inner;
+    lrvx::run::TraceExecutionListener traced(2, &inner, &rec);
+    EXPECT_NO_THROW(call.make(traced));
+    EXPECT_EQ(inner.calls, direct.calls);
+  }
+  std::filesystem::remove_all(tmp);
+}
+
+TEST(TraceHandlers, ABusKeepsItsConsumerWhenTheTraceCannotBeWritten)
+{
+  class Heard : public lrvx::IOrderExecutionListener
+  {
+   public:
+    Heard() : lrvx::IOrderExecutionListener(1) {}
+    std::atomic<int> submits{0};
+    void onOrderSubmitted(const lrvx::Order&) override { ++submits; }
+  };
+  const auto tmp = std::filesystem::temp_directory_path() / "lrvx_trace_handler_lost_on_bus";
+  auto rec = makeRec(tmp);
+  rec.close();
+  Heard inner;
+  lrvx::run::TraceExecutionListener traced(2, &inner, &rec);
+  const auto bus = std::make_unique<lrvx::OrderExecutionBus>();
+  bus->subscribe(&traced);
+  bus->start();
+  constexpr int kEvents = 20;
+  for (int i = 0; i < kEvents; ++i)
+  {
+    bus->publish(eventWith(lrvx::OrderEventStatus::SUBMITTED));
+  }
+  // Not flush(): it waits for good for a consumer that is out of service.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (inner.submits < kEvents && std::chrono::steady_clock::now() < deadline)
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  bus->stop();
+  EXPECT_EQ(inner.submits, kEvents);
+  std::filesystem::remove_all(tmp);
+}
+
+TEST(TraceHandlers, ARecordThatCannotBeWrittenCostsTheRecordAndNotTheSignal)
+{
+  class Batches : public CountingSignalSink
+  {
+   public:
+    std::vector<size_t> batches;
+    void onSignalBatch(std::span<const lrvx::Signal> signals) override
+    {
+      batches.push_back(signals.size());
+    }
+  };
+  const auto tmp = std::filesystem::temp_directory_path() / "lrvx_trace_handler_lost_signal";
+  auto rec = makeRec(tmp);
+  rec.close();
+  Batches inner;
+  lrvx::run::TraceSignalHandler traced(&inner, &rec);
+  const auto buy = lrvx::Signal::marketBuy(1, lrvx::Quantity::fromDouble(0.5), 42);
+  const std::vector<lrvx::Signal> three{buy, buy, buy};
+
+  EXPECT_NO_THROW(traced.onSignal(buy));
+  EXPECT_NO_THROW(traced.onSignalBatch(three));
+
+  EXPECT_EQ(inner.count, 1);
+  EXPECT_EQ(inner.batches, std::vector<size_t>{3});
+  std::filesystem::remove_all(tmp);
+}
+
+TEST(TraceHandlers, ATraceThatCannotBeWrittenIsReportedOnce)
+{
+  const auto tmp = std::filesystem::temp_directory_path() / "lrvx_trace_handler_reported";
+  std::filesystem::remove_all(tmp);
+  std::filesystem::create_directories(tmp);
+  auto first = makeRec(tmp / "first");
+  auto second = makeRec(tmp / "second");
+  first.close();
+  second.close();
+  const lrvx::Order order = orderBefore();
+  const auto buy = lrvx::Signal::marketBuy(1, lrvx::Quantity::fromDouble(0.5), 42);
+  lrvx::run::TraceExecutionListener listener(2, nullptr, &first);
+  lrvx::run::TraceSignalHandler signals(nullptr, &first);
+
+  const std::vector<std::pair<std::string, std::function<void(lrvx::run::TraceRecorder*)>>> wrappers{
+      {"events and fills",
+       [&](lrvx::run::TraceRecorder* attached)
+       {
+         listener.setRecorder(attached);
+         sendEveryOneOrderKind(listener, order);
+         listener.onOrderReplaced(order, orderAfter());
+         listener.onOrderPartiallyFilled(order, order.quantity);
+         listener.onOrderFilled(order);
+       }},
+      {"signals",
+       [&](lrvx::run::TraceRecorder* attached)
+       {
+         signals.setRecorder(attached);
+         signals.onSignal(buy);
+         signals.onSignalBatch(std::vector<lrvx::Signal>{buy, buy});
+       }},
+  };
+  for (const auto& [name, loseSeveral] : wrappers)
+  {
+    SCOPED_TRACE(name);
+    lrvx::test_support::CapturedLog log;
+    loseSeveral(&first);
+    ASSERT_EQ(log.errors().size(), 1u);
+    EXPECT_EQ(lrvx::test_support::CapturedLog::mentioning(log.errors(), "after close"), 1u)
+        << log.errors()[0];
+    loseSeveral(&second);
+    EXPECT_EQ(log.errors().size(), 2u) << "another recorder is another trace";
+    loseSeveral(&second);
+    EXPECT_EQ(log.errors().size(), 3u) << "attached again";
+  }
+  std::filesystem::remove_all(tmp);
+}
+
+// The recorder that failed is no reason to lose the trace of the next one.
+TEST(TraceHandlers, TheNextRecorderIsWrittenAfterOneThatFailed)
+{
+  const auto tmp = std::filesystem::temp_directory_path() / "lrvx_trace_handler_next";
+  std::filesystem::remove_all(tmp);
+  std::filesystem::create_directories(tmp);
+  auto failed = makeRec(tmp / "failed");
+  failed.close();
+  auto next = makeRec(tmp / "next");
+  lrvx::run::TraceExecutionListener listener(2, nullptr, &failed);
+  lrvx::run::TraceSignalHandler signals(nullptr, &failed);
+  for (lrvx::run::TraceRecorder* recorder : {&failed, &next})
+  {
+    listener.setRecorder(recorder);
+    signals.setRecorder(recorder);
+    listener.onOrderSubmitted(orderBefore());
+    listener.onOrderFilled(orderBefore());
+    signals.onSignal(lrvx::Signal::marketBuy(1, lrvx::Quantity::fromDouble(0.5), 42));
+  }
+  next.close();
+
+  lrvx::run::TraceReader reader((tmp / "next").string());
+  EXPECT_EQ(reader.readAllOrderEvents().size(), 1u);
+  EXPECT_EQ(reader.readAllSignals().size(), 1u);
+  const auto fills = reader.readAllFills();
+  ASSERT_EQ(fills.size(), 1u);
+  EXPECT_EQ(fills[0].fill_id, 2u) << "the number of the fill in the run, the lost one counted";
   std::filesystem::remove_all(tmp);
 }

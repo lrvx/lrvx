@@ -60,7 +60,7 @@ if(LRVX_BUILD_TESTS)
   add_test(NAME cpp_multi_exchange COMMAND cpp_multi_exchange)
   # Every line of it: one exchange alone gives 50000, 50010 and no arbitrage.
   set_tests_properties(cpp_multi_exchange PROPERTIES
-    PASS_REGULAR_EXPRESSION "Best bid: 50100 on Bybit.*Best ask: 49910 on Kraken.*Arbitrage: 190.*Kraken: buy 1 XBTUSDT at 49910.*Bybit: sell 0\\.3 BTCUSDT at 50100.*Position on Kraken: 1[^0-9.].*Position on all exchanges: 0\\.7[^0-9].*PnL at 50200: 260[^0-9.]")
+    PASS_REGULAR_EXPRESSION "Best bid: 50100 on Bybit.*Best ask: 49910 on Kraken.*Arbitrage: 190.*Kraken: buy 1 XBTUSDT at 49910.*Bybit: sell 0\\.3 BTCUSDT at 50100.*Position on Kraken: 1[^0-9.].*Position on all exchanges: 0\\.7[^0-9].*PnL at 50200: 260[^0-9.].*Bybit: buy 2 MNTUSDT at 1\\.25[^0-9].*Kraken does not have MNTUSDT")
 endif()
 
 # Multi-agent venue simulation: several agents trading against one shared book
