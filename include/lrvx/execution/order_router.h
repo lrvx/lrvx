@@ -12,6 +12,7 @@
 #include "lrvx/book/composite_book_matrix.h"
 #include "lrvx/common.h"
 #include "lrvx/engine/abstract_subsystem.h"
+#include "lrvx/execution/routable_executor.h"
 #include "lrvx/util/sync/exchange_clock_sync.h"
 
 #include <array>
@@ -45,33 +46,6 @@ enum class RoutingError : uint8_t
   NoExecutor,
   ExchangeDisabled,
   NotSent  // the executor answered false: the action never left
-};
-
-// The router's own narrow order sink. Deliberately NOT
-// lrvx::IOrderExecutor from execution/abstract_executor.h: that one is
-// the full executor interface (submitOrder(const Order&), cancelOrder,
-// replaceOrder, submitOCO, capabilities) and is what SimulatedExecutor
-// implements. Two classes with the same fully-qualified name in one
-// program is an ODR violation, so this one carries a distinct name.
-class IRoutableExecutor
-{
- public:
-  virtual ~IRoutableExecutor() = default;
-
-  // Price and Quantity, not two int64_t raws: this is the one call where a
-  // swapped pair cannot be recovered afterwards, and the Decimal tags exist
-  // precisely to make that swap a compile error.
-  //
-  // False = the order did not leave and never will, so the router may give it to
-  // another exchange. An executor that cannot tell returns true.
-  virtual bool submit(SymbolId symbol,
-                      Side side,
-                      Price price,
-                      Quantity quantity,
-                      OrderId orderId) = 0;
-
-  // False = no cancel left, and the order may still be working.
-  virtual bool cancel(OrderId orderId) = 0;
 };
 
 template <size_t MaxExchanges = 4>

@@ -18,6 +18,7 @@
 #include "lrvx/connector/fix/fix_initiator.h"
 #include "lrvx/connector/fix/fix_tcp_client.h"
 #include "lrvx/connector/fix/fix_wire.h"
+#include "lrvx/execution/order_router.h"
 
 #include <gtest/gtest.h>
 #include <unistd.h>
