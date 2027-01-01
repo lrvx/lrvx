@@ -16,8 +16,7 @@
 //   - the public book, built from the reports alone, is the engine's book;
 //   - outside an auction, and without last look, the book is not crossed;
 //   - an order is canceled for a position limit only if its account has one, and
-//     for not reducing only if it is reduce-only (not asked of a fill-or-kill
-//     sweep, whose plan can shut out an order that has neither);
+//     for not reducing only if it is reduce-only;
 //   - the ladder book does all of this event for event like the reference one.
 //
 // The profiles are the ways a sweep can stop short or an order can leave the
@@ -155,7 +154,7 @@ struct Desk
     {
       holds.emplace_back(h->heldId, h->makerAccount);
     }
-    if (const auto* c = std::get_if<OrderCanceled>(&e); c != nullptr && !fillOrKill)
+    if (const auto* c = std::get_if<OrderCanceled>(&e); c != nullptr)
     {
       if ((c->reason == CancelReason::PositionLimitExceeded && !capped(c->account)) ||
           (c->reason == CancelReason::ReduceOnlyNotReducing && !reduceOnly.contains(c->id)))
@@ -168,10 +167,8 @@ struct Desk
 
   void submit(const InboundCommand& cmd, int64_t ts)
   {
-    fillOrKill = false;
     if (const auto* o = std::get_if<NewOrder>(&cmd))
     {
-      fillOrKill = o->tif == TimeInForce::FOK;
       totals.submitted(*o);
       ids.insert(o->id);
       if (o->reduceOnly)
@@ -200,7 +197,6 @@ struct Desk
     for (uint64_t a = 1; a <= ACCOUNTS; ++a)
     {
       const auto snap = eng.snapshotAccount(a);
-      resting += snap.openOrders.size();
       for (const auto& o : snap.openOrders)
       {
         live.insert(o.id);
@@ -209,6 +205,14 @@ struct Desk
             (!profile.decrements && t.exact && o.leaves + t.traded != t.size))
         {
           totals.fail(o.id, "the account snapshot disagrees with the reports");
+        }
+        if (eng.book().find(o.id) != nullptr)
+        {
+          ++resting;
+        }
+        else if (t.held.isZero() || o.leaves != t.held)
+        {
+          totals.fail(o.id, "an open order is neither in the book nor held whole");
         }
       }
       for (const auto& s : snap.pendingStops)
@@ -265,7 +269,6 @@ struct Desk
   uint64_t hash{0};
   uint64_t trades{0};
   bool auction{false};
-  bool fillOrKill{false};
   std::vector<std::pair<uint64_t, uint64_t>> holds;  // id, maker account
   std::set<OrderId> ids;                             // not yet seen dead
   std::set<OrderId> reduceOnly;

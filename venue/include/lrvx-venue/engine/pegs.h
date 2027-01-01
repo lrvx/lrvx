@@ -24,10 +24,10 @@ namespace lrvx::venue
 
 // Pegged orders: the spec of each one, and the price it should be tracking.
 //
-// The engine keeps the loop -- a reprice cancels the order, re-reserves
-// buying power and puts it back, which needs the book, the ledger and the
-// sink. What is decided here is WHICH orders are repriced, in what order, and
-// to what price.
+// The engine keeps the loop -- a reprice takes the order off the book,
+// re-reserves buying power and puts it back at the new price, which needs the
+// book, the ledger and the sink. What is decided here is WHICH orders are
+// repriced, in what order, and to what price.
 class PegBook
 {
  public:
@@ -41,8 +41,8 @@ class PegBook
   // Everything the peg target is a function of, read off the book and the
   // instrument config by the caller. Passing it in rather than reaching for
   // the book is what makes the target a testable pure decision -- and the
-  // caller has to take the order OUT of the book before it reads these, or a
-  // peg that is the touch references itself.
+  // caller has to read them as if the order itself were not there, or a peg
+  // that is the touch references itself.
   struct Market
   {
     bool hasBid{false};

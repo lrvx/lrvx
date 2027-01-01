@@ -38,7 +38,7 @@ void MatchingEngine<Book>::setLedger(Ledger* ledger, uint64_t venueAccount)
   clearing_.setLedger(ledger, venueAccount);
 }
 
-// Client reconnect reconciliation: the account's live resting orders and perp
+// Client reconnect reconciliation: the account's open orders and perp
 // position, open orders in id order. Balances come from the ledger; combine
 // at the gateway. Off the hot path (a query, not order flow).
 //
@@ -71,10 +71,34 @@ typename MatchingEngine<Book>::AccountSnapshot MatchingEngine<Book>::snapshotAcc
                                 r->cumQty - lastLook_.heldAsMaker(id)});
       }
     }
-    std::sort(s.openOrders.begin(), s.openOrders.end(),
-              [](const OrderView& a, const OrderView& b)
-              { return a.id < b.id; });
   }
+  // An order held whole is off the book, and one held on its way in has never
+  // been tracked either. What is held can still trade or come back, so the order
+  // is open, whatever its time in force.
+  const auto offBook = [&](OrderId id, uint64_t owner, Side side, Price price, Quantity cumQty)
+  {
+    if (owner == acct && book_.find(id) == nullptr)
+    {
+      s.openOrders.push_back({id, side, price, lastLook_.heldQtyFor(id), cumQty});
+    }
+  };
+  lastLook_.forEach(
+      [&](const Held& h)
+      {
+        offBook(h.maker, h.makerAccount, h.takerSide == Side::BUY ? Side::SELL : Side::BUY, h.price,
+                h.makerCumQtyAtHold);
+        // A market order has no price, whatever its price field was sent with.
+        offBook(h.taker, h.takerAccount, h.takerSide,
+                h.takerType == OrderType::MARKET ? Price{} : h.takerPrice, h.takerCumQtyAtHold);
+      });
+  std::sort(s.openOrders.begin(), s.openOrders.end(),
+            [](const OrderView& a, const OrderView& b)
+            { return a.id < b.id; });
+  // One entry per order, however many holds it has.
+  s.openOrders.erase(std::unique(s.openOrders.begin(), s.openOrders.end(),
+                                 [](const OrderView& a, const OrderView& b)
+                                 { return a.id == b.id; }),
+                     s.openOrders.end());
   stops_.forEachPending(
       [&](const NewOrder& o, Price trigger)
       {
@@ -201,10 +225,10 @@ bool MatchingEngine<Book>::hasHoldsFor(OrderId id) const
   return lastLook_.referencesOrder(id);
 }
 
-// Account of an order that last look holds as the taker. One held whole on its
-// way in is on no other list of the engine.
+// Account of an order that last look holds. One held whole on its way in is on
+// no other list of the engine, and nor is one that ended while it was held.
 template <class Book>
-std::optional<uint64_t> MatchingEngine<Book>::heldTakerAccount(OrderId id) const
+std::optional<uint64_t> MatchingEngine<Book>::heldAccount(OrderId id) const
 {
   std::optional<uint64_t> account;
   if (hasHoldsFor(id))
@@ -212,9 +236,9 @@ std::optional<uint64_t> MatchingEngine<Book>::heldTakerAccount(OrderId id) const
     lastLook_.forEach(
         [&](const auto& h)
         {
-          if (h.taker == id)
+          if (h.taker == id || h.maker == id)
           {
-            account = h.takerAccount;
+            account = h.taker == id ? h.takerAccount : h.makerAccount;
           }
         });
   }

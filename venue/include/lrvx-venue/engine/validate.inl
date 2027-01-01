@@ -402,9 +402,9 @@ FillLimit MatchingEngine<Book>::fillLimit(const RestingOrder& maker, const NewOr
 }
 
 // fillLimit against a state the sweep has not reached yet: `deltas` holds the
-// position change each account would already have taken on. Used by the
-// all-or-none precheck, which has to ask about every maker in the crossing
-// range as though the earlier ones had already printed.
+// position change each account would already have taken on. An all-or-none order
+// is swept on paper first, and asks this as though the earlier trades had
+// printed.
 template <class Book>
 FillLimit MatchingEngine<Book>::fillLimitDry(const RestingOrder& maker, const NewOrder& taker, Quantity want,
                                              const PositionDeltas& deltas) const
@@ -554,7 +554,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   if (o.peg != PegRef::None)
   {
     o.type = OrderType::LIMIT;  // a peg is a passive limit priced off the book
-    o.price = Price::fromRaw(pegTargetRaw(o.side, o.peg, o.pegOffsetRaw));
+    o.price = Price::fromRaw(pegTargetRaw(o.side, o.peg, o.pegOffsetRaw, o.id));
   }
   if (isConditional(o.type))
   {
@@ -607,6 +607,10 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   }
   committed = true;  // past all reject gates: the order will match/rest, and any
                      // OCO resolution is now owned by processOco / forgetOrder.
+  if (o.visibleQuantity.raw() < 0 || o.visibleQuantity >= o.quantity)
+  {
+    o.visibleQuantity = Quantity{};  // it shows itself whole, so it is not an iceberg
+  }
 
   if (session_.auction())
   {
@@ -626,7 +630,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     ro.reduceOnly = o.reduceOnly;
     ro.postOnly = o.postOnly;
     ro.lastLook = o.lastLook && cfg_.lastLookWindowNs.count() > 0;
-    if (o.visibleQuantity.raw() > 0 && o.visibleQuantity < o.quantity)
+    if (o.visibleQuantity.raw() > 0)
     {
       showPeak(ro, o.visibleQuantity);
     }
@@ -641,7 +645,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
       sink_(OrderRejected{o.id, o.symbol, why, o.accountId, o.clientOrderId});
       return;
     }
-    trackResting(o.id, o.accountId, o.stp);
+    trackResting(o.id, o.accountId, o.stp, o.session);
     if (market)
     {
       auctionMarket_.insert(o.id);
@@ -702,7 +706,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     // RestingOrder now so a later report (cancel, exec, modify) on this
     // order carries the real running total instead of starting over at 0.
     ro.cumQty = out.filled;
-    if (o.visibleQuantity.raw() > 0 && o.visibleQuantity < o.quantity)
+    if (o.visibleQuantity.raw() > 0)
     {
       showPeak(ro, o.visibleQuantity);
     }
@@ -731,7 +735,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     }
     else
     {
-      trackResting(o.id, o.accountId, o.stp);
+      trackResting(o.id, o.accountId, o.stp, o.session);
       if (o.tif == TimeInForce::GTD && static_cast<bool>(o.expiryNs))
       {
         expiry_.set(o.id, o.expiryNs);
@@ -743,8 +747,9 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
       // Public feed shows only the displayed peak (ro.leaves); the hidden
       // iceberg reserve (out.leaves - ro.leaves) is not leaked. Non-iceberg:
       // they match.
-      sink_(OrderAccepted{o.id, o.symbol, o.side, o.price, out.leaves, true, ro.leaves,
-                          o.accountId, o.clientOrderId, out.filled});
+      sink_(OrderAccepted{o.id, o.symbol, o.side, o.price,
+                          out.leaves + lastLook_.heldQtyFor(o.id), true, ro.leaves, o.accountId,
+                          o.clientOrderId, out.filled});
     }
   }
   else if (out.residualCanceled)
@@ -758,7 +763,16 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     // for it: this is its only chance to leave the group. Whether it filled
     // first is decided already -- the print is in oco_'s pending list and
     // processOco still cancels the siblings, this id simply is not one of them.
-    oco_.unlink(o.id);
+    // Unless its only fill is still to be decided: an accept is that print, so
+    // the order stays in the group until its last hold is resolved.
+    if (!out.filled.isZero() || !hasHoldsFor(o.id))
+    {
+      oco_.unlink(o.id);
+    }
+    // Its connection was noted when a part of it was held, and the hold can be
+    // over already. (A residual the book refused has no such hold: one that is
+    // over leaves the place of its maker free.)
+    forgetNameAndSession(o.id);
     lastLook_.endTaker(o.id);
     sink_(OrderCanceled{o.id, o.symbol, out.residualCancelReason, o.accountId, o.clientOrderId,
                         out.leaves, out.filled});

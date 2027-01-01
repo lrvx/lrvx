@@ -167,7 +167,7 @@ endif()
     # were not on it, and two that were on it did not exist.
     set(LRVX_VENUE_PERIMETER_HEADERS
         socket_acceptor.h tcp_gateway.h ws_gateway.h tls_gateway.h udp_multicast.h
-        session.h session_registry.h cancel_on_disconnect.h fix_session.h
+        session.h session_registry.h cancel_on_disconnect.h connection_end.h fix_session.h
         md_distribution.h md_recovery.h control_server.h control_api.h
         metrics_server.h rest_json.h)
     set(LRVX_VENUE_ENGINE_TESTS "")

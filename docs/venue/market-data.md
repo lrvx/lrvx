@@ -556,8 +556,8 @@ reports.
 
 That is why `OrderExecuted` and `OrderModified` carry two quantities:
 
-- `leavesQty`: the whole remaining (peak + hidden), for the owner's execution
-  report. You should see your own order in full.
+- `leavesQty`: the whole remaining (peak, hidden and held by last look), for the
+  owner's execution report. You should see your own order in full.
 - `displayLeaves`: the displayed peak, for the public feed.
 
 The publisher drives depth from `displayLeaves`. Using the whole remaining

@@ -633,7 +633,7 @@ TYPED_TEST(VenueOrderNames,
     Desk<TypeParam> d;
     d.send(lastLook(2, Side::SELL, 100, 4, OTHER));
     EXPECT_EQ(d.enter(A, Side::BUY, 100, 10),
-              (Reports{held({A, A}, 4), accepted({A, A}, 6, 100)}));
+              (Reports{held({A, A}, 4), accepted({A, A}, 10, 100)}));
     EXPECT_EQ(d.replace(A, B, price, 9),
               (Reports{replaced({2, 2, OTHER}, NO_NAME, 4, 100),
                        replaced({A, A}, NO_NAME, 10, 100), unheld({A, A}, 4),

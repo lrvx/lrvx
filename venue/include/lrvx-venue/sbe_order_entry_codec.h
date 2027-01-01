@@ -721,6 +721,12 @@ class SbeOrderEntryCodec
     {
       trailing += 8;
     }
+    // PositionAdjusted has carried its note after `seq` since the template
+    // appeared, in version 5.
+    if (h.templateId == u16(OutTmpl::PositionAdjusted))
+    {
+      trailing += kAdjustNoteLen;
+    }
     return h.blockLength >= trailing ? static_cast<uint16_t>(h.blockLength - trailing) : 0;
   }
 

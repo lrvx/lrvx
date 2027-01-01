@@ -120,13 +120,32 @@ void MatchingEngine<Book>::LastLookHost::rememberStp(OrderId id, STPMode stp)
 }
 
 template <class Book>
+void MatchingEngine<Book>::LastLookHost::rememberSession(OrderId id, uint32_t session)
+{
+  e_.sessions_.tie(id, session);
+}
+
+template <class Book>
 void MatchingEngine<Book>::LastLookHost::adoptRestingTaker(const Held& h)
 {
-  e_.trackResting(h.taker, h.takerAccount, e_.stpOf(h.taker));
+  e_.trackResting(h.taker, h.takerAccount, e_.stpOf(h.taker), e_.sessionOf(h.taker));
   if (h.takerTif == TimeInForce::GTD && static_cast<bool>(h.takerExpiryNs))
   {
     e_.expiry_.set(h.taker, h.takerExpiryNs);
   }
+}
+
+template <class Book>
+bool MatchingEngine<Book>::LastLookHost::isLive(OrderId id) const
+{
+  return e_.pub_.tracked(id);
+}
+
+template <class Book>
+void MatchingEngine<Book>::LastLookHost::endOrder(OrderId id)
+{
+  e_.releaseReservationExceptHeld(id);
+  e_.forgetOrder(id);
 }
 
 // ---- what only the engine can answer ------------------------------------

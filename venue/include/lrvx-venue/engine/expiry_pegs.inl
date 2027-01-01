@@ -53,27 +53,33 @@ void MatchingEngine<Book>::expireOrders()
 
 // The best price anybody quotes on `side`, for whatever is priced off the book.
 // The market orders an auction has collected rest at the edge of the band, and
-// that is not a quote.
+// that is not a quote. Nor is the order `self` that is being priced, if any.
 template <class Book>
-std::optional<Price> MatchingEngine<Book>::bestQuoted(Side side) const
+std::optional<Price> MatchingEngine<Book>::bestQuoted(Side side, std::optional<OrderId> self) const
 {
-  const auto best = side == Side::BUY ? book_.bestBid() : book_.bestAsk();
+  const auto best = self                ? book_.bestWithout(side, *self)
+                    : side == Side::BUY ? book_.bestBid()
+                                        : book_.bestAsk();
   if (!best || auctionMarket_.empty())
   {
     return best;
   }
   std::vector<std::pair<Price, Quantity>> quoted;
-  quotedLevels(side, quoted);
+  quotedLevels(side, quoted, self);
   return quoted.empty() ? std::nullopt : std::optional<Price>{quoted.front().first};
 }
 
 // Peg price for `side` tracking `ref` (+ signed offset), tick-aligned, clamped
-// to not cross the opposite touch and to stay inside the price band.
+// to not cross the opposite touch and to stay inside the price band. The order
+// itself (`self`) is left out of the market it is priced from: a peg that is the
+// touch would otherwise reference itself and step one tick toward the opposite
+// side on every command.
 template <class Book>
-int64_t MatchingEngine<Book>::pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw) const
+int64_t MatchingEngine<Book>::pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw,
+                                           OrderId self) const
 {
-  const auto bb = bestQuoted(Side::BUY);
-  const auto ba = bestQuoted(Side::SELL);
+  const auto bb = bestQuoted(Side::BUY, self);
+  const auto ba = bestQuoted(Side::SELL, self);
   PegBook::Market m;
   m.hasBid = bb.has_value();
   m.bidRaw = bb ? bb->raw() : 0;
@@ -86,9 +92,11 @@ int64_t MatchingEngine<Book>::pegTargetRaw(Side side, PegRef ref, int64_t offset
   return PegBook::targetRaw(side, ref, offsetRaw, m);
 }
 
-// Re-price pegged orders to track the book at each submit boundary. Repricing
-// re-queues the order (time priority resets) and, for real-money settlement,
-// re-reserves buying power at the new price (cancels the peg if unaffordable).
+// Re-price pegged orders to track the book at each submit boundary. An order
+// whose target has not changed is not touched and keeps its place in the queue.
+// Repricing re-queues the order (time priority resets) and, for real-money
+// settlement, re-reserves buying power at the new price (cancels the peg if
+// unaffordable).
 template <class Book>
 void MatchingEngine<Book>::repeg()
 {
@@ -105,39 +113,25 @@ void MatchingEngine<Book>::repeg()
     {
       continue;
     }
-    const PegBook::Peg pg = *spec;
-    // A peg reprice releases and re-reserves buying power at the new price;
-    // an open hold against the old price/reservation would settle against a
-    // reservation that no longer covers it -- resolve holds first.
-    rejectHoldsFor(id);
-    // Remove the order from the book BEFORE computing its peg target: otherwise
-    // pegTargetRaw reads best-bid/ask/mid INCLUDING this order's own resting
-    // quantity, so a peg that is the touch references itself and ratchets one
-    // tick toward the opposite touch on every submit (creep + priority churn +
-    // OrderModified spam) even when the real market never moved. Cancelling
-    // first mirrors the creation path, where the order isn't resting yet.
-    auto ro = book_.cancel(id);
-    if (!ro)
+    // An open hold settles from the reservation at the price it was taken at, and
+    // a reprice replaces that reservation. The order waits: the command that
+    // answers its last hold brings it to its target.
+    if (hasHoldsFor(id))
+    {
+      continue;
+    }
+    const RestingOrder* const resting = book_.find(id);
+    if (resting == nullptr)
     {
       pegs_.erase(id);
       continue;  // already filled / gone
     }
-    const int64_t target = pegTargetRaw(pg.side, pg.ref, pg.offsetRaw);
-    if (ro->price.raw() == target)
+    const int64_t target = pegTargetRaw(spec->side, spec->ref, spec->offsetRaw, id);
+    if (resting->price.raw() == target)
     {
-      // Unchanged -> put it back. The node it just gave up is still free and
-      // the price has not moved, so the book cannot refuse; if it ever does,
-      // the order is gone and its owner hears about it instead of losing it.
-      if (restOnBook(ro->side, *ro) != RejectReason::None)
-      {
-        releaseReservation(id);
-        forgetOrder(id);
-        pegs_.erase(id);
-        sink_(OrderCanceled{id, cfg_.id, CancelReason::BookRefused, ro->accountId,
-                            ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
-      }
       continue;
     }
+    const auto ro = book_.cancel(id);
     // The reprice is re-funded whether or not a ledger is bound: with no
     // ledger reserveFunds still consults the setCreditCheck hook, and
     // skipping the whole block here was the one path where a repriced peg

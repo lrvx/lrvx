@@ -9,8 +9,8 @@
  * Hash-bucket order must not reach anything observable (perimeter half).
  *
  * The FIX session sidecar is the venue's only hand-rolled binary file outside
- * the journal: `<base>.fixsessions`, written at every checkpoint boundary with
- * a CRC32 over the whole payload. Both halves of it -- FixSessionHost's
+ * the journal: `<base>.fixsessions`, written at a clean stop with a CRC32 over
+ * the whole payload. Both halves of it -- FixSessionHost's
  * inbound expectedIn and SessionRegistry's outbound lastSeq -- were serialized
  * by walking an unordered_map, so the BYTES, and the CRC over them, were a
  * function of which standard library the venue was built against rather than

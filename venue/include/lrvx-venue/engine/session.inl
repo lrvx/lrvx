@@ -314,21 +314,31 @@ Price MatchingEngine<Book>::marketRestPrice(Side side, Price named) const
 
 // The levels of `side`, best first, without the market orders of the auction:
 // the prices somebody asked for. A peg with nothing to follow and no band to stop
-// it can stand at zero or below, and nobody can ask for that.
+// it can stand at zero or below, and nobody can ask for that. `except` leaves one
+// more order out.
 template <class Book>
-void MatchingEngine<Book>::quotedLevels(Side side, std::vector<std::pair<Price, Quantity>>& out) const
+void MatchingEngine<Book>::quotedLevels(Side side, std::vector<std::pair<Price, Quantity>>& out,
+                                        std::optional<OrderId> except) const
 {
   book_.levels(side, out);
-  for (const OrderId id : auctionMarket_)
+  const auto leaveOut = [&](OrderId id)
   {
     const RestingOrder* o = book_.find(id);
     if (o == nullptr || o->side != side)
     {
-      continue;
+      return;
     }
     const auto level = std::find_if(out.begin(), out.end(), [&](const auto& l)
                                     { return l.first == o->price; });
     level->second -= o->leaves + o->hidden;
+  };
+  for (const OrderId id : auctionMarket_)
+  {
+    leaveOut(id);
+  }
+  if (except)
+  {
+    leaveOut(*except);
   }
   std::erase_if(out, [](const auto& l)
                 { return l.second.isZero() || l.first.raw() <= 0; });
