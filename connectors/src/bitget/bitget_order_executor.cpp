@@ -1121,7 +1121,7 @@ void BitgetOrderExecutorT<Policies>::onCancelRefused(const OrderState& order, bo
                           what += ", the venue's order is " + end.triggeredOrderId;
                         }
                       }
-                      else if (end.status == "fail_execute")
+                      else if (end.status == "fail_execute" || end.status == "fail_trigger")
                       {
                         what = "the order is over, it failed to trigger";
                       }

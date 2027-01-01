@@ -231,6 +231,8 @@ TEST(BitgetStopCancel, AStopThatHasTriggeredIsOver)
        "cancel rejected: the order has triggered"},
       {R"(,"planStatus":"fail_execute","executeOrderId":"")",
        "cancel rejected: the order is over, it failed to trigger"},
+      {R"(,"planStatus":"fail_trigger","executeOrderId":"")",
+       "cancel rejected: the order is over, it failed to trigger"},
   };
   // The answer that lists the refusal, one that is a refusal, and no answer.
   const Reply refusals[] = {
