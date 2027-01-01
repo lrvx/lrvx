@@ -324,7 +324,7 @@ TEST(OrderTrackerReuse, AReplacementCannotHaveTheIdOfAnyOtherOrder)
       const Order replacement = makeOrder(1, 200.0, 5.0);
       waitPast(now());
 
-      EXPECT_FALSE(inPlace ? tracker.onAmended(kOld, replacement, "X-other", "c-other")
+      EXPECT_FALSE(inPlace ? tracker.onAmended(kOld, replacement, "X-other", "c-other").has_value()
                            : tracker.onReplaced(kOld, replacement, "X-other", "c-other"));
 
       expectSameEntry(tracker.get(1), before);

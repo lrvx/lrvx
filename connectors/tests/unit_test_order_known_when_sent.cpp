@@ -535,24 +535,27 @@ TYPED_TEST(ReplaceKnownWhenSent, TheReplacementHoldsTheIdsTheVenueKnowsItBy)
   }
 }
 
-// The order is known under its new id, and an amend sent for the old one would
-// change it there.
-TEST(ReplaceKnownWhenSentBybit, AReplacedOrderIsNotReplacedAgain)
+// The order is known under its new id. Bybit would take an amend sent for the old
+// one and change it there.
+TYPED_TEST(ReplaceKnownWhenSent, AReplacedOrderIsNotReplacedAgain)
 {
   for (const OrderId newId : {OrderId{1}, OrderId{2}, OrderId{3}})
   {
     SCOPED_TRACE("new id " + std::to_string(newId));
-    Rig<BybitRoute> r;
+    Rig<TypeParam> r;
     r.submit(1);
     r.ex->replaceOrder(1, orderOf(r, 2, 60000.2, 0.02));
     ASSERT_TRUE(r.tracker.isActive(2));
     const auto first = r.tracker.get(1);
     const auto second = r.tracker.get(2);
     const std::size_t sent = r.venue.count();
+    const std::size_t published = r.drain().size();
 
     r.ex->replaceOrder(1, orderOf(r, newId, 60000.3, 0.03));
 
-    expectOnly(r.drain(), OrderEventStatus::REPLACE_REJECTED, 1, "unknown_order");
+    auto events = r.drain();
+    events.erase(events.begin(), events.begin() + static_cast<std::ptrdiff_t>(published));
+    expectOnly(events, OrderEventStatus::REPLACE_REJECTED, 1, "unknown_order");
     EXPECT_EQ(r.venue.count(), sent);
     expectSameEntry(r.tracker.get(1), first);
     expectSameEntry(r.tracker.get(2), second);

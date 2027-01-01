@@ -385,7 +385,8 @@ TEST(OrderTrackerReplacedTest, AReplacementUnderTheSameIdFitsAFullTracker)
     const auto replace = [&](OrderTracker& tracker, OrderId id)
     {
       const Order order = makeOrder(id, 101.0, 3.0);
-      return inPlace ? tracker.onAmended(id, order, "ex-new") : tracker.onReplaced(id, order, "ex-new");
+      return inPlace ? tracker.onAmended(id, order, "ex-new").has_value()
+                     : tracker.onReplaced(id, order, "ex-new");
     };
 
     OrderTracker live(2);
@@ -577,12 +578,17 @@ TEST(OrderTrackerAmendedTest, AnOrderThatHasEndedStaysEnded)
         }
         ASSERT_TRUE(end(tracker));
 
-        EXPECT_TRUE(tracker.onAmended(1, makeOrder(newId, 101.0, 2.0), "", "c-1"));
+        const auto amendment = tracker.onAmended(1, makeOrder(newId, 101.0, 2.0), "", "c-1");
 
-        EXPECT_EQ(tracker.getStatus(1), status);
-        expectEntry(tracker, newId, {status, 101.0, 2.0, filled, "ex-1", "c-1"});
+        ASSERT_TRUE(amendment.has_value());
+        EXPECT_TRUE(amendment->isOver);
+        EXPECT_EQ(amendment->order.id, 1u);
+        EXPECT_EQ(amendment->order.filledQuantity, Quantity::fromDouble(filled));
+        EXPECT_EQ(amendment->newOrder.id, newId);
+        expectEntry(tracker, 1, {status, 100.0, 1.0, filled, "ex-1", "c-1"});
+        EXPECT_EQ(tracker.totalOrderCount(), 1u);
         EXPECT_EQ(tracker.activeOrderCount(), 0u);
-        EXPECT_FALSE(tracker.onFilled(newId, Quantity::fromDouble(0.1)));
+        EXPECT_FALSE(tracker.onFilled(1, Quantity::fromDouble(0.1)));
       }
     }
   }
@@ -757,6 +763,19 @@ TEST(OrderTrackerAmendedTest, AnAmendOfAReplacedOrderIsAboutTheEntryThatHasItNow
   }
 }
 
+// An order can keep its venue id through a replace too.
+TEST(OrderTrackerAmendedTest, AnAmendThatNamesNoVenueIdIsAboutTheOneOfTheEntry)
+{
+  OrderTracker tracker;
+  ASSERT_TRUE(tracker.onSubmitted(makeOrder(1), "ex-1", "c-1"));
+  ASSERT_TRUE(tracker.onReplaced(1, makeOrder(2, 101.0, 2.0), "ex-1", "c-1"));
+
+  EXPECT_TRUE(tracker.onAmended(1, makeOrder(1, 102.0, 3.0), "", "c-1"));
+
+  expectEntry(tracker, 2, {OrderEventStatus::SUBMITTED, 102.0, 3.0, 0.0, "ex-1", "c-1"});
+  EXPECT_EQ(tracker.getStatus(1), OrderEventStatus::REPLACED);
+}
+
 // The answer to the second amend comes when the order is over.
 TEST(OrderTrackerAmendedTest, AnAmendOfAReplacedOrderDoesNotReopenTheOneThatHasEnded)
 {
@@ -765,15 +784,19 @@ TEST(OrderTrackerAmendedTest, AnAmendOfAReplacedOrderDoesNotReopenTheOneThatHasE
   ASSERT_TRUE(tracker.onAmended(1, makeOrder(2, 101.0, 2.0), "", "c-1"));
   ASSERT_TRUE(tracker.onCanceled(2));
 
-  EXPECT_TRUE(tracker.onAmended(1, makeOrder(1, 102.0, 3.0), "", "c-1"));
+  const auto amendment = tracker.onAmended(1, makeOrder(1, 102.0, 3.0), "", "c-1");
 
+  ASSERT_TRUE(amendment.has_value());
+  EXPECT_TRUE(amendment->isOver);
+  EXPECT_EQ(amendment->order.id, 2u);
+  EXPECT_EQ(amendment->newOrder.id, 2u);
   EXPECT_EQ(tracker.getStatus(1), OrderEventStatus::REPLACED);
-  expectEntry(tracker, 2, {OrderEventStatus::CANCELED, 102.0, 3.0, 0.0, "ex-1", "c-1"});
+  expectEntry(tracker, 2, {OrderEventStatus::CANCELED, 101.0, 2.0, 0.0, "ex-1", "c-1"});
   EXPECT_EQ(tracker.activeOrderCount(), 0u);
 }
 
-// The end came before both answers, so neither id was replaced.
-TEST(OrderTrackerAmendedTest, TwoAmendsOfAnOrderThatHasEndedChangeTheSameEntry)
+// The end came before both answers, so neither amend has changed the order.
+TEST(OrderTrackerAmendedTest, TwoAmendsOfAnOrderThatHasEndedLeaveItAsItIs)
 {
   for (const OrderId second : {OrderId{1}, OrderId{2}})
   {
@@ -782,12 +805,17 @@ TEST(OrderTrackerAmendedTest, TwoAmendsOfAnOrderThatHasEndedChangeTheSameEntry)
     ASSERT_TRUE(tracker.onSubmitted(makeOrder(1, 100.0, 1.0), "ex-1", "c-1"));
     ASSERT_TRUE(tracker.onCanceled(1));
 
-    EXPECT_TRUE(tracker.onAmended(1, makeOrder(2, 101.0, 2.0), "ex-1", "c-1"));
-    EXPECT_TRUE(tracker.onAmended(1, makeOrder(second, 102.0, 3.0), "ex-1", "c-1"));
+    for (const Order& order : {makeOrder(2, 101.0, 2.0), makeOrder(second, 102.0, 3.0)})
+    {
+      const auto amendment = tracker.onAmended(1, order, "ex-1", "c-1");
+      ASSERT_TRUE(amendment.has_value());
+      EXPECT_TRUE(amendment->isOver);
+      EXPECT_EQ(amendment->order.id, 1u);
+      EXPECT_EQ(amendment->newOrder.id, order.id);
+    }
 
     expectEntry(tracker, 1, {OrderEventStatus::CANCELED, 100.0, 1.0, 0.0, "ex-1", "c-1"});
-    expectEntry(tracker, 2, {OrderEventStatus::CANCELED, 102.0, 3.0, 0.0, "ex-1", "c-1"});
-    EXPECT_EQ(tracker.activeOrderCount(), 0u);
+    EXPECT_EQ(tracker.totalOrderCount(), 1u);
   }
 }
 
@@ -865,7 +893,13 @@ TEST(OrderTrackerAmendedTest, AnAmendOfAnUnknownOrderIsAReplacementOfOne)
     const Order order = makeOrder(c.newId, 101.0, 2.0);
 
     const bool taken = replaced.onReplaced(kUnknown, order, c.exchangeOrderId, "c-5");
-    EXPECT_EQ(amended.onAmended(kUnknown, order, c.exchangeOrderId, "c-5"), taken);
+    const auto amendment = amended.onAmended(kUnknown, order, c.exchangeOrderId, "c-5");
+    ASSERT_EQ(amendment.has_value(), taken);
+    if (amendment)
+    {
+      EXPECT_EQ(amendment->order.id, kUnknown);
+      EXPECT_EQ(amendment->newOrder.id, c.newId);
+    }
 
     expectSameOrders(amended, replaced, kUnknown);
     for (const char* id : {"ex-1", "ex-2", "ex-5", "ex-9"})

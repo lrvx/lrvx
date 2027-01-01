@@ -11,14 +11,17 @@
 #include "lrvx-connectors/bybit/authenticated_rest_client.h"
 #include "lrvx-connectors/execution/order_tif.h"
 #include "lrvx-connectors/execution/request_outcome.h"
+#include "lrvx-connectors/execution/venue_order_events.h"
 #include "lrvx-connectors/execution/venue_price.h"
 
+#include <lrvx/backtest/modified_order.h>
 #include <lrvx/common.h>
 #include <lrvx/engine/symbol_registry.h>
 #include <lrvx/execution/events/order_event.h>
 #include <lrvx/execution/order_price_rule.h>
 #include <lrvx/execution/order_tracker.h>
 #include <lrvx/log/log.h>
+#include <lrvx/util/base/time.h>
 
 #include <simdjson.h>
 
@@ -257,6 +260,20 @@ void BybitOrderExecutorT<Policies>::publishReplaceRejected(const Order& order,
 }
 
 template <typename Policies>
+void BybitOrderExecutorT<Policies>::publishReplaced(const Order& order, const Order& newOrder)
+{
+  if (_orderBus)
+  {
+    OrderEvent ev;
+    ev.status = OrderEventStatus::REPLACED;
+    ev.order = order;
+    ev.newOrder = newOrder;
+    ev.publishNs = nowMonoNanos();
+    _orderBus->publish(std::move(ev));
+  }
+}
+
+template <typename Policies>
 void BybitOrderExecutorT<Policies>::publishRateLimited(const Order& order)
 {
   if (_orderBus)
@@ -490,6 +507,12 @@ void BybitOrderExecutorT<Policies>::sendCancelOrder(OrderId orderId)
   }
 
   const Order target = state->localOrder;
+  // The order goes on under another id, and the venue would cancel it there.
+  if (state->status == OrderEventStatus::REPLACED)
+  {
+    publishCancelRejected(target, kRejectUnknownOrder);
+    return;
+  }
   auto info = _registry->getSymbolInfo(target.symbol);
   if (!info.has_value())
   {
@@ -566,60 +589,69 @@ void BybitOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldOrderId, const O
     return;
   }
   const Order target = state->localOrder;
+  // The venue takes a trigger, a price and a size, and keeps the rest of the order.
+  const Order amended = replacementOf(target, newOrder);
   // The order goes on under another id, and the venue would amend it there.
   if (state->status == OrderEventStatus::REPLACED)
   {
-    publishReplaceRejected(target, newOrder, kRejectUnknownOrder);
+    publishReplaceRejected(target, amended, kRejectUnknownOrder);
     return;
   }
   // A strategy's modify keeps the id of its order.
   if (newOrder.id != oldOrderId && _orderTracker->isIdTaken(newOrder.id))
   {
-    publishReplaceRejected(target, newOrder, kRejectDuplicateOrderId);
+    publishReplaceRejected(target, amended, kRejectDuplicateOrderId);
     return;
   }
 
-  // The amended order lives on the original's symbol; a replacement built
-  // from a price and a size alone (what a strategy's modify sends) carries
-  // no symbol of its own.
   auto info = _registry->getSymbolInfo(target.symbol);
   if (!info.has_value())
   {
-    publishReplaceRejected(target, newOrder, "no symbol info registered");
+    publishReplaceRejected(target, amended, "no symbol info registered");
     return;
   }
-  if (venue_price::isOffTick(newOrder.price, *info))
+  if (const char* offTick = venue_price::offTickReason(amended, *info))
   {
-    publishReplaceRejected(target, newOrder, kRejectPriceOffTick);
+    publishReplaceRejected(target, amended, offTick);
     return;
   }
-  if (const char* offLot = venue_price::offLotReason(newOrder, *info))
+  if (const char* offLot = venue_price::offLotReason(amended, *info))
   {
-    publishReplaceRejected(target, newOrder, offLot);
+    publishReplaceRejected(target, amended, offLot);
     return;
   }
 
-  std::string qty = newOrder.quantity.toString();
-  std::string price = venue_price::wireDecimal(newOrder.price);
+  std::string qty = amended.quantity.toString();
+  std::string price = venue_price::wireDecimal(amended.price);
+  const std::string trigger = venue_price::wireDecimal(amended.triggerPrice);
 
   std::string body;
-  body.reserve(128 + qty.size() + price.size());
+  body.reserve(160 + qty.size() + price.size() + trigger.size());
   body.append("{\"category\":\"").append(Bybit::toString(info->type)).append("\",");
   body.append("\"symbol\":\"").append(info->symbol).append("\",");
   appendOrderRef(body, oldOrderId, *state);
-  body.append(",\"qty\":\"").append(qty).append("\",");
-  body.append("\"price\":\"").append(price).append("\"}");
+  body.append(",\"qty\":\"").append(qty).append("\"");
+  if (amended.triggerPrice != target.triggerPrice)
+  {
+    body.append(",\"triggerPrice\":\"").append(trigger).append("\"");
+  }
+  // One that fills at market has no price to change.
+  if (!worksAtTrigger(amended.type))
+  {
+    body.append(",\"price\":\"").append(price).append("\"");
+  }
+  body.append("}");
 
   LRVX_LOG_INFO("[BybitOrderExecutor] Replacing order: localId="
                 << oldOrderId << " exchangeId=" << state->exchangeOrderId << " newQty=" << qty
-                << " newPrice=" << price);
+                << " newPrice=" << price << " newTrigger=" << trigger);
 
   const auto wait = _policies.timeout.trackReplace(oldOrderId);
 
   _client->post(
       "/v5/order/amend", body,
       guarded(_lifeline,
-              [this, oldOrderId, newOrder, target, wait,
+              [this, oldOrderId, amended, target, wait,
                clientId = state->clientOrderId](std::string_view response)
               {
                 _policies.timeout.clear(wait);
@@ -627,19 +659,29 @@ void BybitOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldOrderId, const O
                 const VenueAck ack = readBybitAck(response);
                 if (!ack.accepted())
                 {
-                  publishReplaceRejected(target, newOrder, ack.reason);
+                  publishReplaceRejected(target, amended, ack.reason);
                   return;
                 }
 
                 LRVX_LOG_INFO("[BybitOrderExecutor] Replace successful: orderId=" << oldOrderId);
                 // The amended order keeps both of its ids at the venue.
-                _orderTracker->onAmended(oldOrderId, newOrder, ack.orderId, clientId);
+                const auto amendment =
+                    _orderTracker->onAmended(oldOrderId, amended, ack.orderId, clientId);
+                if (amendment && amendment->isOver)
+                {
+                  publishReplaceRejected(amendment->order, amendment->newOrder,
+                                         "the order was over by the time the amend was answered");
+                }
+                else if (amendment)
+                {
+                  publishReplaced(amendment->order, amendment->newOrder);
+                }
               }),
       guarded(_lifeline,
-              [this, newOrder, target, wait](std::string_view err)
+              [this, amended, target, wait](std::string_view err)
               {
                 _policies.timeout.clear(wait);
-                publishReplaceRejected(target, newOrder, "transport error: " + std::string(err));
+                publishReplaceRejected(target, amended, "transport error: " + std::string(err));
               }));
 }
 

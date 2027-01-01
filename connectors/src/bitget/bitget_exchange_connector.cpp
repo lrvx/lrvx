@@ -8,6 +8,7 @@
  */
 
 #include "lrvx-connectors/bitget/bitget_exchange_connector.h"
+#include "lrvx-connectors/execution/venue_order_events.h"
 #include "lrvx-connectors/net/ix_websocket_client.h"
 #include "lrvx-connectors/util/safe_parse.h"
 #include "lrvx/engine/symbol_registry.h"
@@ -917,15 +918,16 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
         }
         else
         {
-          auto coidOpt = util::parseUint64(clientOid);
-          if (!coidOpt)
+          clientId = parseClientOrderId(clientOid);
+          if (!clientId)
           {
             _logger->warn("[Bitget] Invalid clientOid in order event");
             continue;
           }
-          clientId = static_cast<OrderId>(*coidOpt);
           ev.order.id = *clientId;
         }
+        const VenueOrderName name{venueOrderId, clientId, clientOid};
+        const std::string key(venueOrderId.empty() ? clientOid : venueOrderId);
         const auto text = [&d](std::string_view key) -> std::string_view
         {
           std::string_view value;
@@ -1020,25 +1022,29 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
         // push that does carry a fillPrice reports the same accBaseVolume and
         // publishes the whole held increment. The order's status and
         // cumulative quantity still go out, demoted to ACCEPTED.
-        const bool advancesFill = !haveCumulative || ev.order.filledQuantity.raw() >
-                                                         _reportedFill.reported(ev.order.id).raw();
+        const bool advancesFill =
+            !haveCumulative || ev.order.filledQuantity.raw() > _reportedFill.reported(key).raw();
         if (isFill && advancesFill && !fillPriceReported)
         {
           ev.status = OrderEventStatus::ACCEPTED;
           ev.fillQty = Quantity{};
-          publishPrivate(std::move(ev), venueOrderId, clientId);
+          publishVenueEvent(_orderTracker, *_orderBus, name, std::move(ev));
           continue;
         }
 
         if (isFill && haveCumulative)
         {
           // A push that carries no new cumulative quantity is the venue
-          // repeating itself, not a second execution.
-          const Quantity newlyFilled = _reportedFill.advance(ev.order.id, ev.order.filledQuantity);
+          // repeating itself, not a second execution. The end of the order is
+          // news all the same, once.
+          const Quantity newlyFilled =
+              _reportedFill.advance(key, ev.order.filledQuantity, ev.fillPrice);
           if (newlyFilled.isZero())
           {
             ev.fillQty = Quantity{};
-            tellTracker(ev, venueOrderId, clientId);
+            const bool isNews =
+                ev.status == OrderEventStatus::FILLED && _reportedFill.complete(key);
+            publishVenueEvent(_orderTracker, *_orderBus, name, std::move(ev), isNews);
             continue;
           }
           // baseVolume is the venue's view of the execution it is reporting
@@ -1052,12 +1058,38 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
             ev.fillQty = newlyFilled;
           }
         }
+        if (ev.status == OrderEventStatus::CANCELED && haveCumulative)
+        {
+          // The end of the order can count a fill that has not been published, and
+          // nothing comes after it. CANCELED moves no position, so the fill goes
+          // out first.
+          BasicFillWatermark<std::string>::Increment rest;
+          if (const auto average = util::parsePrice(text("priceAvg"));
+              average && average->raw() > 0)
+          {
+            rest = _reportedFill.advanceToAverage(key, ev.order.filledQuantity, *average);
+          }
+          else if (fillPriceReported)
+          {
+            rest = {_reportedFill.advance(key, ev.order.filledQuantity, ev.fillPrice),
+                    ev.fillPrice};
+          }
+          ev.fillQty = Quantity{};
+          if (!rest.quantity.isZero())
+          {
+            OrderEvent fill = ev;
+            fill.status = OrderEventStatus::PARTIALLY_FILLED;
+            fill.fillQty = rest.quantity;
+            fill.fillPrice = rest.price;
+            publishVenueEvent(_orderTracker, *_orderBus, name, std::move(fill));
+          }
+        }
         if (ev.status == OrderEventStatus::FILLED || ev.status == OrderEventStatus::CANCELED)
         {
-          _reportedFill.complete(ev.order.id);
+          _reportedFill.complete(key);
         }
 
-        publishPrivate(std::move(ev), venueOrderId, clientId);
+        publishVenueEvent(_orderTracker, *_orderBus, name, std::move(ev));
       }
     }
   }
@@ -1066,23 +1098,6 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
     LRVX_LOG_ERROR(std::string("[Bitget] priv json error: ") + e.what());
     _logger->warn(std::string("[Bitget] priv json error: ") + e.what());
   }
-}
-
-void BitgetExchangeConnector::tellTracker(const OrderEvent& ev, std::string_view exchangeOrderId,
-                                          std::optional<OrderId> clientId)
-{
-  if (_orderTracker)
-  {
-    _orderTracker->onVenueEvent(ev, exchangeOrderId, clientId);
-  }
-}
-
-void BitgetExchangeConnector::publishPrivate(OrderEvent ev, std::string_view exchangeOrderId,
-                                             std::optional<OrderId> clientId)
-{
-  tellTracker(ev, exchangeOrderId, clientId);
-  ev.publishNs = nowMonoNanos();
-  _orderBus->publish(std::move(ev));
 }
 
 void BitgetExchangeConnector::loadInstrumentSpecs()
