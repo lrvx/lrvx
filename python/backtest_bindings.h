@@ -194,11 +194,7 @@ class PySimulatedExecutor
     // so `price` doubles as the trigger when the caller left `trigger`
     // unset. STOP_LIMIT / TAKE_PROFIT_LIMIT need both values and fall
     // back the same way only when no explicit trigger is given.
-    const bool isConditional =
-        order.type == OrderType::STOP_MARKET || order.type == OrderType::STOP_LIMIT ||
-        order.type == OrderType::TAKE_PROFIT_MARKET ||
-        order.type == OrderType::TAKE_PROFIT_LIMIT;
-    if (isConditional)
+    if (waitsForTrigger(order.type))
     {
       order.triggerPrice = Price::fromDouble(trigger > 0.0 ? trigger : price);
     }
@@ -291,22 +287,27 @@ class PySimulatedExecutor
                      const std::string& stopSide, const std::string& stopType,
                      double stopTriggerPrice)
   {
-    BracketOrder b;
-    b.bracketId = bracketId;
-    b.symbol = symbol;
-    b.entry.side = parseSide(entrySide);
-    b.entry.type = parseOrderType(entryType);
-    b.entry.price = Price::fromDouble(entryPrice);
-    b.entry.quantity = Quantity::fromDouble(quantity);
-    b.takeProfit.side = parseSide(tpSide);
-    b.takeProfit.type = parseOrderType(tpType);
-    b.takeProfit.price = Price::fromDouble(tpPrice);
-    b.takeProfit.quantity = Quantity::fromDouble(quantity);
-    b.stop.side = parseSide(stopSide);
-    b.stop.type = parseOrderType(stopType);
-    b.stop.triggerPrice = Price::fromDouble(stopTriggerPrice);
-    b.stop.quantity = Quantity::fromDouble(quantity);
-    _executor.submitBracket(b);
+    const OrderType entry = parseOrderType(entryType);
+    if (entry == OrderType::TRAILING_STOP)
+    {
+      throw py::value_error(
+          "submit_bracket: entry_type 'trailing_stop' needs an offset, and a bracket takes none");
+    }
+    // An exit of any other type closes the position as soon as it is armed, or never.
+    const OrderType takeProfit =
+        parseChoice<OrderType>("bracket tp_type", tpType,
+                               {{"limit", OrderType::LIMIT},
+                                {"iceberg", OrderType::ICEBERG},
+                                {"tp_market", OrderType::TAKE_PROFIT_MARKET},
+                                {"tp_limit", OrderType::TAKE_PROFIT_LIMIT}});
+    const OrderType stop = parseChoice<OrderType>("bracket stop_type", stopType,
+                                                  {{"stop_market", OrderType::STOP_MARKET},
+                                                   {"stop_limit", OrderType::STOP_LIMIT}});
+    _executor.submitBracket({.bracketId = bracketId,
+                             .symbol = symbol,
+                             .entry = bracketLeg(entrySide, entry, entryPrice, quantity),
+                             .takeProfit = bracketLeg(tpSide, takeProfit, tpPrice, quantity),
+                             .stop = bracketLeg(stopSide, stop, stopTriggerPrice, quantity)});
   }
   void cancelBracket(uint64_t bracketId) { _executor.cancelBracket(bracketId); }
   void setBracketChildArmMode(const std::string& mode)
@@ -605,6 +606,29 @@ class PySimulatedExecutor
   const std::vector<Fill>& rawFills() const { return _executor.fills(); }
 
  private:
+  // The types whose trigger is a price; a trailing stop is given an offset.
+  static bool waitsForTrigger(OrderType type)
+  {
+    return type == OrderType::STOP_MARKET || type == OrderType::STOP_LIMIT ||
+           type == OrderType::TAKE_PROFIT_MARKET || type == OrderType::TAKE_PROFIT_LIMIT;
+  }
+
+  // submit_bracket takes one price per leg. It is the trigger of a leg that
+  // waits for one, as `price` of submit_order is when `trigger` is unset.
+  static BracketLeg bracketLeg(const std::string& side, OrderType type, double price,
+                               double quantity)
+  {
+    BracketLeg leg{.side = parseSide(side),
+                   .type = type,
+                   .price = Price::fromDouble(price),
+                   .quantity = Quantity::fromDouble(quantity)};
+    if (waitsForTrigger(type))
+    {
+      leg.triggerPrice = leg.price;
+    }
+    return leg;
+  }
+
   // The canonical table, not a copy of it: see
   // python/order_type_bindings.h. An unrecognised name raises instead of
   // quietly becoming a market order.
@@ -833,7 +857,12 @@ inline void bindBacktest(py::module_& m)
            "Submit a native bracket order (entry + take-profit + stop). "
            "The simulator manages the state machine: what one exit trades "
            "comes off the other, and the one that closes the position "
-           "cancels the other; cancelling cancels every live leg.",
+           "cancels the other; cancelling cancels every live leg. Each leg has "
+           "one price: the limit of a limit or iceberg leg, the trigger of a stop_market / "
+           "tp_market leg, and both for a stop_limit / tp_limit leg. entry_type: "
+           "any order type but trailing_stop. tp_type: "
+           "limit|iceberg|tp_market|tp_limit. "
+           "stop_type: stop_market|stop_limit. Anything else raises ValueError.",
            py::arg("bracket_id"), py::arg("symbol"), py::arg("entry_side"),
            py::arg("entry_type"), py::arg("entry_price"), py::arg("quantity"),
            py::arg("tp_side"), py::arg("tp_type"), py::arg("tp_price"),

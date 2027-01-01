@@ -278,7 +278,7 @@ class BacktestRunner:
         """
     def end_session(self) -> typing.Any:
         """
-        Close the session (strategy on_stop) and return its stats dict.
+        Close the session (strategy on_stop) and return its stats dict, with the numbers run_tape has for the same trades. An open position is valued at the last session_trade of its symbol; session_book_snapshot does not move that price.
         """
     def equity_curve(self) -> typing.Any:
         """
@@ -3218,7 +3218,7 @@ class SimulatedExecutor:
         ...
     def submit_bracket(self, bracket_id: typing.SupportsInt | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex, entry_side: str, entry_type: str, entry_price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, tp_side: str, tp_type: str, tp_price: typing.SupportsFloat | typing.SupportsIndex, stop_side: str, stop_type: str, stop_trigger_price: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """
-        Submit a native bracket order (entry + take-profit + stop). The simulator manages the state machine: what one exit trades comes off the other, and the one that closes the position cancels the other; cancelling cancels every live leg.
+        Submit a native bracket order (entry + take-profit + stop). The simulator manages the state machine: what one exit trades comes off the other, and the one that closes the position cancels the other; cancelling cancels every live leg. Each leg has one price: the limit of a limit or iceberg leg, the trigger of a stop_market / tp_market leg, and both for a stop_limit / tp_limit leg. entry_type: any order type but trailing_stop. tp_type: limit|iceberg|tp_market|tp_limit. stop_type: stop_market|stop_limit. Anything else raises ValueError.
         """
     def submit_iceberg(self, order_id: typing.SupportsInt | typing.SupportsIndex, side: str, price: typing.SupportsFloat | typing.SupportsIndex, total_quantity: typing.SupportsFloat | typing.SupportsIndex, visible_quantity: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
         """

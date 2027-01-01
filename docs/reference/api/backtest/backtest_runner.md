@@ -63,6 +63,7 @@ public:
   // Results
   BacktestResult result() const;
   BacktestResult extractResult();  // Move results out (clears internal state)
+  void noteLastPrice(SymbolId symbol, Price price);  // Price that values an open position
 
   // ISignalHandler
   void onSignal(const Signal& signal) override;
