@@ -169,6 +169,93 @@ TYPED_TEST(FixResend, LiveReportsComeBehindAReplayAndInOrder)
   EXPECT_EQ(slowConsumers(venue), 0u);
 }
 
+// What a client asked for before it was given up still arrives: a socket that
+// is shut down can have hundreds of requests in its receive buffer.
+class GivenUp : public ::testing::Test
+{
+ public:
+  GivenUp()
+  {
+    writer = registry.attach(
+        kAccount,
+        [this](const OutboundEvent&, uint64_t seq, int64_t, std::vector<uint8_t>& out)
+        {
+          ++encoded;
+          out.assign(1, static_cast<uint8_t>(seq));
+          return true;
+        },
+        [](const uint8_t*, size_t)
+        { return true; }, [] {});
+    registry.route(fillOf(kAccount, 1));
+    registry.route(fillOf(kAccount, 2));
+    encoded = 0;
+  }
+
+  bool replay()
+  {
+    return registry.replay(writer, 1, 0,
+                           [this](const std::vector<SessionRegistry::Logged>& events, uint64_t)
+                           {
+                             built += events.size();
+                             return Frames{{1}};
+                           });
+  }
+
+  GatewayCounters counters;
+  SessionRegistry registry{DeliveryConfig{}, &counters};
+  std::shared_ptr<SessionWriter> writer;
+  size_t encoded{0};
+  size_t built{0};
+};
+
+TEST_F(GivenUp, ItsResendRequestsCostNothing)
+{
+  using Result = SessionRegistry::ResendResult;
+  EXPECT_TRUE(registry.live(kAccount));
+  EXPECT_TRUE(replay());
+  EXPECT_EQ(registry.resendFrom(kAccount, 1), Result::Served);
+  EXPECT_EQ(built, 2u);
+  EXPECT_EQ(encoded, 2u);
+  EXPECT_EQ(counters.resendServed.load(), 2u);
+
+  writer->kill();
+  EXPECT_FALSE(registry.live(kAccount));
+  for (int i = 0; i < 200; ++i)
+  {
+    EXPECT_FALSE(replay());
+    EXPECT_EQ(registry.resendFrom(kAccount, 1), Result::NoSession);
+  }
+  EXPECT_EQ(built, 2u);
+  EXPECT_EQ(encoded, 2u);
+  EXPECT_EQ(counters.resendServed.load(), 2u);
+}
+
+TEST_F(GivenUp, ItsSnapshotRequestsDoNotReachTheEngine)
+{
+  struct Engine
+  {
+    MatchingEngine<MatchingBook> real{journalConfig(), [](const OutboundEvent&) {}};
+    int asked{0};
+    auto snapshotAccount(uint64_t account)
+    {
+      ++asked;
+      return real.snapshotAccount(account);
+    }
+    const SymbolConfig& config() const { return real.config(); }
+  } engine;
+  const SessionVerbHandler verbs = makeSbeSessionVerbs(engine);
+  std::vector<uint8_t> request;
+  SbeOrderEntryCodec::encodeSnapshotRequest(request);
+  const auto ask = [&]
+  { return verbs(request.data(), request.size(), kAccount, registry); };
+
+  EXPECT_TRUE(ask());
+  EXPECT_EQ(engine.asked, 1);
+  writer->kill();
+  EXPECT_TRUE(ask()) << "a session verb all the same, not an order";
+  EXPECT_EQ(engine.asked, 1);
+}
+
 // A report that fires while the resend is being put together.
 TEST(Resend, AReportThatFiresMeanwhileComesBehindIt)
 {
