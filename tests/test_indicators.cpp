@@ -2077,6 +2077,51 @@ TEST(Correlation, EmptyInput)
   EXPECT_TRUE(result.empty());
 }
 
+// A window is correlated by how its values move, wherever they lie. Adding a
+// constant that every value can hold exactly changes nothing.
+TEST(Correlation, FarFromZeroGivesTheSameAsNearZero)
+{
+  // Steps of 1/128, so every sum below is exact.
+  const std::vector<double> x = {0, 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9};
+  const std::vector<double> y = {2, 7, 1, 8, 2, 8, 1, 8, 2, 8, 4, 5, 9, 0, 4, 5};
+  const auto at = [](const std::vector<double>& v, double level)
+  {
+    std::vector<double> out;
+    for (double d : v)
+    {
+      out.push_back(level + d / 128.0);
+    }
+    return out;
+  };
+  const Correlation corr(8);
+  const auto expected = corr.compute(at(x, 0.0), at(y, 0.0));
+  for (double level : {100.0, 100'000.0, 1e9, 1e12})
+  {
+    SCOPED_TRACE(level);
+    const auto actual = corr.compute(at(x, level), at(y, level));
+    for (size_t i = 7; i < x.size(); ++i)
+    {
+      EXPECT_NEAR(actual[i], expected[i], 1e-9) << i;
+    }
+  }
+}
+
+TEST(Correlation, WithTheTimeInNanosecondsStaysInRange)
+{
+  std::vector<double> time, price;
+  for (int i = 0; i < 40; ++i)
+  {
+    time.push_back(1'798'611'600e9 + 60e9 * i);  // one bar a minute
+    price.push_back(100.0 + i);
+  }
+  const auto result = Correlation(10).compute(time, price);
+  for (size_t i = 9; i < result.size(); ++i)
+  {
+    EXPECT_LE(result[i], 1.0) << i;
+    EXPECT_NEAR(result[i], 1.0, 1e-9) << i;
+  }
+}
+
 // Flat windows: every value equal. The mean of equal prices is often one
 // rounding error away from the price, so each indicator is run over many prices.
 
