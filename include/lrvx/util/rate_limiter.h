@@ -128,18 +128,17 @@ class RateLimiter
     // Capped here rather than only after the add: an uncapped count overflows
     // the uint32_t cast after a long idle period and lands on an arbitrary
     // small number of tokens.
-    int64_t tokensToAdd = elapsed.count() / perToken;
-    if (tokensToAdd > static_cast<int64_t>(_capacity))
-    {
-      tokensToAdd = static_cast<int64_t>(_capacity);
-    }
+    const int64_t tokensElapsed = elapsed.count() / perToken;
+    const int64_t tokensToAdd = std::min(tokensElapsed, static_cast<int64_t>(_capacity));
     if (tokensToAdd == 0)
     {
       return;
     }
 
-    // Try to update last refill time
-    auto newLastNs = (last + Duration(tokensToAdd * perToken)).time_since_epoch().count();
+    // Try to update last refill time. What is longer than a full bucket takes is
+    // dropped: kept, it would fill the bucket again at each of the next calls.
+    const auto filledAt = tokensElapsed > tokensToAdd ? now : last + Duration(tokensToAdd * perToken);
+    const auto newLastNs = filledAt.time_since_epoch().count();
     if (!_lastRefill.compare_exchange_strong(lastNs, newLastNs, std::memory_order_acq_rel))
     {
       return;  // Another thread refilled

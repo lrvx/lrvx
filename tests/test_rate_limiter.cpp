@@ -87,6 +87,53 @@ TEST(RateLimiterTest, RefillCappedAtCapacity)
   EXPECT_LE(limiter.available(), 4u);
 }
 
+// However long it was idle, a full bucket is all that passes at once.
+TEST(RateLimiterTest, IdleTimeFillsTheBucketOnce)
+{
+  constexpr int kPerToken = 20;  // ms
+  for (const uint32_t capacity : {1u, 3u})
+  {
+    for (const uint32_t used : {0u, capacity})
+    {
+      SCOPED_TRACE(testing::Message() << "capacity " << capacity << ", used " << used);
+      RateLimiter limiter({.capacity = capacity, .refillRate = 1000 / kPerToken});
+      ASSERT_TRUE(limiter.tryAcquire(used));
+      std::this_thread::sleep_for(std::chrono::milliseconds(kPerToken * 20));
+
+      const auto start = std::chrono::steady_clock::now();
+      uint32_t passed = 0;
+      for (int i = 0; i < 100; ++i)
+      {
+        passed += limiter.tryAcquire() ? 1 : 0;
+      }
+      const auto took = std::chrono::steady_clock::now() - start;
+
+      EXPECT_GE(passed, capacity);
+      // A slow machine may refill some while the loop runs.
+      EXPECT_LE(passed, capacity + took / std::chrono::milliseconds(kPerToken) + 1);
+    }
+  }
+}
+
+// The part of a token that has come is not lost when the limiter is asked.
+TEST(RateLimiterTest, AskingOftenDoesNotSlowTheRefill)
+{
+  constexpr auto kPerToken = std::chrono::milliseconds(20);
+  RateLimiter limiter({.capacity = 100, .refillRate = 50});
+  ASSERT_TRUE(limiter.tryAcquire(100));
+
+  const auto start = std::chrono::steady_clock::now();
+  auto asked = start;
+  for (int i = 0; i < 20; ++i)
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    asked = std::chrono::steady_clock::now();
+    (void)limiter.tryAcquire(0);
+  }
+
+  EXPECT_GE(limiter.available() + 1, std::min<int64_t>((asked - start) / kPerToken, 100));
+}
+
 TEST(RateLimiterTest, TimeUntilAvailable)
 {
   RateLimiter limiter({.capacity = 10, .refillRate = 10});  // 10/sec = 100ms per token

@@ -179,12 +179,8 @@ MUTATIONS: list[Mutation] = [
         target="test_rate_limiter_zero_refill",
         build="build",
         edits=[Edit(
-            old="""    int64_t tokensToAdd = elapsed.count() / perToken;
-    if (tokensToAdd > static_cast<int64_t>(_capacity))
-    {
-      tokensToAdd = static_cast<int64_t>(_capacity);
-    }""",
-            new="""    int64_t tokensToAdd = elapsed.count() / perToken;""",
+            old="""    const int64_t tokensToAdd = std::min(tokensElapsed, static_cast<int64_t>(_capacity));""",
+            new="""    const int64_t tokensToAdd = tokensElapsed;""",
         )],
         expect_survive=True,
     ),

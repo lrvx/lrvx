@@ -37,6 +37,9 @@ struct Config {
 };
 ```
 
+`capacity` is the most that passes at once, however long the limiter was idle
+before. Over `t` seconds at most `capacity + refillRate * t` tokens pass.
+
 A `refillRate` of 0 is a valid configuration, not an error: the bucket becomes
 a fixed burst budget of exactly `capacity` tokens, and only `reset()` brings
 them back. `timeUntilAvailable()` then answers `Duration::max()` — "never" —
