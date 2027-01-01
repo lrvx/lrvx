@@ -398,10 +398,6 @@ MUTATIONS: list[Mutation] = [
                 new="    return exchange < MaxExchanges && _enabled[exchange];",
             ),
             Edit(
-                old="    if (!_enabled[target].load(std::memory_order_acquire))",
-                new="    if (!_enabled[target])",
-            ),
-            Edit(
                 old="    if (!_enabled[exchange].load(std::memory_order_acquire))",
                 new="    if (!_enabled[exchange])",
             ),
@@ -416,62 +412,8 @@ MUTATIONS: list[Mutation] = [
       }""",
             ),
             Edit(
-                old="      if (ask.valid && ask.exchange < MaxExchanges && _enabled[ask.exchange].load(std::memory_order_acquire))",
-                new="      if (ask.valid && ask.exchange < MaxExchanges && _enabled[ask.exchange])",
-            ),
-            Edit(
-                old="      if (bid.valid && bid.exchange < MaxExchanges && _enabled[bid.exchange].load(std::memory_order_acquire))",
-                new="      if (bid.valid && bid.exchange < MaxExchanges && _enabled[bid.exchange])",
-            ),
-            Edit(
-                old="""      if (!_enabled[ex].load(std::memory_order_acquire))
-      {
-        continue;
-      }
-
-      auto est = clockSync->estimate""",
-                new="""      if (!_enabled[ex])
-      {
-        continue;
-      }
-
-      auto est = clockSync->estimate""",
-            ),
-            Edit(
-                old="""      if (!_enabled[ex].load(std::memory_order_acquire))
-      {
-        continue;
-      }
-
-      int64_t size = 0;""",
-                new="""      if (!_enabled[ex])
-      {
-        continue;
-      }
-
-      int64_t size = 0;""",
-            ),
-            Edit(
-                old="""      const size_t idx = _rrIndex.fetch_add(1, std::memory_order_relaxed) % MaxExchanges;
-      if (_enabled[idx].load(std::memory_order_acquire))
-      {
-        return static_cast<ExchangeId>(idx);
-      }""",
-                new="""      const size_t idx = _rrIndex.fetch_add(1, std::memory_order_relaxed) % MaxExchanges;
-      if (_enabled[idx])
-      {
-        return static_cast<ExchangeId>(idx);
-      }""",
-            ),
-            Edit(
-                old="""      if (_enabled[ex].load(std::memory_order_acquire))
-      {
-        return static_cast<ExchangeId>(ex);
-      }""",
-                new="""      if (_enabled[ex])
-      {
-        return static_cast<ExchangeId>(ex);
-      }""",
+                old="    return !asked[ex] && _enabled[ex].load(std::memory_order_acquire);",
+                new="    return !asked[ex] && _enabled[ex];",
             ),
         ],
     ),
@@ -501,82 +443,33 @@ MUTATIONS: list[Mutation] = [
         expect_survive=True,
     ),
     Mutation(
-        name="router-executor-pointer-not-reread-after-enabled-check",
-        why="captures the executor pointer once, at the same time as the initial "
-            "null/validity probe, and reuses that stale value after the enabled check "
-            "instead of re-reading it -- reverting the exact thing the fix's own comment "
-            "calls out (\"Re-read after the enabled check rather than reusing the earlier "
-            "probe\"). NEITHER TSan-visible NOR behaviour-visible under the acceptance "
-            "tests: _executors is still an atomic, so the early read and the (removed) late "
-            "read are each individually race-free and TSan has nothing to flag; and no "
-            "acceptance test calls registerExecutor() concurrently with route() to actually "
-            "null the pointer out in the window between the two reads, so the stale pointer "
-            "this mutation reuses is never actually stale in practice",
+        name="router-disabled-best-price-falls-to-the-first-exchange",
+        why="takes the best price over all exchanges, so that with its exchange disabled the "
+            "order goes to the first enabled one, whatever its price",
         file=ORDER_ROUTER,
-        target="test_order_router_concurrency",
-        build="build-tsan",
+        target="test_cex_coordination",
+        build="build",
+        test="OrderRouterNextBestTest.ADisabledBestPriceLeavesTheNextPrice",
         edits=[Edit(
-            old="""    ExchangeId target = selectExchange(symbol, side);
-
-    if (target == InvalidExchangeId || target >= MaxExchanges || !executor(target))
-    {
-      if (_failoverPolicy.load(std::memory_order_relaxed) == FailoverPolicy::FailoverToBest)
-      {
-        target = findAnyEnabled();
-        if (target == InvalidExchangeId)
-        {
-          return RoutingError::NoExecutor;
-        }
-      }
-      else
-      {
-        return RoutingError::NoExecutor;
-      }
-    }
-
-    if (!_enabled[target].load(std::memory_order_acquire))
-    {
-      return RoutingError::ExchangeDisabled;
-    }
-
-    // Re-read after the enabled check rather than reusing the earlier probe:
-    // the pointer is what the call below dereferences.
-    auto* targetExecutor = executor(target);
-    if (!targetExecutor)
-    {
-      return RoutingError::NoExecutor;
-    }""",
-            new="""    ExchangeId target = selectExchange(symbol, side);
-    IRoutableExecutor* targetExecutor = nullptr;
-
-    if (target == InvalidExchangeId || target >= MaxExchanges || !(targetExecutor = executor(target)))
-    {
-      if (_failoverPolicy.load(std::memory_order_relaxed) == FailoverPolicy::FailoverToBest)
-      {
-        target = findAnyEnabled();
-        targetExecutor = target < MaxExchanges ? executor(target) : nullptr;
-        if (target == InvalidExchangeId)
-        {
-          return RoutingError::NoExecutor;
-        }
-      }
-      else
-      {
-        return RoutingError::NoExecutor;
-      }
-    }
-
-    if (!_enabled[target].load(std::memory_order_acquire))
-    {
-      return RoutingError::ExchangeDisabled;
-    }
-
-    if (!targetExecutor)
-    {
-      return RoutingError::NoExecutor;
-    }""",
+            old="""      if (!quote.valid)
+""",
+            new="""      if (!quote.valid || quote.exchange != top.exchange)
+""",
         )],
-        expect_survive=True,
+    ),
+    Mutation(
+        name="router-failover-in-index-order",
+        why="after a refusal asks the other exchanges by their number, not by the strategy",
+        file=ORDER_ROUTER,
+        target="test_cex_coordination",
+        build="build",
+        test="OrderRouterNextBestTest.RefusalsGoDownThePrices",
+        edits=[Edit(
+            old="""         target = select(symbol, side, asked))
+""",
+            new="""         target = findAnyOpen(asked))
+""",
+        )],
     ),
     Mutation(
         name="router-setenabled-out-of-range-bounds-check-removed",
@@ -615,8 +508,8 @@ MUTATIONS: list[Mutation] = [
         build="build",
         test="OrderRouterTypedTest.RouteCarriesPriceAndQuantityRawUnchanged",
         edits=[Edit(
-            old="    bool sent = targetExecutor->submit(symbol, side, price, quantity, orderId);\n",
-            new="    bool sent = targetExecutor->submit(symbol, side, Price::fromRaw(quantity.raw()), Quantity::fromRaw(price.raw()), orderId);\n",
+            old="      const RoutingError err = routeTo(target, symbol, side, price, quantity, orderId);\n",
+            new="      const RoutingError err = routeTo(target, symbol, side, Price::fromRaw(quantity.raw()), Quantity::fromRaw(price.raw()), orderId);\n",
         )],
     ),
     Mutation(

@@ -2634,6 +2634,175 @@ TEST_F(OrderRouterNotSentTest, ExplicitRouteAndCancelNeverTryAnotherExchange)
             RoutingError::ExchangeDisabled);
 }
 
+// What the router does when the exchange that the strategy likes best cannot take
+// the order. The best one is never the first by number, nor is the next best.
+class OrderRouterNextBestTest : public OrderRouterNotSentTest
+{
+ protected:
+  struct Touch
+  {
+    double bid;
+    double ask;
+    double size;
+  };
+
+  void SetUp() override
+  {
+    OrderRouterNotSentTest::SetUp();
+    router.setCompositeBook(&matrix);
+    for (ExchangeId ex = 0; ex < 4; ++ex)
+    {
+      router.registerExecutor(ex, &executors[ex]);
+    }
+  }
+
+  void quote(ExchangeId ex, Touch touch)
+  {
+    BookUpdateEvent ev(std::pmr::new_delete_resource());
+    ev.update.symbol = 5;
+    ev.update.type = BookUpdateType::SNAPSHOT;
+    ev.sourceExchange = ex;
+    ev.update.bids.emplace_back(Price::fromDouble(touch.bid), Quantity::fromDouble(touch.size));
+    ev.update.asks.emplace_back(Price::fromDouble(touch.ask), Quantity::fromDouble(touch.size));
+    matrix.onBookUpdate(ev);
+  }
+
+  ExchangeId routed(Side side)
+  {
+    ExchangeId out = kUntouched;
+    const RoutingError err =
+        router.route(5, side, Price::fromDouble(100), Quantity::fromDouble(1), 1, &out);
+    EXPECT_EQ(err == RoutingError::Success, out != kUntouched);
+    return out;
+  }
+
+  // Everyone refuses, and the order in which they were asked is returned.
+  std::vector<ExchangeId> askedWhenAllRefuse(Side side)
+  {
+    for (auto& executor : executors)
+    {
+      executor.answer = false;
+    }
+    submits.clear();
+    router.setFailoverPolicy(FailoverPolicy::FailoverToBest);
+    EXPECT_EQ(router.route(5, side, Price::fromDouble(100), Quantity::fromDouble(1), 1),
+              RoutingError::NotSent);
+    return submits;
+  }
+
+  CompositeBookMatrix<4> matrix;
+};
+
+TEST_F(OrderRouterNextBestTest, ADisabledBestPriceLeavesTheNextPrice)
+{
+  quote(0, {90, 110, 1});
+  quote(1, {93, 107, 1});
+  quote(2, {96, 104, 1});
+  quote(3, {99, 101, 1});
+  for (FailoverPolicy policy : {FailoverPolicy::Reject, FailoverPolicy::FailoverToBest})
+  {
+    router.setFailoverPolicy(policy);
+    for (Side side : {Side::BUY, Side::SELL})
+    {
+      SCOPED_TRACE(testing::Message() << int(policy) << " / " << int(side));
+      for (ExchangeId ex = 0; ex < 4; ++ex)
+      {
+        router.setEnabled(ex, true);
+      }
+      EXPECT_EQ(routed(side), 3);
+      router.setEnabled(3, false);
+      EXPECT_EQ(router.selectExchange(5, side), 2);
+      EXPECT_EQ(routed(side), 2);
+      router.setEnabled(2, false);
+      EXPECT_EQ(routed(side), 1);
+      router.setEnabled(1, false);
+      EXPECT_EQ(routed(side), 0);
+      router.setEnabled(0, false);
+      EXPECT_EQ(routed(side), kUntouched);
+    }
+  }
+}
+
+TEST_F(OrderRouterNextBestTest, TheSideOfTheOrderPicksTheQuote)
+{
+  quote(0, {80, 120, 1});
+  quote(1, {99, 110, 1});
+  quote(2, {85, 101, 1});
+  quote(3, {90, 105, 1});
+  EXPECT_EQ(askedWhenAllRefuse(Side::BUY), (std::vector<ExchangeId>{2, 3, 1, 0}));
+  EXPECT_EQ(askedWhenAllRefuse(Side::SELL), (std::vector<ExchangeId>{1, 3, 2, 0}));
+}
+
+TEST_F(OrderRouterNextBestTest, RefusalsGoDownThePrices)
+{
+  quote(0, {90, 110, 1});
+  quote(1, {96, 104, 1});
+  quote(2, {99, 101, 1});
+  quote(3, {98, 102, 1});
+  executors[2].answer = false;
+
+  // One exchange is asked under Reject, the next best price under FailoverToBest.
+  EXPECT_EQ(routed(Side::BUY), kUntouched);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{2}));
+  submits.clear();
+  router.setFailoverPolicy(FailoverPolicy::FailoverToBest);
+  EXPECT_EQ(routed(Side::BUY), 3);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{2, 3}));
+
+  // A refusal is forgotten by the next order.
+  executors[2].answer = true;
+  EXPECT_EQ(routed(Side::SELL), 2);
+
+  EXPECT_EQ(askedWhenAllRefuse(Side::BUY), (std::vector<ExchangeId>{2, 3, 1, 0}));
+}
+
+TEST_F(OrderRouterNextBestTest, AnExchangeWithoutAQuoteIsAskedLast)
+{
+  quote(1, {99, 101, 1});
+  quote(2, {90, 110, 1});
+  quote(3, {98, 102, 1});
+  EXPECT_EQ(askedWhenAllRefuse(Side::BUY), (std::vector<ExchangeId>{1, 3, 2, 0}));
+  matrix.markStale(1, 5);
+  EXPECT_EQ(askedWhenAllRefuse(Side::SELL), (std::vector<ExchangeId>{3, 2, 0, 1}));
+  matrix.markExchangeStale(2);
+  matrix.markExchangeStale(3);
+  EXPECT_EQ(askedWhenAllRefuse(Side::SELL), (std::vector<ExchangeId>{0, 1, 2, 3}));
+}
+
+TEST_F(OrderRouterNextBestTest, TheOtherStrategiesPickAgainByTheirOwnRule)
+{
+  // The size grows where the price gets worse.
+  quote(0, {99, 101, 1});
+  quote(1, {98, 102, 3});
+  quote(2, {97, 103, 2});
+  quote(3, {96, 104, 4});
+  router.setRoutingStrategy(RoutingStrategy::LargestSize);
+  EXPECT_EQ(askedWhenAllRefuse(Side::BUY), (std::vector<ExchangeId>{3, 1, 2, 0}));
+  EXPECT_EQ(askedWhenAllRefuse(Side::SELL), (std::vector<ExchangeId>{3, 1, 2, 0}));
+
+  const int64_t latencies[] = {4000, 2000, 1000, 3000};
+  for (ExchangeId ex = 0; ex < 4; ++ex)
+  {
+    clockSync.recordSample(ex, 0, 1000, latencies[ex]);
+  }
+  router.setClockSync(&clockSync);
+  router.setRoutingStrategy(RoutingStrategy::LowestLatency);
+  EXPECT_EQ(askedWhenAllRefuse(Side::BUY), (std::vector<ExchangeId>{2, 1, 3, 0}));
+}
+
+TEST_F(OrderRouterNextBestTest, RoundRobinGoesOnFromTheOneThatRefused)
+{
+  router.setRoutingStrategy(RoutingStrategy::RoundRobin);
+  router.setFailoverPolicy(FailoverPolicy::FailoverToBest);
+  EXPECT_EQ(routed(Side::BUY), 0);
+  executors[1].answer = false;
+  submits.clear();
+  EXPECT_EQ(routed(Side::BUY), 2);
+  EXPECT_EQ(submits, (std::vector<ExchangeId>{1, 2}));
+  EXPECT_EQ(routed(Side::BUY), 3);
+  EXPECT_EQ(routed(Side::BUY), 0);
+}
+
 // ============================================================================
 // Integration Test
 // ============================================================================
