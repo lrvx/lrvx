@@ -91,7 +91,7 @@ selects how trades are attributed:
 |---|---|
 | `ignore` (default) | Every trade deducts visible queue. Over-attributes when hidden flow is present. |
 | `trust_trade_flag` | The caller flags hidden trades; flagged volume neither deducts queue nor feeds the proportional-shrink path. For venues that publish a per-trade hidden flag. |
-| `infer_if_trade_exceeds_visible` | Trade volume above the last-known visible level total is attributed to hidden flow. For venues that do not flag hidden but where the excess is observable. |
+| `infer_if_trade_exceeds_visible` | Trade volume above what the level still shows is attributed to hidden flow, unless your own orders there account for it. For venues that do not flag hidden but where the excess is observable. |
 
 Under `trust_trade_flag`, feed trades through
 `on_trade_with_flag(symbol, price, qty, ts_ns=0, is_hidden=False)`

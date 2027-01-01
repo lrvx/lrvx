@@ -6,11 +6,13 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full
  * license information.
  *
- * Offline protocol test: Bitget ships both of the integrity fields its books
- * channel defines -- "seq" and "checksum" -- and the connector reads neither.
- * A dropped frame or a corrupted level therefore leaves a book that is wrong
- * and confident, with no counter, no log line and no health event; Bybit at
- * least detects its own gaps.
+ * Offline protocol test of the integrity of a Bitget book: a frame that does
+ * not follow the one before it, or a snapshot that fails its checksum, is not
+ * published, is reported, and asks the venue for a new snapshot.
+ *
+ * Pinned sequence rule (Bitget "books" channel): "seq" grows with every update,
+ * by any amount. On contracts a delta also has "pseq", the "seq" of the push
+ * before it; a difference means a push was lost. Spot has no "pseq".
  *
  * Pinned checksum rule (Bitget books channel): take up to the first 25 levels
  * of each side, in the order the venue sent them, and join with ':'
@@ -25,13 +27,6 @@
  * which is the connector's job to maintain, not this test's.
  *
  * No sockets: raw frames go straight into handleMessage.
- *
- * needs:
- *   public void BitgetExchangeConnector::handleMessage(std::string_view);
- *   uint64_t BitgetExchangeConnector::bookGapCount() const noexcept;
- *   uint64_t BitgetExchangeConnector::bookChecksumFailureCount() const noexcept;
- * -- handleMessage is private today, and neither counter exists. The gap and
- * checksum events themselves ride the existing SequenceGapCallback.
  */
 
 #include "lrvx-connectors/bitget/bitget_exchange_connector.h"
@@ -162,23 +157,41 @@ std::string levelsJson(const std::vector<Level>& ls)
   return s;
 }
 
-// A books15 frame. checksum is emitted only when withChecksum is set, so the
-// sequence cases below are independent of the checksum rule.
+// A frame of the "books" channel, the one that sends deltas. checksum is
+// emitted only when withChecksum is set, so the sequence cases below are
+// independent of the checksum rule.
 std::string bookFrame(const char* action, int64_t seq, const std::vector<Level>& bids,
-                      const std::vector<Level>& asks, bool withChecksum, int32_t checksum)
+                      const std::vector<Level>& asks, bool withChecksum, int32_t checksum,
+                      const std::string& pseq = "")
 {
   std::string s =
       R"({"action":")" + std::string(action) +
-      R"(","arg":{"instType":"USDT-FUTURES","channel":"books15","instId":"BTCUSDT"},"data":[{)";
+      R"(","arg":{"instType":"USDT-FUTURES","channel":"books","instId":"BTCUSDT"},"data":[{)";
   s += R"("asks":)" + levelsJson(asks);
   s += R"(,"bids":)" + levelsJson(bids);
   if (withChecksum)
   {
     s += R"(,"checksum":)" + std::to_string(checksum);
   }
+  if (!pseq.empty())
+  {
+    s += R"(,"pseq":)" + pseq;
+  }
   s += R"(,"seq":)" + std::to_string(seq);
   s += R"(,"ts":"1700000000000"}],"ts":1700000000000})";
   return s;
+}
+
+// A delta as the contract channel sends it: with the seq of the frame before it.
+std::string linkedDelta(int64_t pseq, int64_t seq, const char* bid = "100.55")
+{
+  return bookFrame("update", seq, {{bid, "1"}}, {}, false, 0, std::to_string(pseq));
+}
+
+// A delta as the spot channel sends it: with its own seq alone.
+std::string plainDelta(int64_t seq, const char* bid = "100.55")
+{
+  return bookFrame("update", seq, {{bid, "1"}}, {}, false, 0);
 }
 
 class CountingSub final : public IMarketDataSubscriber
@@ -228,7 +241,7 @@ struct Harness
 
     BitgetConfig cfg;
     cfg.publicEndpoint = "wss://unused.invalid";
-    cfg.symbols = {{"BTCUSDT", InstrumentType::Future, BitgetConfig::BookDepth::Depth15}};
+    cfg.symbols = {{"BTCUSDT", InstrumentType::Future, BitgetConfig::BookDepth::DepthFull}};
 
     connector = std::make_unique<BitgetExchangeConnector>(
         cfg, &bookBus, &tradeBus, nullptr, &registry,
@@ -343,25 +356,144 @@ TEST(BitgetBookIntegrity, InvalidBookSuppressesDeltasUntilAFreshSnapshot)
   EXPECT_DOUBLE_EQ(bids[0], 100.5);
 }
 
-// The finding: "seq" is never read, so a dropped frame leaves the local book
-// permanently behind with nothing to say so.
+// A dropped frame leaves the local book behind. The frame after it names, in
+// "pseq", a frame the connector has not seen.
 TEST(BitgetBookIntegrity, SequenceGapIsDetectedAndReported)
 {
-  Harness h("bitget_seq_gap.log");
+  auto logger = std::make_shared<RecordingLogger>();
+  Harness h("bitget_seq_gap.log", logger);
 
   h.connector->handleMessage(bookFrame("snapshot", 10, kBids, kAsks, false, 0));
-  h.connector->handleMessage(bookFrame("update", 11, {{"100.55", "1"}}, {}, false, 0));
-  h.connector->handleMessage(bookFrame("update", 15, {{"100.56", "1"}}, {}, false, 0));
+  h.connector->handleMessage(linkedDelta(10, 11));
+  h.connector->handleMessage(linkedDelta(14, 15, "100.56"));
   h.bookBus.flush();
 
-  EXPECT_EQ(h.connector->bookGapCount(), 1u) << "seq 12..14 were dropped by the venue";
+  EXPECT_EQ(h.connector->bookGapCount(), 1u) << "the frame with seq 14 did not arrive";
   const auto gaps = h.seenGaps();
   ASSERT_EQ(gaps.size(), 1u) << "a book sequence gap must reach emitSequenceGap";
-  EXPECT_EQ(gaps[0].first, 12u) << "the expected seq is the one after the last good frame";
-  EXPECT_EQ(gaps[0].second, 15u) << "the received seq is the one that broke continuity";
+  EXPECT_EQ(gaps[0].first, 11u) << "the seq of the last good frame";
+  EXPECT_EQ(gaps[0].second, 14u) << "the seq of the frame the venue sent before this one";
+  EXPECT_EQ(logger->countContaining("resubscribe send failed for BTCUSDT"), 1u)
+      << "without a new subscription no snapshot comes back";
 
-  const auto bids = h.sub.bestBids();
-  ASSERT_EQ(bids.size(), 2u) << "the delta after the gap must not be applied";
+  ASSERT_EQ(h.sub.bestBids().size(), 2u) << "the delta after the gap must not be applied";
+}
+
+// "seq" grows by any amount from frame to frame. A book whose frames follow
+// each other by "pseq" has no gap, however far apart the numbers are.
+TEST(BitgetBookIntegrity, FramesThatNameEachOtherAreNoGapHoweverFarApart)
+{
+  Harness h("bitget_seq_steps.log");
+
+  int64_t seq = 1343064377779269632;
+  h.connector->handleMessage(bookFrame("snapshot", seq, kBids, kAsks, false, 0, "0"));
+  for (const int64_t step : {1, 64, 2, 1000000, 64})
+  {
+    h.connector->handleMessage(linkedDelta(seq, seq + step));
+    seq += step;
+  }
+  h.bookBus.flush();
+
+  EXPECT_EQ(h.connector->bookGapCount(), 0u);
+  EXPECT_EQ(h.gapCount(), 0u);
+  EXPECT_EQ(h.sub.bestBids().size(), 6u);
+}
+
+// A frame is lost even when the number of the next one is the next number.
+TEST(BitgetBookIntegrity, TheNextNumberIsAGapWhenItFollowsAnotherFrame)
+{
+  for (const int64_t pseq : {10, 12})
+  {
+    Harness h("bitget_seq_pseq.log");
+    h.connector->handleMessage(bookFrame("snapshot", 10, kBids, kAsks, false, 0));
+    h.connector->handleMessage(linkedDelta(10, 11));
+    h.connector->handleMessage(linkedDelta(pseq, 12));
+    h.bookBus.flush();
+    EXPECT_EQ(h.connector->bookGapCount(), 1u) << "pseq " << pseq;
+    EXPECT_EQ(h.sub.bestBids().size(), 2u) << "pseq " << pseq;
+  }
+}
+
+// The first delta can have begun before the snapshot was taken, so the
+// snapshot's seq is anywhere from its "pseq" to its "seq".
+TEST(BitgetBookIntegrity, TheFirstDeltaMayBeginBeforeTheSnapshot)
+{
+  struct Case
+  {
+    int64_t pseq;
+    int64_t seq;
+    bool isGap;
+  };
+  for (const Case& c : {Case{50, 60, false}, Case{40, 60, false}, Case{40, 50, false},
+                        Case{51, 60, true}, Case{40, 49, true}})
+  {
+    Harness h("bitget_seq_first.log");
+    h.connector->handleMessage(bookFrame("snapshot", 50, kBids, kAsks, false, 0));
+    h.connector->handleMessage(linkedDelta(c.pseq, c.seq));
+    // Only the first one: the next has to name the frame before it.
+    h.connector->handleMessage(linkedDelta(c.seq - 1, c.seq + 5));
+    h.bookBus.flush();
+    EXPECT_EQ(h.sub.bestBids().size(), c.isGap ? 1u : 2u) << c.pseq << ".." << c.seq;
+    EXPECT_EQ(h.connector->bookGapCount(), 1u) << c.pseq << ".." << c.seq;
+  }
+}
+
+// The venue's table calls "pseq" a string, its example has a number.
+TEST(BitgetBookIntegrity, ThePreviousSeqIsReadFromAStringToo)
+{
+  Harness h("bitget_seq_string.log");
+  h.connector->handleMessage(bookFrame("snapshot", 10, kBids, kAsks, false, 0, "\"0\""));
+  h.connector->handleMessage(bookFrame("update", 74, {{"100.55", "1"}}, {}, false, 0, "\"10\""));
+  h.bookBus.flush();
+  EXPECT_EQ(h.connector->bookGapCount(), 0u);
+  h.connector->handleMessage(bookFrame("update", 75, {{"100.55", "1"}}, {}, false, 0, "\"73\""));
+  h.bookBus.flush();
+  EXPECT_EQ(h.connector->bookGapCount(), 1u);
+  EXPECT_EQ(h.sub.bestBids().size(), 2u);
+}
+
+// Spot has no "pseq". Its "seq" grows by any amount too, so only an older
+// frame is known to be out of place.
+TEST(BitgetBookIntegrity, WithoutAPreviousSeqOnlyAnOlderFrameIsAGap)
+{
+  for (const char* pseq : {"", "0"})
+  {
+    Harness h("bitget_seq_spot.log");
+    const auto delta = [&](int64_t seq)
+    {
+      h.connector->handleMessage(bookFrame("update", seq, {{"100.55", "1"}}, {}, false, 0, pseq));
+    };
+    h.connector->handleMessage(bookFrame("snapshot", 100, kBids, kAsks, false, 0));
+    delta(164);
+    delta(165);
+    delta(165);
+    h.bookBus.flush();
+    EXPECT_EQ(h.connector->bookGapCount(), 0u);
+    EXPECT_EQ(h.sub.bestBids().size(), 4u);
+
+    delta(164);
+    h.bookBus.flush();
+    EXPECT_EQ(h.connector->bookGapCount(), 1u);
+    EXPECT_EQ(h.sub.bestBids().size(), 4u);
+    EXPECT_EQ(h.seenGaps(), (std::vector<std::pair<uint64_t, uint64_t>>{{165, 164}}));
+  }
+}
+
+TEST(BitgetBookIntegrity, AFrameWithoutASeqIsNotChecked)
+{
+  Harness h("bitget_seq_missing.log");
+  h.connector->handleMessage(bookFrame("snapshot", 100, kBids, kAsks, false, 0));
+  std::string bare = plainDelta(101);
+  const std::string seq = R"("seq":101)";
+  ASSERT_NE(bare.find(seq), std::string::npos) << bare;
+  bare.replace(bare.find(seq), seq.size(), R"("other":1)");
+
+  h.connector->handleMessage(bare);
+  h.connector->handleMessage(linkedDelta(100, 164));
+  h.bookBus.flush();
+
+  EXPECT_EQ(h.connector->bookGapCount(), 0u);
+  EXPECT_EQ(h.sub.bestBids().size(), 3u);
 }
 
 // A book invalidated by a bad checksum must stay invalid even when it had been
@@ -434,7 +566,7 @@ TEST(BitgetBookIntegrity, AChecksumFailureAsksForAFreshSnapshot)
 // A delta's checksum covers the merged book, which this connector never
 // builds -- it forwards frames. Failing a delta against it would invalidate a
 // healthy book and force a resync loop on every frame the venue stamps, so a
-// delta is checked on "seq" alone.
+// delta is checked on its numbers alone.
 TEST(BitgetBookIntegrity, ADeltaIsNotFailedAgainstItsOwnChecksum)
 {
   Harness h("bitget_checksum_delta.log");
@@ -463,9 +595,9 @@ TEST(BitgetBookIntegrity, ASequenceGapSuppressesDeltasUntilAFreshSnapshot)
   Harness h("bitget_seq_gap_suppresses.log");
 
   h.connector->handleMessage(bookFrame("snapshot", 10, kBids, kAsks, false, 0));
-  h.connector->handleMessage(bookFrame("update", 11, {{"100.55", "1"}}, {}, false, 0));
-  h.connector->handleMessage(bookFrame("update", 15, {{"100.56", "1"}}, {}, false, 0));  // gap
-  h.connector->handleMessage(bookFrame("update", 16, {{"100.57", "1"}}, {}, false, 0));
+  h.connector->handleMessage(linkedDelta(10, 11));
+  h.connector->handleMessage(linkedDelta(14, 15, "100.56"));  // gap
+  h.connector->handleMessage(linkedDelta(15, 16, "100.57"));
   h.bookBus.flush();
 
   EXPECT_EQ(h.connector->bookGapCount(), 1u);
@@ -473,7 +605,7 @@ TEST(BitgetBookIntegrity, ASequenceGapSuppressesDeltasUntilAFreshSnapshot)
       << "a delta after a gap continues a sequence, not a book: it must stay suppressed";
 
   h.connector->handleMessage(bookFrame("snapshot", 20, kBids, kAsks, false, 0));
-  h.connector->handleMessage(bookFrame("update", 21, {{"100.58", "1"}}, {}, false, 0));
+  h.connector->handleMessage(linkedDelta(20, 21, "100.58"));
   h.bookBus.flush();
 
   const auto bids = h.sub.bestBids();
@@ -482,15 +614,14 @@ TEST(BitgetBookIntegrity, ASequenceGapSuppressesDeltasUntilAFreshSnapshot)
   EXPECT_DOUBLE_EQ(bids[3], 100.58);
 }
 
-// Control (green today): contiguous frames are published in order and count
-// no gap.
+// Consecutive numbers without "pseq" are published in order and count no gap.
 TEST(BitgetBookIntegrity, ContiguousSequenceIsPublished)
 {
   Harness h("bitget_seq_ok.log");
 
   h.connector->handleMessage(bookFrame("snapshot", 10, kBids, kAsks, false, 0));
-  h.connector->handleMessage(bookFrame("update", 11, {{"100.55", "1"}}, {}, false, 0));
-  h.connector->handleMessage(bookFrame("update", 12, {{"100.56", "1"}}, {}, false, 0));
+  h.connector->handleMessage(plainDelta(11));
+  h.connector->handleMessage(plainDelta(12, "100.56"));
   h.bookBus.flush();
 
   EXPECT_EQ(h.connector->bookGapCount(), 0u);

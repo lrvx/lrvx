@@ -67,8 +67,7 @@ Give the Bybit or Bitget connector the tracker of the executor with `setOrderTra
 
 **Bitget**
 
-- A stop cancel the venue lists under `failureList` is taken as done. The tracker drops the stop while the venue still holds it.
-- The private stream carries regular orders only, so nothing reports what a conditional order or a position TP/SL did after the venue took it. The tracker entry of a conditional order stays live until the order is cancelled through the executor.
+- The private stream carries regular orders only, so nothing reports what a conditional order or a position TP/SL did after the venue took it. The tracker entry of a conditional order stays live until the order is cancelled through the executor. If the venue does not cancel it, or the answer is lost, the executor looks the order up in `orders-plan-history`. An order that has triggered or has failed to trigger is over: the cancel is `REJECTED` with that as the reason, and with the id of the order the venue placed if it gives one. An order that was cancelled already counts as cancelled by this request. While the history does not show the order, it stays live and can be cancelled again.
 - `cancelOrder` of a position TP/SL goes to the endpoint of regular orders, which does not know it. Cancel it at the venue.
 - A change of a conditional order goes to the endpoint of regular orders too, which does not know it. Cancel the order and submit a new one.
 - A cancel report that counts a fill which was not published, and gives no price for it, is published as `CANCELED` without that fill. The log has a warning with the quantity. Compare the position with the venue's after one.
@@ -126,7 +125,7 @@ Polymarket changes a market's tick while it trades, to a finer one as the price 
 A request the venue refuses, or that never reaches it (a transport error, an answer that is not the venue's shape), publishes an event carrying the venue's own error text; none ends in a log line alone:
 
 - a submit, or a Bitget position TP/SL: `REJECTED`. A submit whose answer was lost after the request left is not refused, because the venue may hold the order: see [An order whose answer was lost](#an-order-whose-answer-was-lost) for Bybit and Bitget, and the Hyperliquid executor below;
-- a cancel: `REJECTED` on the order the cancel targeted, reason `cancel rejected: <text>` — the simulator's convention for a cancel it cannot carry out; the tracker keeps the order live, because it still is. A cancel of an id the tracker does not have is refused without being sent, reason `cancel rejected: unknown_order`;
+- a cancel: `REJECTED` on the order the cancel targeted, reason `cancel rejected: <text>` — the simulator's convention for a cancel it cannot carry out; the tracker keeps the order live, because it still is (a stop of Bitget can turn out to be over, see the [known gaps](#known-gaps-in-order-handling)). A cancel of an id the tracker does not have is refused without being sent, reason `cancel rejected: unknown_order`;
 - a replace (Bybit amend, Bitget modify and position TP/SL modify, Hyperliquid modify): `REPLACE_REJECTED` with the order that stays live as `order` and the refused replacement as `newOrder`. The reason is `unknown_order` when the tracker does not have the old id, and on Bybit and Hyperliquid also when the order has got another id since: the venue would change it under that one. On Hyperliquid a modify whose answer was lost after the request left is not refused before the venue was asked: see the executor below.
 
 Hyperliquid answers HTTP 200 whatever happens, and a cancel or modify can carry `"status":"ok"` with a per-order `{"error":...}`; that is a refusal too. Two paths carry no order to report against and stay log lines: a stand-alone `setLeverage` (Hyperliquid's takes a result callback) and a Hyperliquid `placePosTpsl` given neither trigger.
@@ -260,10 +259,17 @@ callbacks once and hears about all four venues the same way.
 | Event | Every connector raises it when |
 |---|---|
 | `onDisconnect` | The WebSocket closed. Delivered from the socket's own close handler through the connector's public `handleDisconnect(code, reason)`; the reason carries both the close code and the venue's text. Both the public market-data socket and, where a venue has one, the private order stream report — losing the private stream stops fills reaching the engine. |
-| `onSequenceGap` | The venue's own continuity field broke, so the local book is no longer a valid continuation of the venue's: Bybit's orderbook update id `u` skipped, Bitget's `seq` skipped, or a Bitget snapshot failed its checksum. In every case the offending frame is dropped, further deltas are suppressed, and the topic is re-subscribed so the venue re-sends a snapshot — the event never replaces the invalidation, it reports it. | A checksum of 0 is the venue saying it computed none for that push, which is how the depth-limited channels carry the field; such a snapshot is accepted unverified.
+| `onSequenceGap` | The venue's own continuity field broke, so the local book is no longer a valid continuation of the venue's: Bybit's orderbook update id `u` skipped, a Bitget delta does not follow the frame before it, or a Bitget snapshot failed its checksum. In every case the offending frame is dropped, further deltas are suppressed, and the topic is re-subscribed so the venue re-sends a snapshot — the event never replaces the invalidation, it reports it. | A checksum of 0 is the venue saying it computed none for that push, which is how the depth-limited channels carry the field; such a snapshot is accepted unverified.
 | `onStaleData` | A subscribed symbol stopped ticking. This is the failure a close handler cannot catch: the socket stays open and the data stops. |
 
-A gap event carries `(expected, received)` update ids. A Bitget checksum
+A gap event carries `(expected, received)` update ids. On Bitget contracts
+`expected` is the `seq` of the last frame taken and `received` the `pseq` of the
+new one: the `seq` of the push the venue sent before it. `seq` grows by any
+amount, so only `pseq` shows that a push was lost, and the spot channel does
+not have it. On spot a lost frame is not detected; a gap there is a frame with a
+lower `seq` than the last one, which is then `received`.
+
+A Bitget checksum
 failure means the same thing — the book is wrong and must be re-baselined —
 and rides the same callback carrying the computed and received CRC32 values
 instead; the log line at `error` level says which of the two fired.

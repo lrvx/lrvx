@@ -24,6 +24,7 @@
 #include "lrvx/indicator/bollinger.h"
 #include "lrvx/indicator/cci.h"
 #include "lrvx/indicator/chop.h"
+#include "lrvx/indicator/cmo.h"
 #include "lrvx/indicator/correlation.h"
 #include "lrvx/indicator/cvd.h"
 #include "lrvx/indicator/dema.h"
@@ -32,6 +33,7 @@
 #include "lrvx/indicator/highest.h"
 #include "lrvx/indicator/hma.h"
 #include "lrvx/indicator/hurst.h"
+#include "lrvx/indicator/ichimoku.h"
 #include "lrvx/indicator/kama.h"
 #include "lrvx/indicator/keltner.h"
 #include "lrvx/indicator/kurtosis.h"
@@ -753,6 +755,32 @@ inline void bindIndicators(py::module_& m)
       py::arg("period") = 20, py::arg("atr_period") = 10, py::arg("multiplier") = 2.0);
 
   m.def(
+      "ichimoku",
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, size_t tenkan_period, size_t kijun_period, size_t senkou_b_period) -> py::dict
+      {
+        size_t n = high.request().shape[0];
+        checkSameSize(n, low.request().shape[0], "arrays must have same size");
+        lrvx::indicator::IchimokuResult result;
+        {
+          py::gil_scoped_release r;
+          result = checkedIndicator<lrvx::indicator::Ichimoku>("ichimoku", tenkan_period, kijun_period, senkou_b_period).compute(std::span<const double>(high.data(), n), std::span<const double>(low.data(), n));
+        }
+        py::array_t<double> tenkan(n), kijun(n), spanA(n), spanB(n);
+        fillArray(tenkan.mutable_data(), result.tenkan.data(), n);
+        fillArray(kijun.mutable_data(), result.kijun.data(), n);
+        fillArray(spanA.mutable_data(), result.spanA.data(), n);
+        fillArray(spanB.mutable_data(), result.spanB.data(), n);
+        py::dict d;
+        d["tenkan"] = tenkan;
+        d["kijun"] = kijun;
+        d["span_a"] = spanA;
+        d["span_b"] = spanB;
+        return d;
+      },
+      py::arg("high"), py::arg("low"),
+      py::arg("tenkan_period") = 9, py::arg("kijun_period") = 26, py::arg("senkou_b_period") = 52);
+
+  m.def(
       "cci",
       [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close, size_t period)
       {
@@ -831,6 +859,11 @@ inline void bindIndicators(py::module_& m)
   m.def(
       "roc", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::ROC>("roc", period), input); },
+      py::arg("input"), py::arg("period"));
+
+  m.def(
+      "cmo", [](lrvx_py::Series<double, "input"> input, size_t period)
+      { return computeSingle(checkedIndicator<lrvx::indicator::CMO>("cmo", period), input); },
       py::arg("input"), py::arg("period"));
 
   m.def(
@@ -1251,6 +1284,44 @@ inline void bindIndicators(py::module_& m)
       .def_property_readonly("ready", &lrvx::indicator::Keltner::ready)
       .def_property_readonly("count", &lrvx::indicator::Keltner::count);
 
+  py::class_<lrvx::indicator::Ichimoku>(m, "Ichimoku")
+      .def(checkedInit<lrvx::indicator::Ichimoku, size_t, size_t, size_t>("ichimoku"), py::arg("tenkan_period") = 9, py::arg("kijun_period") = 26, py::arg("senkou_b_period") = 52)
+      .def("compute", [](const lrvx::indicator::Ichimoku& self, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low)
+           {
+             size_t n = high.request().shape[0];
+             checkSameSize(n, low.request().shape[0], "ichimoku size");
+             lrvx::indicator::IchimokuResult r;
+             {
+               py::gil_scoped_release release;
+               r = self.compute(std::span<const double>(high.data(), n), std::span<const double>(low.data(), n));
+             }
+             py::array_t<double> tenkan(n), kijun(n), spanA(n), spanB(n);
+             fillArray(tenkan.mutable_data(), r.tenkan.data(), n);
+             fillArray(kijun.mutable_data(), r.kijun.data(), n);
+             fillArray(spanA.mutable_data(), r.spanA.data(), n);
+             fillArray(spanB.mutable_data(), r.spanB.data(), n);
+             py::dict d;
+             d["tenkan"] = tenkan;
+             d["kijun"] = kijun;
+             d["span_a"] = spanA;
+             d["span_b"] = spanB;
+             return d; }, py::arg("high"), py::arg("low"))
+      .def("update", [](lrvx::indicator::Ichimoku& self, double high, double low) -> std::optional<double>
+           { self.update(high, low); return optFloat(self.value()); }, py::arg("high"), py::arg("low"))
+      .def("reset", &lrvx::indicator::Ichimoku::reset)
+      .def_property_readonly("value", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.value()); })
+      .def_property_readonly("tenkan", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.tenkanValue()); })
+      .def_property_readonly("kijun", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.kijunValue()); })
+      .def_property_readonly("span_a", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.spanAValue()); })
+      .def_property_readonly("span_b", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.spanBValue()); })
+      .def_property_readonly("ready", &lrvx::indicator::Ichimoku::ready)
+      .def_property_readonly("count", &lrvx::indicator::Ichimoku::count);
+
   bindBarIndicator<lrvx::indicator::CCI>(m, "CCI")
       .def(checkedInit<lrvx::indicator::CCI, size_t>("cci"),
            py::arg("period") = 20);
@@ -1265,6 +1336,8 @@ inline void bindIndicators(py::module_& m)
       .def(checkedInit<lrvx::indicator::Skewness, size_t>("skewness"), py::arg("period"));
   bindSingleIndicator<lrvx::indicator::ROC>(m, "ROC")
       .def(checkedInit<lrvx::indicator::ROC, size_t>("roc"), py::arg("period"));
+  bindSingleIndicator<lrvx::indicator::CMO>(m, "CMO")
+      .def(checkedInit<lrvx::indicator::CMO, size_t>("cmo"), py::arg("period"));
 
   bindSingleIndicator<lrvx::indicator::Kurtosis>(m, "Kurtosis")
       .def(checkedInit<lrvx::indicator::Kurtosis, size_t>("kurtosis"), py::arg("period"));

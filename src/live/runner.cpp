@@ -48,7 +48,10 @@ void Runner::onOrderEvent(const OrderEvent& event)
 {
   // Counted first, so that a Modify emitted from the callback is judged
   // against what is left.
-  signals().orders().countFill(event.order.id, event.fillQty);
+  if (!event.isOfEarlierOrder)
+  {
+    signals().orders().countFill(event.order.id, event.fillQty);
+  }
   deliver(event);
 }
 

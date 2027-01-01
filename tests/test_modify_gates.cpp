@@ -725,7 +725,7 @@ class Bench
   }
 
   void report(uint64_t id, lrvx::OrderEventStatus status, double fillQty = 0,
-              size_t strategy = 0)
+              size_t strategy = 0, bool isOfEarlierOrder = false)
   {
     OrderEvent ev;
     ev.status = status;
@@ -734,6 +734,7 @@ class Bench
     ev.order.type = OrderType::LIMIT;
     ev.fillQty = Quantity::fromDouble(fillQty);
     ev.fillPrice = Price::fromDouble(fillQty > 0 ? kMarket : 0);
+    ev.isOfEarlierOrder = isOfEarlierOrder;
     _engine ? _engine->reportOrderEvent(ev) : _runner->onOrderEvent(ev);
   }
   void reportFill(uint64_t id, double qty, size_t strategy = 0)
@@ -1502,6 +1503,21 @@ TEST_P(ModifyOnALiveHost, AfterAnAcceptedOneTheNewQuantityIsWhatIsLeft)
   bench.reportFill(order.id, 3.0);
   EXPECT_OUTCOME(bench.modify(order.id, 90, 6), order.dropped(90, 6, 'r'));
   EXPECT_OUTCOME(bench.modify(order.id, 90, 5), order.sent(90, 5, false));
+}
+
+// The venue placed a new order for the change, and the one before it reports a
+// fill only now.
+TEST_P(ModifyOnALiveHost, ALateFillOfTheOrderBeforeIsNotCountedAgainstTheNewOne)
+{
+  Bench bench(GetParam());
+  bench.withGates().withExecutor();
+  Resting order = buyLimit(bench, 10.0);
+  EXPECT_OUTCOME(bench.modify(order.id, 90, 8), order.sent(90, 8, false));
+
+  bench.report(order.id, lrvx::OrderEventStatus::PARTIALLY_FILLED, 3.0, 0, true);
+  bench.gates.refusing = 'r';
+  EXPECT_OUTCOME(bench.modify(order.id, 90, 8.5), order.dropped(90, 8.5, 'r'));
+  EXPECT_OUTCOME(bench.modify(order.id, 90, 8), order.sent(90, 8, false));
 }
 
 TEST_P(ModifyOnALiveHost, FillsAreCountedPerOrderAndOnlyWhenSomethingFilled)

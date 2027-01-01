@@ -184,6 +184,10 @@ inline void shutdownBoth(Handle h) noexcept
   }
 #if defined(_WIN32)
   ::shutdown(h, SD_BOTH);
+  // Winsock refuses the calls that come after it and promises nothing about one
+  // that waits already. In this order, so that a cancelled call finds the
+  // socket shut when it is made again.
+  ::CancelIoEx(reinterpret_cast<HANDLE>(h), nullptr);
 #else
   // macOS refuses the pair as a whole when the peer has closed its half, and a
   // blocked send() would stay where it is.

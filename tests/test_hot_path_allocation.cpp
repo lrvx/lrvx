@@ -21,6 +21,7 @@
 #include "lrvx/book/events/book_update_event.h"
 #include "lrvx/book/events/trade_event.h"
 #include "lrvx/engine/abstract_market_data_subscriber.h"
+#include "lrvx/strategy/own_orders.h"
 #include "lrvx/util/eventing/event_bus.h"
 #include "lrvx/util/memory/pool.h"
 
@@ -1156,4 +1157,47 @@ TEST(HotPathAllocation, AReadThatEndsNearTheTouchLeavesTheFarLevelsAlone)
       EXPECT_EQ(bids.size() + asks.size(), static_cast<size_t>(2 * count));
     }
   }
+}
+
+// A new order takes the entry of the one forgotten for it.
+TEST(HotPathAllocation, RememberedOrdersDoNotAllocateOnceTheRecordIsFull)
+{
+  SKIP_UNDER_SANITIZER();
+  OwnOrders orders;
+  OrderEvent ev;
+  ev.exchangeTsNs = UnixNanos::fromRaw(1'700'000'000'000'000'000);
+  OrderId next = 1;
+  const auto trade = [&](size_t count)
+  {
+    for (size_t i = 0; i < count; ++i)
+    {
+      ev.order.id = next++;
+      ev.status = OrderEventStatus::ACCEPTED;
+      orders.note(ev);
+      ev.status = OrderEventStatus::FILLED;
+      orders.note(ev);
+    }
+  };
+  trade(2 * OwnOrders::kFinishedKept);
+
+  long allocations = 0;
+  {
+    CountingScope counting;
+    trade(2 * OwnOrders::kFinishedKept);
+    allocations = counting.count();
+  }
+
+  EXPECT_EQ(allocations, 0);
+  EXPECT_EQ(orders.getStatus(next - 1), OrderEventStatus::FILLED);
+
+  // The next run starts with an empty record.
+  {
+    CountingScope counting;
+    orders.clear();
+    trade(2 * OwnOrders::kFinishedKept);
+    allocations = counting.count();
+  }
+
+  EXPECT_EQ(allocations, 0);
+  EXPECT_EQ(orders.getStatus(next - 1), OrderEventStatus::FILLED);
 }

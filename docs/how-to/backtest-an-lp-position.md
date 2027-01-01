@@ -40,9 +40,9 @@ the starting token mix at that step's price.
 
 ## From decoded chain logs
 
-`from_evm_logs` takes decoded Uniswap v2 `Swap` logs (the `eth_getLogs` dicts, data word
-order `amount0In, amount1In, amount0Out, amount1Out`) and builds the tape directly. The
-`pool`'s `token0` / `token1` must match the on-chain order.
+`from_evm_logs` takes the `Swap` logs of a `UniswapV2` or a `UniswapV3` pool (the
+`eth_getLogs` dicts) and builds the tape directly. The `pool`'s `token0` / `token1` must
+match the on-chain order.
 
 ```python
 tape = dex.Tape.from_evm_logs(pool, swap_logs)   # swap_logs from your RPC provider

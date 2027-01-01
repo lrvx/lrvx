@@ -167,6 +167,20 @@ ROC = 100 × (x[now] − x[now − period]) / x[now − period]
 
 Positive when the value has risen over the period, negative when it has fallen; it is a simple momentum measure. It needs `period + 1` values, so the first `period` results are NaN. It looks at the two values only: NaN when one of them is NaN or infinite, or when the old one is 0. The smallest period is 1.
 
+### CMO
+
+Chande momentum oscillator: how much of the movement of the last `period` changes went up, and how much went down.
+
+```
+up   = sum of the changes above 0
+down = sum of the changes below 0, without the minus sign
+CMO  = 100 × (up − down) / (up + down)
+```
+
+Ranges −100 to +100: +100 when every change was up, −100 when every change was down, and 0 when up and down are equal or nothing changed. Levels of +50 and −50 are commonly read as overbought and oversold. The sums are plain ones. Some libraries smooth them the way RSI does, and their numbers are different.
+
+It needs `period + 1` values, so the first `period` results are NaN. It is also NaN while a NaN or an infinite value is among those values, and carries on as if it had never been there once it has left. The smallest period is 1.
+
 ### Bollinger Bands
 
 SMA with bands at ±N standard deviations.
@@ -198,6 +212,28 @@ ADX  = Wilder(|+DI − −DI| / (+DI + −DI), period)
 ADX above 25 typically means there's a trend worth following. Below 20 is choppy. +DI and −DI tell you direction; ADX tells you whether to care.
 
 Any bar with NaN in `high`, `low` or `close` is treated as missing, and the bar after it has no previous bar so its movement and true range are also unknown. During the DI warm-up a missing bar restarts DI and ADX warm-up from the next valid bar. Once DI has seeded, missing bars (and the bar after) leave smoothed DM/TR and DI unchanged and repeat the last `+DI`/`−DI`; during ADX warm-up that restarts the ADX seed count, and after ADX has seeded it leaves ADX unchanged and repeats the last ADX instead of writing `0`. A genuinely flat market (`sTr == 0`, no NaN) still writes `0`.
+
+### Ichimoku
+
+Four lines that show the trend. Each is the middle between the highest high and the lowest low of some number of bars, the current one included, or the mean of two such lines.
+
+```
+middle(n) = (highest high of n bars + lowest low of n bars) / 2
+
+tenkan = middle(tenkan_period)          [default: 9]
+kijun  = middle(kijun_period)           [default: 26]
+span_a = (tenkan + kijun) / 2
+span_b = middle(senkou_b_period)        [default: 52]
+```
+
+`span_a` and `span_b` are the edges of the cloud. A price above the cloud is commonly read as an uptrend, a price below it as a downtrend, and `tenkan` crossing `kijun` as a change of momentum.
+
+**The shift of the cloud.** Charts draw `span_a` and `span_b` 26 bars to the right and the close 26 bars to the left (the Chikou line). That is only drawing. Here every number is on the bar where it is known:
+
+- The cloud that a chart shows at bar `i` is `span_a[i - 26]` and `span_b[i - 26]`.
+- There is no Chikou output. At bar `i` it is the close of bar `i + 26`, so a backtest that reads it looks into the future. To get the same signal without that, compare the close with the close 26 bars ago.
+
+All four lines start on the same bar, the one where the longest of the three windows is full, and all four are NaN while a NaN is in that window. The periods can have any order, and the smallest is 1.
 
 ### CHOP
 
