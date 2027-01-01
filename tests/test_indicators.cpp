@@ -438,6 +438,70 @@ TEST(RSI, NaNInputHandled)
   EXPECT_TRUE(hasValid);
 }
 
+// The warm-up of the input is not a part of the RSI's own: the RSI of an EMA is
+// the RSI of the values that the EMA has.
+TEST(RSI, WarmupStartsAtTheFirstValue)
+{
+  const auto p = prices();
+  const auto ema = EMA(5).compute(p);
+  const auto result = RSI(4).compute(ema);
+  const auto expected = RSI(4).compute(std::span(ema).subspan(4));
+  ASSERT_GT(expected.size(), 5u);
+  for (size_t i = 0; i < 4; ++i)
+  {
+    EXPECT_TRUE(std::isnan(result[i])) << i;
+  }
+  for (size_t i = 0; i < expected.size(); ++i)
+  {
+    SCOPED_TRACE(i);
+    if (i < 4)
+    {
+      EXPECT_TRUE(std::isnan(expected[i]));
+      EXPECT_TRUE(std::isnan(result[i + 4]));
+    }
+    else
+    {
+      EXPECT_EQ(result[i + 4], expected[i]);
+    }
+  }
+}
+
+TEST(RSI, NaNInsideWarmupRestartsIt)
+{
+  const double nan = std::nan("");
+  const auto result = RSI(3).compute(std::vector<double>{9, 1, 7, nan, 10, 11, 13, 12, 12});
+  for (size_t i = 0; i < 7; ++i)
+  {
+    EXPECT_TRUE(std::isnan(result[i])) << i;
+  }
+  // Gains 1 and 2, loss 1.
+  EXPECT_DOUBLE_EQ(result[7], 75.0);
+  EXPECT_DOUBLE_EQ(result[8], 75.0);
+}
+
+TEST(RSI, NaNAfterWarmupHoldsTheLastValue)
+{
+  const double nan = std::nan("");
+  const auto result = RSI(3).compute(std::vector<double>{10, 11, 13, 12, nan, 20, 21});
+  EXPECT_DOUBLE_EQ(result[3], 75.0);
+  EXPECT_DOUBLE_EQ(result[4], 75.0);
+  EXPECT_DOUBLE_EQ(result[5], 75.0);  // No difference yet: the bar before is missing.
+  // Gains (3 / 3 * 2 + 1) / 3 = 1, losses 1 / 3 * 2 / 3 = 2 / 9.
+  EXPECT_NEAR(result[6], 100.0 - 100.0 / (1.0 + 4.5), 1e-9);
+}
+
+TEST(RSI, WithoutAnyValueHasNone)
+{
+  for (const double v : RSI(3).compute(std::vector<double>(10, std::nan(""))))
+  {
+    EXPECT_TRUE(std::isnan(v));
+  }
+  for (const double v : RSI(0).compute(std::vector<double>{1, 2, 3}))
+  {
+    EXPECT_TRUE(std::isnan(v));
+  }
+}
+
 // The rolling-sum family (SMA/RMA/Bollinger/VWAP/CCI) used to have no NaN
 // handling at all: one bad candle poisoned _period outputs and, worse, the
 // underflowed `_period - 1` index on a zero period was a heap-buffer-overflow
