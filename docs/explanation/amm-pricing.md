@@ -326,8 +326,13 @@ property of the curve, so it composes once and applies to every venue.
 the engine understands. It is the single place where native-wei u256 becomes the
 engine's `Quantity` and `Price`, using the two tokens' decimals. The connector
 prices its synthetic levels from the curve's `amountOut`, so the book reflects
-the real fill at depth. Where a backtest sources its pool state is the concern of
-the connector that drives the venue, not of the curve.
+the real fill at depth. Each bid level is the extra quote the pool gives for
+selling the next `levelSizeBaseWei` of base. Each ask level buys base in an
+equal quote step -- the quote one level of base sells for -- and carries the
+base that step adds, so an ask level's base quantity is a little under the bid
+level size. Each level is priced on its own, and a side ends when the curve adds
+nothing more. Where a backtest sources its pool state is the concern of the
+connector that drives the venue, not of the curve.
 
 The synthetic book is convenient for a strategy that reuses CEX book logic, but a
 fixed set of levels discretises away the curve's exactness -- the very thing the
