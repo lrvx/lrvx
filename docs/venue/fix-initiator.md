@@ -113,7 +113,8 @@ The entry is needed also when the strategy counts the instrument at 1e8 and the
 venue does not: the decimals of a venue with a finer scale do not fit 1e8. Such
 a number is not rounded. Its field in the `ExecutionReport` is zero and its tag
 is in `unread`, and so is the tag of every number in a report without
-`Symbol` (55) once `scales` has an entry: nobody can say whose number it is.
+`Symbol` (55), or with one that is not an instrument number, once `scales` has
+an entry: the client cannot say whose number it is.
 Check that list before a fill is booked:
 
 ```cpp

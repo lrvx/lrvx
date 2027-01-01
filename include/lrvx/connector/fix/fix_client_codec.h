@@ -37,6 +37,7 @@
 #include <charconv>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -157,8 +158,9 @@ struct ExecutionReport
   Price price{};            // 44
   // Which of the five decimals above came and could not be read, by tag: more
   // digits than the scale of the instrument carries, a sign, not a number, or a
-  // report that does not name its instrument in a session where the scales
-  // differ. Zero in the field of such a tag is not what the counterparty said.
+  // report that does not name its instrument by number in a session where the
+  // scales differ. Zero in the field of such a tag is not what the counterparty
+  // said.
   std::vector<int> unread;
   std::string text;    // 58
   uint64_t heldId{};   // 20001 -- last-look hold identity
@@ -508,7 +510,11 @@ class ClientCodec
     e.clOrdId = u64(f, 11);
     e.origClOrdId = u64(f, 41);
     e.hasName = !str(f, 11).empty() || !str(f, 41).empty();
-    e.symbol = static_cast<SymbolId>(u64(f, 55));
+    // An instrument this client can name, or none. A truncated number would be
+    // another instrument.
+    uint64_t symbol = 0;
+    const bool named = number(f, 55, symbol) && symbol <= (std::numeric_limits<SymbolId>::max)();
+    e.symbol = named ? static_cast<SymbolId>(symbol) : SymbolId{0};
     const std::string side = str(f, 54);
     if (side == "1" || side == "2")
     {
@@ -519,9 +525,10 @@ class ClientCodec
     e.execType = execTypeOf(e.execTypeRaw);
     e.ordStatus = str(f, 39);
     const InstrumentScale scale = scaleOf(scales, e.symbol);
-    // Without Symbol (55) nobody can say whose decimals these are, unless every
-    // instrument of the session is at 1e8. A zero is a zero for all of them.
-    const bool known = scales.empty() || f.find(55) != f.end();
+    // Without a Symbol (55) it can read, the client does not know whose decimals
+    // these are, unless every instrument of the session is at 1e8. A zero is a
+    // zero for all of them.
+    const bool known = scales.empty() || named;
     // A decimal field as a raw value at `unit`. Absent or unreadable is zero,
     // and the second is noted in `unread`: an exec report is a report, and
     // dropping the whole message because one optional decimal is malformed would
@@ -560,15 +567,21 @@ class ClientCodec
   // digits an alphanumeric one begins with may be another order.
   static uint64_t u64(Fields& f, int tag)
   {
+    uint64_t v = 0;
+    return number(f, tag, v) ? v : 0;
+  }
+
+  // The whole of the field as a number. False when it is absent or is not one.
+  static bool number(Fields& f, int tag, uint64_t& out)
+  {
     const auto it = f.find(tag);
     if (it == f.end())
     {
-      return 0;
+      return false;
     }
     const char* end = it->second.data() + it->second.size();
-    uint64_t v = 0;
-    const auto [ptr, ec] = std::from_chars(it->second.data(), end, v);
-    return ec == std::errc{} && ptr == end ? v : 0;
+    const auto [ptr, ec] = std::from_chars(it->second.data(), end, out);
+    return ec == std::errc{} && ptr == end;
   }
 
   static int i32(Fields& f, int tag)

@@ -35,6 +35,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -3543,6 +3544,42 @@ TEST(FixInstrumentScale, AReportThatDoesNotNameItsInstrumentIsNotCountedAt1e8)
   EXPECT_EQ(standard.unread, std::vector<int>{});
   EXPECT_EQ(standard.leavesQty.raw(), 450'000'000);
   EXPECT_EQ(standard.price.raw(), 125'000'000);
+}
+
+// 4294967297 is 1 in 32 bits. Instrument 0 and 1 have scales here, so a number
+// read at either of them would be wrong without a sign of it.
+TEST(FixInstrumentScale, ASymbolThatIsNotAnInstrumentNumberIsNoInstrument)
+{
+  const fix::InstrumentScales scales{{0, {100, 100}}, {1, {1'000, 1'000}}};
+  for (const char* symbol : {"BTCUSD", "1BTC", "1 ", " 1", "-1", "+1", "1.0", "", "4294967296", "4294967297",
+                             "18446744073709551617"})
+  {
+    SCOPED_TRACE(symbol);
+    const Tags fill{{37, "7"}, {11, "51"}, {55, symbol}, {150, "F"}, {39, "1"}, {32, "0.5"}, {31, "1.25"}, {151, "0"}};
+    const fix::ExecutionReport e = readReport(fill, scales);
+    EXPECT_EQ(e.symbol, 0u);
+    EXPECT_EQ(e.execType, fix::ExecType::Trade);
+    EXPECT_EQ(sorted(e.unread), (std::vector<int>{31, 32}));
+    EXPECT_EQ(e.lastQty.raw(), 0);
+    EXPECT_EQ(e.lastPx.raw(), 0);
+
+    const fix::ExecutionReport standard = readReport(fill, {});
+    EXPECT_EQ(standard.symbol, 0u);
+    EXPECT_EQ(standard.unread, std::vector<int>{});
+    EXPECT_EQ(standard.lastQty.raw(), 50'000'000);
+    EXPECT_EQ(standard.lastPx.raw(), 125'000'000);
+  }
+
+  for (const auto& [symbol, id, qty] : std::vector<std::tuple<const char*, SymbolId, int64_t>>{
+           {"0", 0, 50}, {"1", 1, 500}, {"01", 1, 500}, {"4294967295", 4294967295u, 50'000'000}})
+  {
+    SCOPED_TRACE(symbol);
+    const fix::ExecutionReport e =
+        readReport({{37, "7"}, {11, "51"}, {55, symbol}, {150, "F"}, {39, "1"}, {32, "0.5"}, {151, "0"}}, scales);
+    EXPECT_EQ(e.symbol, id);
+    EXPECT_EQ(e.unread, std::vector<int>{});
+    EXPECT_EQ(e.lastQty.raw(), qty);
+  }
 }
 
 TEST(FixInstrumentScale, AReportWithAnUnreadDecimalIsDeliveredLikeAnyOther)
