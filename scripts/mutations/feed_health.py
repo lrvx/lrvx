@@ -392,8 +392,8 @@ MUTATIONS: list[Mutation] = [
         name="bitget-seq-gap-not-emitted",
         why="the sequence break is counted and dropped but never reaches emitSequenceGap",
         file=BITGET_CONN,
-        old="    emitSequenceGap(expected, static_cast<uint64_t>(seq));",
-        new="    (void)expected;",
+        old="    emitSequenceGap(expected, received);",
+        new="    (void)received;",
         target=BGI,
         test="BitgetBookIntegrity.SequenceGapIsDetectedAndReported",
     ),
@@ -495,8 +495,8 @@ MUTATIONS: list[Mutation] = [
         why=("expected and received change places on Bitget's sequence gap, so the consumer "
              "reads the hole backwards"),
         file=BITGET_CONN,
-        old="    emitSequenceGap(expected, static_cast<uint64_t>(seq));",
-        new="    emitSequenceGap(static_cast<uint64_t>(seq), expected);",
+        old="    emitSequenceGap(expected, received);",
+        new="    emitSequenceGap(received, expected);",
         target=BGI,
     ),
     Mutation(
@@ -508,8 +508,8 @@ MUTATIONS: list[Mutation] = [
              "The day the comparison stops being on the low 32 bits this stops being "
              "equivalent and the survival stops being expected"),
         file=BITGET_CONN,
-        old="            venueChecksum = static_cast<uint32_t>(static_cast<int32_t>(v));",
-        new="            venueChecksum = static_cast<uint32_t>(v);",
+        old="          venueChecksum = static_cast<uint32_t>(static_cast<int32_t>(v));",
+        new="          venueChecksum = static_cast<uint32_t>(v);",
         target=BGI,
         equivalent=True,
     ),

@@ -100,11 +100,14 @@ struct Request
   std::thread::id thread;
 
   // A member of the JSON body: the text of a string, the JSON of anything else.
+  // The ids of an order can be in a list of their own.
   std::optional<std::string> field(const std::string& name) const
   {
     simdjson::dom::parser parser;
     simdjson::dom::element value;
-    if (parser.parse(body)[name].get(value) != simdjson::SUCCESS)
+    const auto parsed = parser.parse(body);
+    if (parsed[name].get(value) != simdjson::SUCCESS &&
+        parsed["orderIdList"].at(0)[name].get(value) != simdjson::SUCCESS)
     {
       return std::nullopt;
     }
@@ -427,7 +430,10 @@ struct BybitRoute
            R"(","result":{},"retExtInfo":{},"time":1672211918471})";
   }
 
-  static std::string cancelled(const std::string& exchangeId) { return accepted(exchangeId); }
+  static std::string cancelled(const std::string& exchangeId, const std::string& = {})
+  {
+    return accepted(exchangeId);
+  }
 
   static std::string refused() { return code("110007", "ab not enough for new order"); }
   static constexpr const char* kRefusalText = "ab not enough for new order";
@@ -514,7 +520,10 @@ struct BitgetCommon
            R"(","requestTime":1695806875837,"data":null})";
   }
 
-  static std::string cancelled(const std::string& exchangeId) { return accepted(exchangeId); }
+  static std::string cancelled(const std::string& exchangeId, const std::string& = {})
+  {
+    return accepted(exchangeId);
+  }
 
   static std::string refused()
   {
@@ -612,11 +621,25 @@ struct BitgetPlanRoute : BitgetCommon
     ex.submitOrder(order);
   }
 
-  static std::string cancelled(const std::string& exchangeId)
+  static std::string cancelled(const std::string& exchangeId, const std::string& clientId = {})
   {
-    return R"({"code":"00000","msg":"success","requestTime":1695806875837,"data":{"successList":[)"
-           R"({"orderId":")" +
-           exchangeId + R"(","clientOid":""}],"failureList":[]}})";
+    return cancelAnswer(entry(exchangeId, clientId), "");
+  }
+  // The orders the venue cancelled and the ones it did not, entries joined with commas.
+  static std::string cancelAnswer(const std::string& done, const std::string& refused)
+  {
+    return R"({"code":"00000","msg":"success","requestTime":1695806875837,"data":{"successList":[)" +
+           done + R"(],"failureList":[)" + refused + "]}}";
+  }
+  static std::string entry(const std::string& exchangeId, const std::string& clientId)
+  {
+    return R"({"orderId":")" + exchangeId + R"(","clientOid":")" + clientId + R"("})";
+  }
+  static std::string refusal(const std::string& exchangeId, const std::string& clientId,
+                             const std::string& why)
+  {
+    return R"({"orderId":")" + exchangeId + R"(","clientOid":")" + clientId + R"(","errorMsg":")" +
+           why + R"("})";
   }
 
   static std::vector<std::string> lookupPaths()
@@ -1014,6 +1037,11 @@ class Rig
     const OrderId id = r.order();
     if (r.isGet)
     {
+      if (r.query.contains("orderId"))
+      {
+        // What became of a plan order that could not be cancelled.
+        return find(_paths, r.path).value_or(answer(BitgetPlanRoute::listed({})));
+      }
       const auto lookup = find(_lookups, id);
       return lookup ? (*lookup)(r) : later(error("HTTP 503: Service Unavailable"));
     }
@@ -1033,7 +1061,8 @@ class Rig
                                         ? named.value_or("EX-" + std::to_string(id))
                                         : "EX-" + named.value_or("")));
     }
-    return answer(Route::cancelled(r.field("orderId").value_or("EX-" + std::to_string(id))));
+    return answer(Route::cancelled(r.field("orderId").value_or("EX-" + std::to_string(id)),
+                                   r.field("clientOid").value_or("")));
   }
 
   std::mutex _m;

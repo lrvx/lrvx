@@ -245,6 +245,9 @@ class BitgetOrderExecutorT : public IOrderExecutor
   // `order` is the one the cancel was sent for: a replace can have put another
   // one under its id since, and then there is nothing to report.
   void refuseCancel(const OrderState& order, const std::string& reason);
+  // The private stream does not tell of the end of a plan order, so the venue is
+  // asked whether the order is over before its cancel is reported as refused.
+  void onCancelRefused(const OrderState& order, bool isPlan, const std::string& reason);
   void publishRejection(const Order& order, const std::string& reason);
   void publishRateLimited(const Order& order);
   // A cancel the venue refused, or that never reached it: REJECTED on the
