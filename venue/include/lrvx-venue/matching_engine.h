@@ -203,7 +203,11 @@ class MatchingEngine
   void setAdmissionProfile(uint64_t account, const AdmissionProfile& p);
   // Pre-start wiring only; on a running engine submit the SetAccountRiskLimits
   // command, which is sequenced, journaled and replayed.
-  void setAccountRiskLimits(const SetAccountRiskLimits& r) { credit_.setAccountLimits(r); }
+  void setAccountRiskLimits(const SetAccountRiskLimits& r)
+  {
+    ++termsVersion_;
+    credit_.setAccountLimits(r);
+  }
   const engine::Credit::AccountLimits* accountRiskLimits(uint64_t account) const noexcept
   {
     return credit_.accountLimits(account);

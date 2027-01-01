@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -109,7 +110,12 @@ class Venue
   // The first report that reads `line` is answered with `c` at once.
   void onReport(std::string line, InboundCommand c)
   {
-    answers_.emplace_back(std::move(line), std::move(c));
+    onReportDo(std::move(line), [this, c = std::move(c)]
+               { engine.submit(c, now); });
+  }
+  void onReportDo(std::string line, std::function<void()> what)
+  {
+    answers_.emplace_back(std::move(line), std::move(what));
   }
   size_t unanswered() const { return answers_.size(); }
 
@@ -205,14 +211,14 @@ class Venue
                                  { return a.first == line; });
     if (it != answers_.end())
     {
-      const InboundCommand c = std::move(it->second);
+      const std::function<void()> what = std::move(it->second);
       answers_.erase(it);
-      engine.submit(c, now);
+      what();
     }
   }
 
   Lines said_;
-  std::vector<std::pair<std::string, InboundCommand>> answers_;
+  std::vector<std::pair<std::string, std::function<void()>>> answers_;
   OrderId nextId_{900'000};
 };
 
@@ -579,7 +585,8 @@ TYPED_TEST(VenueShortcuts, AnAskIsHeldToTheBandItsBidLeft)
 }
 
 // The terms of the instrument change while the quote goes in: after the trade
-// of its bid, or after the report of the order it takes down.
+// of its bid, or after the report of the order it takes down. By a command, or
+// by the setter of the engine itself.
 TYPED_TEST(VenueShortcuts, AnAskIsHeldToTheTermsOfTheMomentItGoesIn)
 {
   SetBands bands;
@@ -602,13 +609,28 @@ TYPED_TEST(VenueShortcuts, AnAskIsHeldToTheTermsOfTheMomentItGoesIn)
   struct Case
   {
     const char* name;
-    InboundCommand command;
+    std::function<void(Venue<TypeParam>&)> change;
     RejectReason why;
   };
-  for (const Case& c : {Case{"a narrower band", bands, RejectReason::InvalidPrice},
-                        Case{"a smaller limit", limits, RejectReason::OrderTooLarge},
-                        Case{"fewer peaks", peaks, RejectReason::InvalidQuantity},
-                        Case{"a smaller limit of the account", own, RejectReason::OrderTooLarge}})
+  const auto command = [](const InboundCommand& c)
+  {
+    return [c](Venue<TypeParam>& v)
+    { v.engine.submit(c, v.now); };
+  };
+  const std::vector<Case> cases{
+      {"a narrower band", command(bands), RejectReason::InvalidPrice},
+      {"a smaller limit", command(limits), RejectReason::OrderTooLarge},
+      {"fewer peaks", command(peaks), RejectReason::InvalidQuantity},
+      {"a smaller limit of the account", command(own), RejectReason::OrderTooLarge},
+      {"a narrower band, set", [](auto& v)
+       { v.engine.setPriceBand(px(60), px(102)); }, RejectReason::InvalidPrice},
+      {"a smaller limit, set", [](auto& v)
+       { v.engine.setFatFinger(qty(2), {}); }, RejectReason::OrderTooLarge},
+      {"fewer peaks, set", [](auto& v)
+       { v.engine.setMaxIcebergPeaks(4); }, RejectReason::InvalidQuantity},
+      {"a smaller limit of the account, set", [&own](auto& v)
+       { v.engine.setAccountRiskLimits(own); }, RejectReason::OrderTooLarge}};
+  for (const Case& c : cases)
   {
     for (const bool onTrade : {true, false})
     {
@@ -619,7 +641,9 @@ TYPED_TEST(VenueShortcuts, AnAskIsHeldToTheTermsOfTheMomentItGoesIn)
       {
         v.send(order(1, SELL, 101, 1, 8));
       }
-      v.onReport(onTrade ? done(executed(20, 7, 1, 0, 1)) : canceled(20, 7, 1), c.command);
+      v.onReportDo(onTrade ? done(executed(20, 7, 1, 0, 1)) : canceled(20, 7, 1),
+                   [&]
+                   { c.change(v); });
       Quote q = quoteOf(20, 30, 101, 1, 103, 5, 7, 0);
       q.visibleQuantity = qty(1);
       const Lines said = v.send(q);
