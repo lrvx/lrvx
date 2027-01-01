@@ -412,9 +412,14 @@ std::optional<Amendment> OrderTracker::onAmended(OrderId oldId, const Order& new
   {
     amendment.newOrder.id = *id;
   }
+  bool isTaken = false;
   if (const auto it = _orders.find(*id); it != _orders.end())
   {
     const Entry& state = it->second;
+    if (newOrder.triggerPrice.isZero())
+    {
+      amendment.newOrder.triggerPrice = state.localOrder.triggerPrice;
+    }
     amendment.order = state.localOrder;
     amendment.order.filledQuantity = state.filled;
     amendment.newOrder.filledQuantity = state.filled;
@@ -424,16 +429,36 @@ std::optional<Amendment> OrderTracker::onAmended(OrderId oldId, const Order& new
     {
       return amendment;
     }
+    const auto holder = _orders.find(amendment.newOrder.id);
+    isTaken = amendment.newOrder.id != *id && holder != _orders.end() &&
+              holder->second.status != OrderEventStatus::REJECTED;
+    if (isTaken)
+    {
+      amendment.newOrder.id = *id;
+    }
   }
   const Replaced result =
       replaceLocked(*id, amendment.newOrder, exchangeId, clientOrderId, true);
   lock.unlock();
-  logReplace(result, *id, amendment.newOrder.id);
+  logReplace(isTaken ? Replaced::Taken : result, *id, newOrder.id);
   if (result != Replaced::Done)
   {
     return std::nullopt;
   }
   return amendment;
+}
+
+bool OrderTracker::onTriggerAsked(OrderId id, Price trigger)
+{
+  std::scoped_lock lock(_mutex);
+  const auto it = findCurrentLocked(id);
+  if (it == _orders.end())
+  {
+    return true;
+  }
+  Entry& state = it->second;
+  state.isTriggerAsked = state.isTriggerAsked || trigger != state.localOrder.triggerPrice;
+  return state.isTriggerAsked;
 }
 
 void OrderTracker::logReplace(Replaced result, OrderId oldId, OrderId newId) const
@@ -483,9 +508,7 @@ OrderTracker::Replaced OrderTracker::replaceLocked(OrderId oldId, const Order& n
     // The venue took a cancel of the order and put another in its place.
     const bool isOnlyCancelTaken =
         old.isCancelRequested && old.status == OrderEventStatus::CANCELED;
-    // An amended order that cannot move to its new id goes on under the old one.
-    if (!keepsId && !(inPlace && isTaken) &&
-        (!old.isTerminal() || old.heldEnd || isOnlyCancelTaken))
+    if (!keepsId && (!old.isTerminal() || old.heldEnd || isOnlyCancelTaken))
     {
       old.status = OrderEventStatus::REPLACED;
       old.lastUpdate = now();
@@ -531,6 +554,7 @@ OrderTracker::Replaced OrderTracker::replaceLocked(OrderId oldId, const Order& n
   state.filled = known ? known->filled : Quantity{};
   // The venue can answer after the end of the order.
   state.isEndedByVenue = known && known->isEndedByVenue;
+  state.isTriggerAsked = known && known->isTriggerAsked;
   // Full by the count is not over: an amend can have made the order bigger.
   state.status = state.isEndedByVenue ? known->status : openStatus(state.filled);
   state.lastUpdate = now();

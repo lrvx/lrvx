@@ -165,7 +165,8 @@ class OrderTracker
   /// the old id. FILLED by the count of onFilled() alone is not over: the new
   /// size can leave something to fill. An amend does not make an order FILLED
   /// either: when the new size is what the order has filled, the venue says that
-  /// it is over. When the new id is taken the order goes on under the old one.
+  /// it is over. When the new id is taken the order changes under the old one. A
+  /// trigger price of zero leaves the one that the order has.
   ///
   /// Two amends of one order can be on their way at once. When the answer to the
   /// first has given it another id, the second is about the entry that has the
@@ -175,6 +176,11 @@ class OrderTracker
   std::optional<Amendment> onAmended(OrderId oldId, const Order& newOrder,
                                      std::string_view exchangeId,
                                      std::string_view clientOrderId = "");
+
+  /// An amend that wants `trigger` for the order is about to be sent. False when
+  /// the venue has that trigger: it is the one here, and no amend has asked for
+  /// another, whose answer could be on its way or lost.
+  bool onTriggerAsked(OrderId id, Price trigger);
 
   /// For a venue that places a new order and cancels the old one: a request to do
   /// so is on its way, and `clientOrderId` is the id it gives the new order, one
@@ -301,6 +307,8 @@ class OrderTracker
     // A cancel has been sent and not confirmed.
     bool isCancelRequested{false};
     bool isCancelRefused{false};
+    // An amend has asked for another trigger price.
+    bool isTriggerAsked{false};
     // The id and the generation of the entry that an amend moved the order to.
     std::optional<std::pair<OrderId, uint64_t>> amendedTo;
   };

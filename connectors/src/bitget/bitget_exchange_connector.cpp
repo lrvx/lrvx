@@ -1074,6 +1074,14 @@ void BitgetExchangeConnector::handlePrivateMessage(std::string_view payload)
             rest = {_reportedFill.advance(key, ev.order.filledQuantity, ev.fillPrice),
                     ev.fillPrice};
           }
+          else if (const Quantity published = _reportedFill.reported(key);
+                   ev.order.filledQuantity > published)
+          {
+            _logger->warn("[Bitget] Order " + key + " is canceled and has filled " +
+                          (ev.order.filledQuantity - published).toExactString() +
+                          " more than was published, at a price the venue does not give: this "
+                          "fill is not in the position");
+          }
           ev.fillQty = Quantity{};
           if (!rest.quantity.isZero())
           {

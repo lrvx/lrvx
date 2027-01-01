@@ -324,22 +324,31 @@ TEST(OrderTrackerReuse, AReplacementCannotHaveTheIdOfAnyOtherOrder)
       const Order replacement = makeOrder(1, 200.0, 5.0);
       waitPast(now());
 
-      EXPECT_FALSE(inPlace ? tracker.onAmended(kOld, replacement, "X-other", "c-other").has_value()
-                           : tracker.onReplaced(kOld, replacement, "X-other", "c-other"));
-
-      expectSameEntry(tracker.get(1), before);
-      EXPECT_EQ(tracker.totalOrderCount(), total);
-      EXPECT_EQ(tracker.findLocalIdByExchangeOrderId("X-1"), std::make_optional<OrderId>(1));
-      EXPECT_FALSE(tracker.findLocalIdByExchangeOrderId("X-other").has_value());
       if (inPlace)
       {
-        // The venue still has this order, and only this id leads to it.
-        expectSameEntry(tracker.get(kOld), old);
+        // The venue has changed this order, and only this id leads to it.
+        const auto amendment = tracker.onAmended(kOld, replacement, "", "c-10");
+        ASSERT_TRUE(amendment);
+        EXPECT_FALSE(amendment->isOver);
+        EXPECT_EQ(amendment->order.id, kOld);
+        EXPECT_EQ(amendment->order.quantity, old->localOrder.quantity);
+        EXPECT_EQ(amendment->newOrder.id, kOld);
+        EXPECT_EQ(amendment->newOrder.quantity, replacement.quantity);
+        EXPECT_TRUE(tracker.isActive(kOld));
+        EXPECT_EQ(tracker.get(kOld)->localOrder.id, kOld);
+        EXPECT_EQ(tracker.get(kOld)->localOrder.price, replacement.price);
+        EXPECT_EQ(tracker.get(kOld)->localOrder.quantity, replacement.quantity);
+        EXPECT_EQ(tracker.findLocalIdByExchangeOrderId("X-10"), std::make_optional(kOld));
       }
       else
       {
+        EXPECT_FALSE(tracker.onReplaced(kOld, replacement, "X-other", "c-other"));
         EXPECT_EQ(tracker.getStatus(kOld), OrderEventStatus::REPLACED);
+        EXPECT_FALSE(tracker.findLocalIdByExchangeOrderId("X-other").has_value());
       }
+      expectSameEntry(tracker.get(1), before);
+      EXPECT_EQ(tracker.totalOrderCount(), total);
+      EXPECT_EQ(tracker.findLocalIdByExchangeOrderId("X-1"), std::make_optional<OrderId>(1));
     }
   }
 }

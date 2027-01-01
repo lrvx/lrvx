@@ -46,6 +46,8 @@ A rejected order publishes `OrderEventStatus::REJECTED` on the venue's `OrderExe
 | A second change before the first is answered | sent | sent | `REPLACE_REJECTED`, nothing is sent |
 | A stop or a take-profit | its trigger, limit and size can change | not supported, see the [known gaps](#known-gaps-in-order-handling) | `REPLACE_REJECTED`: cancel it and submit a new one |
 
+A stop-market or take-profit-market order on Bybit is sent its trigger with every change. A stop-limit or take-profit-limit is sent one only when `replaceOrder` asks for another trigger: after the order has triggered, the venue refuses a trigger that the market has passed. If another order takes the new id while the amend is on its way, the order changes under its old id, which `newOrder` of `REPLACED` then has.
+
 The strategy hears the same on all three:
 
 - `REPLACED` once, when the venue has carried the change out, or `REPLACE_REJECTED` when it has not. An order that Bitget or Hyperliquid cancelled for its replacement is not published as `CANCELED`.
@@ -65,6 +67,7 @@ Give the Bybit or Bitget connector the tracker of the executor with `setOrderTra
 - The private stream carries regular orders only, so nothing reports what a conditional order or a position TP/SL did after the venue took it. The tracker entry of a conditional order stays live until the order is cancelled through the executor.
 - `cancelOrder` of a position TP/SL goes to the endpoint of regular orders, which does not know it. Cancel it at the venue.
 - A change of a conditional order goes to the endpoint of regular orders too, which does not know it. Cancel the order and submit a new one.
+- A cancel report that counts a fill which was not published, and gives no price for it, is published as `CANCELED` without that fill. The log has a warning with the quantity. Compare the position with the venue's after one.
 
 **Bybit**
 

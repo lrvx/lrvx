@@ -631,7 +631,14 @@ void BybitOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldOrderId, const O
   body.append("\"symbol\":\"").append(info->symbol).append("\",");
   appendOrderRef(body, oldOrderId, *state);
   body.append(",\"qty\":\"").append(qty).append("\"");
-  if (amended.triggerPrice != target.triggerPrice)
+  // The trigger at the venue can be another than here: an earlier change is on its
+  // way, or its answer was lost. An order that fills at market is always told. A
+  // limit order can be past its trigger, and the venue refuses one that the market
+  // has passed, so it is told when there has been another.
+  const bool namesTrigger = !newOrder.triggerPrice.isZero() &&
+                            (worksAtTrigger(amended.type) ||
+                             _orderTracker->onTriggerAsked(oldOrderId, amended.triggerPrice));
+  if (namesTrigger)
   {
     body.append(",\"triggerPrice\":\"").append(trigger).append("\"");
   }
@@ -651,7 +658,7 @@ void BybitOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldOrderId, const O
   _client->post(
       "/v5/order/amend", body,
       guarded(_lifeline,
-              [this, oldOrderId, amended, target, wait,
+              [this, oldOrderId, amended, target, wait, namesTrigger,
                clientId = state->clientOrderId](std::string_view response)
               {
                 _policies.timeout.clear(wait);
@@ -664,9 +671,14 @@ void BybitOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldOrderId, const O
                 }
 
                 LRVX_LOG_INFO("[BybitOrderExecutor] Replace successful: orderId=" << oldOrderId);
+                Order taken = amended;
+                if (!namesTrigger)
+                {
+                  taken.triggerPrice = Price{};
+                }
                 // The amended order keeps both of its ids at the venue.
                 const auto amendment =
-                    _orderTracker->onAmended(oldOrderId, amended, ack.orderId, clientId);
+                    _orderTracker->onAmended(oldOrderId, taken, ack.orderId, clientId);
                 if (amendment && amendment->isOver)
                 {
                   publishReplaceRejected(amendment->order, amendment->newOrder,

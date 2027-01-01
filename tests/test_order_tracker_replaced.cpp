@@ -858,6 +858,37 @@ TEST(OrderTrackerReplacedTest, ASecondReplaceOfAnOrderHasAnEntryOfItsOwn)
   EXPECT_EQ(tracker.activeOrderCount(), 2u);
 }
 
+// Whether the venue has to be told a trigger: it may have another one.
+TEST(OrderTrackerAmendedTest, ATriggerIsToldOnceAnotherHasBeenAskedFor)
+{
+  const auto stop = [](OrderId id, double trigger)
+  {
+    Order order = makeOrder(id);
+    order.type = OrderType::STOP_LIMIT;
+    order.triggerPrice = Price::fromDouble(trigger);
+    return order;
+  };
+  const Price had = Price::fromDouble(90.0);
+  const Price other = Price::fromDouble(95.0);
+  OrderTracker tracker;
+  ASSERT_TRUE(tracker.onSubmitted(stop(1, 90.0), "ex-1", "c-1"));
+  ASSERT_TRUE(tracker.onSubmitted(stop(5, 90.0), "ex-5", "c-5"));
+
+  EXPECT_FALSE(tracker.onTriggerAsked(1, had));
+  EXPECT_FALSE(tracker.onTriggerAsked(1, had));
+  ASSERT_TRUE(tracker.onAmended(1, stop(2, 90.0), "", "c-1"));
+  EXPECT_FALSE(tracker.onTriggerAsked(2, had));
+
+  // The order has another id by now.
+  EXPECT_TRUE(tracker.onTriggerAsked(1, other));
+  EXPECT_TRUE(tracker.onTriggerAsked(2, had));
+  ASSERT_TRUE(tracker.onAmended(2, stop(3, 90.0), "", "c-1"));
+  EXPECT_TRUE(tracker.onTriggerAsked(3, had));
+
+  EXPECT_FALSE(tracker.onTriggerAsked(5, had)) << "another order";
+  EXPECT_TRUE(tracker.onTriggerAsked(9, had)) << "nothing is known of this one";
+}
+
 TEST(OrderTrackerAmendedTest, AnAmendOfAnUnknownOrderIsAReplacementOfOne)
 {
   constexpr OrderId kUnknown = 9;

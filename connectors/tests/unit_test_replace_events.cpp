@@ -367,6 +367,10 @@ TEST(ReplaceEventsBybit, AChangedStopWaitsForItsNewPrice)
       return r.posts(OnBybit::Route::kReplacePath).back();
     };
 
+    // At its first change a stop that fills at market is told the trigger it has.
+    const auto same = change(atMarket ? 58000 : 57990, 2);
+    EXPECT_EQ(same.field("triggerPrice"), atMarket ? Sent("58000.000000") : Sent());
+
     const auto moved = change(58100.5, 2);
     EXPECT_EQ(moved.field("qty"), Sent("2.000000"));
     EXPECT_EQ(moved.field("triggerPrice"), atMarket ? Sent("58100.500000") : Sent());
@@ -374,15 +378,14 @@ TEST(ReplaceEventsBybit, AChangedStopWaitsForItsNewPrice)
     EXPECT_EQ(workingPrice(r.eventsOf(1).back().newOrder), Price::fromDouble(58100.5));
     EXPECT_EQ(workingPrice(r.tracker.get(1)->localOrder), Price::fromDouble(58100.5));
 
-    // The price it has now is not a change.
     const auto resized = change(58100.5, 3);
     EXPECT_EQ(resized.field("qty"), Sent("3.000000"));
-    EXPECT_EQ(resized.field("triggerPrice"), Sent());
+    EXPECT_EQ(resized.field("triggerPrice"), moved.field("triggerPrice"));
     EXPECT_EQ(resized.field("price"), moved.field("price"));
-    EXPECT_EQ(r.posts(OnBybit::Route::kReplacePath).size(), 2u);
+    EXPECT_EQ(r.posts(OnBybit::Route::kReplacePath).size(), 3u);
 
     change(58100.55, 3);
-    EXPECT_EQ(r.posts(OnBybit::Route::kReplacePath).size(), 2u);
+    EXPECT_EQ(r.posts(OnBybit::Route::kReplacePath).size(), 3u);
     EXPECT_EQ(r.eventsOf(1).back().status, Status::REPLACE_REJECTED);
     EXPECT_EQ(r.eventsOf(1).back().rejectReason,
               atMarket ? kRejectTriggerOffTick : kRejectPriceOffTick);
@@ -405,6 +408,127 @@ TEST(ReplaceEventsBybit, BothPricesOfAStopLimitCanChange)
   const auto sent = r.posts(OnBybit::Route::kReplacePath).back();
   EXPECT_EQ(sent.field("triggerPrice"), std::optional<std::string>("58200.000000"));
   EXPECT_EQ(sent.field("price"), std::optional<std::string>("58190.000000"));
+}
+
+// The trigger the order has at the venue is the one that was asked for last,
+// also when it is not known here what has become of the change before.
+TEST(ReplaceEventsBybit, ATriggerThatIsPutBackIsSent)
+{
+  for (const OrderType type : {OrderType::STOP_MARKET, OrderType::STOP_LIMIT})
+  {
+    for (const OrderId newId : kNewIds)
+    {
+      for (const bool isLost : {false, true})
+      {
+        SCOPED_TRACE("type " + std::to_string(static_cast<int>(type)) + " id " + idText(newId) +
+                     (isLost ? " lost" : " on its way"));
+        Rig<OnBybit::Route> r;
+        r.answerPath(OnBybit::Route::kReplacePath, held());
+        Order stop = r.order(1);
+        stop.type = type;
+        stop.triggerPrice = Price::fromDouble(58000);
+        r.ex->submitOrder(stop);
+        const auto change = [&](OrderId from, OrderId to, double trigger)
+        {
+          stop.id = to;
+          stop.triggerPrice = Price::fromDouble(trigger);
+          r.ex->replaceOrder(from, stop);
+          return r.posts(OnBybit::Route::kReplacePath).back().field("triggerPrice");
+        };
+        const auto accept = [&]
+        {
+          r.venue.answerHeld(answer(OnBybit::Route::accepted("EX-1")));
+        };
+
+        EXPECT_EQ(change(1, 1, 58100), "58100.000000");
+        if (isLost)
+        {
+          r.venue.answerHeld(error("Operation timed out"));
+        }
+        EXPECT_EQ(change(1, newId, 58000), "58000.000000");
+        if (!isLost)
+        {
+          accept();
+        }
+        accept();
+        EXPECT_EQ(r.tracker.get(newId)->localOrder.triggerPrice, Price::fromDouble(58000));
+        EXPECT_EQ(change(newId, newId, 58000), "58000.000000");
+      }
+    }
+  }
+}
+
+// A change that does not name a trigger leaves it, whichever answer comes first.
+TEST(ReplaceEventsBybit, AChangeWithoutATriggerKeepsTheOneTheOrderHas)
+{
+  for (const OrderType type : {OrderType::STOP_MARKET, OrderType::STOP_LIMIT})
+  {
+    for (const bool isLastAnsweredFirst : {false, true})
+    {
+      SCOPED_TRACE("type " + std::to_string(static_cast<int>(type)) +
+                   (isLastAnsweredFirst ? " last first" : " in order"));
+      Rig<OnBybit::Route> r;
+      Order stop = r.order(1);
+      stop.type = type;
+      stop.triggerPrice = Price::fromDouble(58000);
+      r.ex->submitOrder(stop);
+
+      std::vector<Order> changes(2, stop);
+      changes[0].triggerPrice = Price::fromDouble(58100);
+      changes[1].triggerPrice = Price{};
+      if (isLastAnsweredFirst)
+      {
+        std::swap(changes[0], changes[1]);
+      }
+      r.answerPath(OnBybit::Route::kReplacePath, held());
+      r.ex->replaceOrder(1, changes[0]);
+      r.ex->replaceOrder(1, changes[1]);
+      const auto sent = r.posts(OnBybit::Route::kReplacePath);
+      ASSERT_EQ(sent.size(), 2u);
+      EXPECT_EQ(sent[isLastAnsweredFirst].field("triggerPrice"), "58100.000000");
+      EXPECT_EQ(sent[!isLastAnsweredFirst].field("triggerPrice"), std::nullopt);
+
+      for (int i = 0; i < 2; ++i)
+      {
+        EXPECT_TRUE(r.venue.answerHeld(answer(OnBybit::Route::accepted("EX-1")),
+                                       isLastAnsweredFirst ? r.venue.heldCount() - 1 : 0));
+      }
+      EXPECT_EQ(r.tracker.get(1)->localOrder.triggerPrice, Price::fromDouble(58100));
+    }
+  }
+}
+
+// The venue has changed the order, and its new id went to another one meanwhile.
+TEST(ReplaceEventsBybit, AnOrderWhoseNewIdIsTakenChangesUnderItsOwn)
+{
+  Rig<OnBybit::Route> r;
+  r.answerPath(OnBybit::Route::kReplacePath, held());
+  r.submit(1);
+  Order bigger = r.order(2);
+  bigger.quantity = Quantity::fromDouble(2);
+  r.ex->replaceOrder(1, bigger);
+  r.submit(2);
+  r.drain();
+  testing::internal::CaptureStdout();
+  r.venue.answerHeld(answer(OnBybit::Route::accepted("EX-1")));
+  constexpr const char* kWarning = "Duplicate orderId=2 on replace of orderId=1";
+  EXPECT_NE(testing::internal::GetCapturedStdout().find(kWarning), std::string::npos);
+
+  const auto events = r.drain();
+  ASSERT_EQ(events.size(), 1u);
+  EXPECT_EQ(describe(events[0]), "REPLACED 1>1");
+  EXPECT_EQ(events[0].newOrder.quantity, Quantity::fromDouble(2));
+  EXPECT_EQ(r.tracker.get(1)->localOrder.quantity, Quantity::fromDouble(2));
+  EXPECT_EQ(r.tracker.get(1)->exchangeOrderId, "EX-1");
+  EXPECT_EQ(r.tracker.get(2)->localOrder.quantity, r.order(2).quantity);
+  EXPECT_EQ(r.tracker.activeOrderCount(), 2u);
+
+  // Its own id is nobody else's.
+  testing::internal::CaptureStdout();
+  r.ex->replaceOrder(1, r.order(1));
+  r.venue.answerHeld(answer(OnBybit::Route::accepted("EX-1")));
+  EXPECT_EQ(testing::internal::GetCapturedStdout().find("Duplicate"), std::string::npos);
+  EXPECT_EQ(describe(r.drain().back()), "REPLACED 1>1");
 }
 
 // ----- Bitget: another order in the place of the first -----
@@ -842,6 +966,15 @@ TEST(BitgetOrderEnds, EachVenueOrderHasFillsOfItsOwn)
   EXPECT_EQ(describe(events[1]), "PARTIALLY_FILLED 1 +0.3");
 }
 
+struct Warnings final : ILogger
+{
+  std::vector<std::string> heard;
+
+  void info(std::string_view) override {}
+  void warn(std::string_view text) override { heard.emplace_back(text); }
+  void error(std::string_view) override {}
+};
+
 TEST(BitgetOrderEnds, ACancelThatBringsAFillPublishesItFirst)
 {
   struct Case
@@ -850,18 +983,24 @@ TEST(BitgetOrderEnds, ACancelThatBringsAFillPublishesItFirst)
     std::optional<double> traded;
     const char* average;
     Frames published;
+    Frames warnings{};
   };
+  // There is no price to publish the fill at.
+  const Frames unpriced{
+      "[Bitget] Order EX-1 is canceled and has filled 0.2 more than was published, at a price the "
+      "venue does not give: this fill is not in the position"};
   const Case cases[] = {
       {"with an average", std::nullopt, "60004", {"PARTIALLY_FILLED 1 +0.2", "CANCELED 1"}},
       {"with the last fill", 0.2, "", {"PARTIALLY_FILLED 1 +0.2", "CANCELED 1"}},
-      // There is no price to publish it at.
-      {"with neither", std::nullopt, "", {"CANCELED 1"}},
+      {"with neither", std::nullopt, "", {"CANCELED 1"}, unpriced},
+      {"with an average of zero", std::nullopt, "0", {"CANCELED 1"}, unpriced},
   };
   for (const Case& c : cases)
   {
     SCOPED_TRACE(c.name);
     Rig<BitgetRoute> r;
-    PrivateStream<BitgetStream> stream(r.registry, r.bus, &r.tracker);
+    const auto log = std::make_shared<Warnings>();
+    PrivateStream<BitgetStream> stream(r.registry, r.bus, &r.tracker, log);
     r.submit(1);
     stream.send(bitgetFrame("EX-1", "1", "partially_filled", 0.3, 0.3));
     const std::string end = bitgetFrame("EX-1", "1", "canceled", c.traded, 0.5, c.average);
@@ -876,6 +1015,7 @@ TEST(BitgetOrderEnds, ACancelThatBringsAFillPublishesItFirst)
     Frames expected{"PARTIALLY_FILLED 1 +0.3"};
     expected.insert(expected.end(), c.published.begin(), c.published.end());
     EXPECT_EQ(published, expected);
+    EXPECT_EQ(log->heard, c.warnings);
     EXPECT_EQ(r.tracker.get(1)->filled, Quantity::fromDouble(0.5));
   }
 }
@@ -883,17 +1023,24 @@ TEST(BitgetOrderEnds, ACancelThatBringsAFillPublishesItFirst)
 // The last fill can be in the report of the end again.
 TEST(BitgetOrderEnds, ACancelThatBringsNoFillHasNone)
 {
-  Rig<BitgetRoute> r;
-  PrivateStream<BitgetStream> stream(r.registry, r.bus, &r.tracker);
-  r.submit(1);
-  stream.send(bitgetFrame("EX-1", "1", "partially_filled", 0.3, 0.3));
-  stream.send(bitgetFrame("EX-1", "1", "canceled", 0.3, 0.3));
+  for (const bool isFillRepeated : {false, true})
+  {
+    SCOPED_TRACE(isFillRepeated ? "the fill again" : "no price at all");
+    Rig<BitgetRoute> r;
+    const auto log = std::make_shared<Warnings>();
+    PrivateStream<BitgetStream> stream(r.registry, r.bus, &r.tracker, log);
+    r.submit(1);
+    stream.send(bitgetFrame("EX-1", "1", "partially_filled", 0.3, 0.3));
+    stream.send(isFillRepeated ? bitgetFrame("EX-1", "1", "canceled", 0.3, 0.3)
+                               : bitgetFrame("EX-1", "1", "canceled", std::nullopt, 0.3, ""));
 
-  const auto events = r.drain();
-  ASSERT_EQ(events.size(), 2u);
-  EXPECT_EQ(describe(events[1]), "CANCELED 1");
-  EXPECT_EQ(events[1].fillQty, Quantity{});
-  EXPECT_EQ(events[1].order.filledQuantity, Quantity::fromDouble(0.3));
+    const auto events = r.drain();
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(describe(events[1]), "CANCELED 1");
+    EXPECT_EQ(events[1].fillQty, Quantity{});
+    EXPECT_EQ(events[1].order.filledQuantity, Quantity::fromDouble(0.3));
+    EXPECT_EQ(log->heard, Frames{});
+  }
 }
 
 // ----- A tracker that no stream reports to -----
