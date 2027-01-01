@@ -234,6 +234,10 @@ class MarketDataPublisher
     // order: sorted below, before the body is handed out
     for (const auto& [id, r] : orders_)
     {
+      if (r.leaves.isZero())
+      {
+        continue;  // held whole: not an entry of the public book
+      }
       MdMessage m{MdType::AddOrder, 0, r.symbol, id, r.side, r.price, r.leaves, 0, epoch_};
       // The order's engine time is the one it was accepted at -- the snapshot
       // states when each resting order arrived, not when the snapshot was taken.
@@ -264,16 +268,17 @@ class MarketDataPublisher
   }
 
   // Replay increments with seq >= fromSeq from the bounded ring. nullopt means
-  // fromSeq is older than the retained tail (or 0): the caller must serve a
-  // snapshot instead. fromSeq past the head returns an empty replay.
+  // the caller must serve a snapshot instead: fromSeq is older than the retained
+  // tail (or 0), or the feed has not reached it, and then it is a number of
+  // another run. The next number to be emitted returns an empty replay.
   std::optional<std::vector<MdMessage>> resendFrom(uint64_t fromSeq) const
   {
     std::lock_guard<std::mutex> lk(m_);
-    if (fromSeq > seq_)
+    if (fromSeq == seq_ + 1)
     {
       return std::vector<MdMessage>{};
     }
-    if (ring_.empty() || fromSeq < ring_.front().seq)
+    if (fromSeq > seq_ || ring_.empty() || fromSeq < ring_.front().seq)
     {
       return std::nullopt;
     }
@@ -346,6 +351,33 @@ class MarketDataPublisher
       ev_.update.asks.emplace_back(p, newAggregate);
     }
     book_.applyBookUpdate(ev_);
+  }
+
+  // What a subscriber holds of an order follows its displayed size. An entry
+  // whose size falls to zero is deleted on the other side, so one that gets
+  // size again is a new entry, and while it has none there is nothing to say.
+  void show(OrderId id, Resting& r, Price price, Quantity shown, MdType change)
+  {
+    const bool was = !r.leaves.isZero();
+    const bool is = !shown.isZero();
+    if (was)
+    {
+      applyLevel(r.side, r.price, atPrice(r.side, r.price) - r.leaves);
+    }
+    if (is)
+    {
+      applyLevel(r.side, price, atPrice(r.side, price) + shown);
+    }
+    if (was && !is)
+    {
+      emit(MdMessage{MdType::Executed, 0, r.symbol, id, r.side, r.price, shown, 0});
+    }
+    else if (is)
+    {
+      emit(MdMessage{was ? change : MdType::AddOrder, 0, r.symbol, id, r.side, price, shown, 0});
+    }
+    r.price = price;
+    r.leaves = shown;
   }
 
   void emit(MdMessage m)
@@ -430,13 +462,7 @@ class MarketDataPublisher
     // everything it has left. A fill shows no more of an order than was shown.
     const Quantity shownAfter =
         x.aggressor && r.leaves < x.displayLeaves ? r.leaves : x.displayLeaves;
-    const int64_t levelDelta = shownAfter.raw() - r.leaves.raw();
-    if (levelDelta != 0)
-    {
-      applyLevel(r.side, r.price, Quantity::fromRaw(atPrice(r.side, r.price).raw() + levelDelta));
-    }
-    r.leaves = shownAfter;
-    emit(MdMessage{MdType::Executed, 0, r.symbol, x.id, r.side, r.price, shownAfter, 0});
+    show(x.id, r, r.price, shownAfter, MdType::Executed);
     if (x.complete)
     {
       orders_.erase(it);
@@ -451,8 +477,12 @@ class MarketDataPublisher
       return;  // pending stop / unknown
     }
     const Resting r = it->second;
-    applyLevel(r.side, r.price, atPrice(r.side, r.price) - r.leaves);
     orders_.erase(it);
+    if (r.leaves.isZero())
+    {
+      return;  // its entry is gone already
+    }
+    applyLevel(r.side, r.price, atPrice(r.side, r.price) - r.leaves);
     emit(MdMessage{MdType::Cancel, 0, r.symbol, id, r.side, r.price, r.leaves, 0});
   }
 
@@ -463,12 +493,7 @@ class MarketDataPublisher
     {
       return;
     }
-    Resting& r = it->second;
-    applyLevel(r.side, r.price, atPrice(r.side, r.price) - r.leaves);  // remove old
-    r.price = m.price;
-    r.leaves = m.displayLeaves;
-    applyLevel(r.side, r.price, atPrice(r.side, r.price) + m.displayLeaves);  // add new
-    emit(MdMessage{MdType::Replace, 0, r.symbol, m.id, r.side, m.price, m.displayLeaves, 0});
+    show(m.id, it->second, m.price, m.displayLeaves, MdType::Replace);
   }
 
   void onTriggered(const OrderTriggered& t)
@@ -479,8 +504,8 @@ class MarketDataPublisher
   // Last-look hold: the held qty is reserved OUT of the matching book, so the
   // public level must shrink now -- otherwise the feed advertises size that is
   // not there (a phantom that would live forever after a reject). The entry is
-  // kept even at zero displayed size: the id is still live (a reject restores
-  // via OrderModified, an accept completes via OrderExecuted).
+  // kept here even at zero displayed size: the id is still live (a reject
+  // restores via OrderModified, an accept completes via OrderExecuted).
   void onFillHeld(const FillHeld& f)
   {
     auto it = orders_.find(f.makerId);
@@ -489,14 +514,7 @@ class MarketDataPublisher
       return;
     }
     Resting& r = it->second;
-    const Quantity shownAfter = f.makerDisplayAfter;
-    const int64_t levelDelta = shownAfter.raw() - r.leaves.raw();
-    if (levelDelta != 0)
-    {
-      applyLevel(r.side, r.price, Quantity::fromRaw(atPrice(r.side, r.price).raw() + levelDelta));
-    }
-    r.leaves = shownAfter;
-    emit(MdMessage{MdType::Executed, 0, r.symbol, f.makerId, r.side, r.price, shownAfter, 0});
+    show(f.makerId, r, r.price, f.makerDisplayAfter, MdType::Executed);
   }
 
   MdSink sink_;

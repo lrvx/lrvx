@@ -61,7 +61,7 @@ struct MdRequest
   MdRequestKind kind{MdRequestKind::None};
   SymbolId symbol{};
   uint64_t fromSeq{0};       // Subscribe/Resend: 0 = full snapshot, >0 = resume at that seq
-  bool snapshotOnly{false};  // serve one snapshot, then drop the subscription
+  bool snapshotOnly{false};  // serve one book and start no subscription; one there is goes on
 };
 
 enum class MdRejectReason : uint8_t

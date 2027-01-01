@@ -39,6 +39,7 @@
 #include "lrvx-venue/md_encoder.h"
 #include "lrvx-venue/symbol_scales.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -367,14 +368,15 @@ class FixMdEncoder final : public MdEncoder
   // reading an idle book.
   void snapshot(SymbolId symbol, const MdSnapshot& snap, std::vector<uint8_t>& out) override
   {
-    const Sub* s = find(symbol);
+    const auto once = once_.extract(symbol);
+    const Sub* s = once.empty() ? find(symbol) : &once.mapped();
     if (s == nullptr)
     {
       return;
     }
     if (snap.hasStatus)
     {
-      securityStatus(snap.status, out);
+      securityStatus(snap.status, *s, out);
     }
     if (snap.hasDerivatives)
     {
@@ -424,7 +426,7 @@ class FixMdEncoder final : public MdEncoder
     }
     if (m.type == MdType::TradingStatus)
     {
-      securityStatus(m, out);
+      securityStatus(m, *s, out);
       return;
     }
     if (m.type == MdType::DerivativesUpdate)
@@ -475,6 +477,7 @@ class FixMdEncoder final : public MdEncoder
       reqId = s->reqId;
     }
     subs_.erase(symbol);  // a rejected request leaves no subscription behind
+    once_.erase(symbol);
     std::string b = header("Y");
     FixMdCodec::add(b, 262, reqId);
     FixMdCodec::add(b, 281, reason == MdRejectReason::UnknownSymbol ? "0" : "4");
@@ -611,9 +614,15 @@ class FixMdEncoder final : public MdEncoder
     std::vector<SymbolId> symbols;
     for (const auto& [tag, val] : f)
     {
-      if (tag == 55)
+      if (tag != 55)
       {
-        symbols.push_back(static_cast<SymbolId>(std::strtoul(val.c_str(), nullptr, 10)));
+        continue;
+      }
+      const auto symbol = static_cast<SymbolId>(std::strtoul(val.c_str(), nullptr, 10));
+      // A symbol named twice in one request is asked for once.
+      if (std::find(symbols.begin(), symbols.end(), symbol) == symbols.end())
+      {
+        symbols.push_back(symbol);
       }
     }
     if (symbols.empty())
@@ -630,7 +639,9 @@ class FixMdEncoder final : public MdEncoder
         out.push_back(MdRequest{MdRequestKind::Unsubscribe, s, 0, false});
         continue;
       }
-      subs_[s] = want;
+      // A book on its own goes out under its own name and sides, and leaves the
+      // subscription the symbol may have as it is.
+      (subType == "0" ? once_ : subs_)[s] = want;
       // FIX market data has no seq-based resend: a re-request is answered with
       // a fresh full refresh, so every subscribe starts from the snapshot.
       out.push_back(MdRequest{MdRequestKind::Subscribe, s, 0, subType == "0"});
@@ -668,14 +679,10 @@ class FixMdEncoder final : public MdEncoder
   // auction phase. Not gated on a subscription's MDEntryType filter -- a
   // subscriber that asked for trades only still has to know the instrument
   // stopped trading.
-  void securityStatus(const MdMessage& m, std::vector<uint8_t>& out)
+  void securityStatus(const MdMessage& m, const Sub& s, std::vector<uint8_t>& out)
   {
-    const Sub* s = find(m.symbol);
     std::string b = header("f", m.sendTsNs);
-    if (s != nullptr)
-    {
-      FixMdCodec::add(b, 324, s->reqId);  // SecurityStatusReqID: the request this answers
-    }
+    FixMdCodec::add(b, 324, s.reqId);  // SecurityStatusReqID: the request this answers
     FixMdCodec::add(b, 55, std::to_string(m.symbol));
     FixMdCodec::add(b, 326, statusValue(m.status));
     FixMdCodec::addTime(b, 60, m.engineTsNs);
@@ -780,6 +787,7 @@ class FixMdEncoder final : public MdEncoder
   const SymbolScales scales_;
   FixMdConfig cfg_;
   std::unordered_map<SymbolId, Sub> subs_;
+  std::unordered_map<SymbolId, Sub> once_;  // requests for one book, until it is sent
   std::string lastReqId_;
   uint64_t outSeq_{1};
   uint32_t heartBtInt_{30};

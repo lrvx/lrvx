@@ -18,8 +18,8 @@
  *            publisher's bounded ring, terminated by EOF,
  *            OR SnapshotRequired + SnapshotBegin + AddOrder body (seq=0,
  *            epoch set) + SnapshotEnd, when fromSeq is older than the ring's
- *            tail. The consumer applies the body and resumes the incremental
- *            feed at lastSeq+1.
+ *            tail or a number the feed has not reached. The consumer applies the
+ *            body and resumes the incremental feed at lastSeq+1.
  *
  * The snapshot/replay is taken under the publisher's lock (snapshotAtomic /
  * resendFrom), so it is consistent with the live stream. An unknown symbol is
@@ -47,6 +47,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -68,7 +69,7 @@ class MdRecoveryServer
   template <size_t Levels>
   void addPublisher(MarketDataPublisher<Levels>& pub)
   {
-    std::lock_guard<std::mutex> lk(m_);
+    std::unique_lock<std::shared_mutex> lk(m_);
     sources_[pub.symbol()] =
         Source{[&pub]
                { return pub.snapshotAtomic(); },
@@ -111,15 +112,22 @@ class MdRecoveryServer
     {
       return;
     }
-    Source src;
+    std::optional<std::vector<MdMessage>> tail;
+    MdSnapshot snap;
     {
-      std::lock_guard<std::mutex> lk(m_);
+      // Read under the lock, so no publisher is read after addPublisher() has
+      // replaced it and returned.
+      std::shared_lock<std::shared_mutex> lk(m_);
       const auto it = sources_.find(req.symbol);
       if (it == sources_.end())
       {
         return;  // unknown symbol: EOF, no frames
       }
-      src = it->second;
+      tail = it->second.resend(req.fromSeq);
+      if (!tail.has_value())
+      {
+        snap = it->second.snapshot();
+      }
     }
 
     std::vector<uint8_t> buf;
@@ -127,7 +135,7 @@ class MdRecoveryServer
     // requester can only observe the counter after it has read the reply, and
     // a count taken after the last frame let a reader on another core see the
     // reply first and the old count second.
-    if (const auto tail = src.resend(req.fromSeq))
+    if (tail.has_value())
     {
       if (counters_ != nullptr)
       {
@@ -144,9 +152,7 @@ class MdRecoveryServer
       return;  // EOF terminates the replay
     }
 
-    // fromSeq is older than the ring's tail (or 0): the increments are gone,
-    // serve the whole book instead.
-    const MdSnapshot snap = src.snapshot();
+    // The ring does not have fromSeq (or it is 0): serve the whole book instead.
     if (counters_ != nullptr)
     {
       counters_->snapshotsServed.fetch_add(1, std::memory_order_relaxed);
@@ -201,7 +207,7 @@ class MdRecoveryServer
 
   MdCounters* counters_;
   SocketAcceptor acceptor_;
-  std::mutex m_;
+  std::shared_mutex m_;
   std::unordered_map<SymbolId, Source> sources_;
 };
 
@@ -396,7 +402,8 @@ class MdRecoveryClient
 //   maxGapBeforeSnapshot: snapshot recovery (fromSeq=0) -- the snapshot body
 //   is handed to the onSnapshot callback (apply it to your book), the
 //   sequencer fast-forwards to lastSeq+1 and the incremental feed continues.
-// - A failed round-trip retries with doubling backoff, bounded by
+// - A failed round-trip, or a request for the book that is answered without
+//   one, retries with doubling backoff, bounded by
 //   maxAttempts -- never an eternal loop; exhaustion counts in
 //   recoveriesFailed() and the stream falls back to plain gap semantics
 //   (the detector re-raises or abandons per its own config).
@@ -543,15 +550,15 @@ class RecoveringMdSubscriberT
     }
   }
 
-  // At most one entry here is ever active, so the traversal never chooses: the
-  // only caller is recv(), which services a pending recovery before it observes
-  // the next message, and one message activates at most one symbol (the gap and
-  // epoch callbacks both name m.symbol). Nothing inside attemptRecovery can
-  // activate a second one -- the replay path passes gd_.observe a deliver
-  // callback and no gap callback.
+  // One message activates at most one symbol (the gap and epoch callbacks both
+  // name m.symbol), and recv() services it before the next message. A second
+  // one is active only while an attempt for the first has failed and is to be
+  // repeated. Every active symbol is then tried in the same pass: the order
+  // decides which symbol's messages are handed over first, never the order
+  // within a symbol, and the feed promises none between symbols.
   void serviceRecovery()
   {
-    // order: not observable -- at most one entry is active (see above)
+    // order: between symbols only, which the feed leaves open (see above)
     for (auto& [sym, p] : pending_)
     {
       if (p.active)
@@ -567,7 +574,9 @@ class RecoveringMdSubscriberT
     const uint64_t fromSeq = p.snapshot ? 0 : p.fromSeq;
     const MdRecoveryClient::Status st =
         MdRecoveryClient(cfg_.host, cfg_.port).recover(sym, fromSeq, res);
-    if (st != MdRecoveryClient::Status::Ok)
+    // 0 asks for the book. An answer without one is a server that has no
+    // publisher for the symbol, or that closed the connection while stopping.
+    if (st != MdRecoveryClient::Status::Ok || (fromSeq == 0 && !res.snapshot))
     {
       ++p.attempts;
       if (p.attempts >= cfg_.maxAttempts)
@@ -581,11 +590,33 @@ class RecoveringMdSubscriberT
       std::this_thread::sleep_for(cfg_.initialBackoff * (1 << (p.attempts - 1)));
       return;
     }
+    if (!res.snapshot && res.messages.empty())
+    {
+      // A datagram past the gap was seen, so its run has more to send than
+      // this: the publisher restarted, and the new run is about to send the
+      // number asked for. An empty answer names no run, the book does.
+      p.snapshot = true;
+      return;
+    }
+    if (res.epoch != p.epoch)
+    {
+      // The publisher restarted after the gap, and the consumer's book is void.
+      ++epochs_;
+      p.epoch = res.epoch;
+      if (!res.snapshot)
+      {
+        p.snapshot = true;  // the numbers asked for are of another run
+        return;
+      }
+    }
     if (res.snapshot)
     {
       // Server chose (or we requested) the snapshot path. Hand the book body
       // to the consumer, then fast-forward the sequencer: held datagrams past
-      // lastSeq drain into the in-order stream immediately.
+      // lastSeq drain into the in-order stream immediately. What was received
+      // before and not handed over yet is in the book already.
+      std::erase_if(ready_, [sym](const MdMessage& m)
+                    { return m.symbol == sym; });
       if (onSnapshotState_)
       {
         onSnapshotState_(sym, res.hasStatus ? &res.status : nullptr,
