@@ -166,6 +166,24 @@ RejectReason MatchingEngine<Book>::priceRefusal(Price p) const
   return RejectReason::None;
 }
 
+// Whether `total` may be worked `peak` at a time. A peak is a size of its own on
+// the book: it is no smaller than an order may be, and it is a number of whole
+// lots. A peak that shows everything hides nothing and is not asked.
+template <class Book>
+RejectReason MatchingEngine<Book>::peakRefusal(Quantity peak, Quantity total) const
+{
+  if (peak.raw() <= 0 || peak >= total)
+  {
+    return RejectReason::None;
+  }
+  const bool tooSmall = !cfg_.minQty.isZero() && peak < cfg_.minQty;
+  const bool offLot = !cfg_.lotSize.isZero() && (peak.raw() % cfg_.lotSize.raw()) != 0;
+  // The last peak may be a part of one.
+  const int64_t peaks = (total.raw() - 1) / peak.raw() + 1;
+  const bool tooMany = cfg_.maxIcebergPeaks != 0 && peaks > cfg_.maxIcebergPeaks;
+  return tooSmall || offLot || tooMany ? RejectReason::InvalidQuantity : RejectReason::None;
+}
+
 // Everything validate() asks except whether the id is free.
 template <class Book>
 RejectReason MatchingEngine<Book>::validateTerms(const NewOrder& o) const
@@ -219,6 +237,10 @@ RejectReason MatchingEngine<Book>::validateTerms(const NewOrder& o) const
   if (!cfg_.lotSize.isZero() && (o.quantity.raw() % cfg_.lotSize.raw()) != 0)
   {
     return RejectReason::LotSizeViolation;
+  }
+  if (const RejectReason r = peakRefusal(o.visibleQuantity, o.quantity); r != RejectReason::None)
+  {
+    return r;
   }
   if (const RejectReason r = sizeLimitRefusal(o); r != RejectReason::None)
   {
@@ -572,6 +594,11 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     }
     // Asked here and not when it fires: a stop refused while it waits can be
     // sent again at a size that fits, one refused as it fires protects nothing.
+    if (const RejectReason r = peakRefusal(o.visibleQuantity, o.quantity); r != RejectReason::None)
+    {
+      sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
+      return;
+    }
     if (const RejectReason r = sizeLimitRefusal(o); r != RejectReason::None)
     {
       sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
@@ -585,6 +612,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     sink_(OrderRejected{o.id, o.symbol, RejectReason::TooManyOpenOrders, o.accountId, o.clientOrderId});
     return;
   }
+  settlePeak(o);
   // Perp risk gate (reduce-only cap + position-limit check). The single
   // source of truth shared with the triggered-stop and modify paths -- see
   // perpRiskGate. Runs BEFORE validate so the fat-finger size check sees the
@@ -608,7 +636,6 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   }
   committed = true;  // past all reject gates: the order will match/rest, and any
                      // OCO resolution is now owned by processOco / forgetOrder.
-  settlePeak(o);
 
   if (session_.auction())
   {
