@@ -1001,14 +1001,14 @@ TEST(VenueControlRefusals, ARegisteredMethodReadsDecimalsByTheSameRule)
         Price op{};
         Quantity oq{};
         Volume ov{};
-        const auto show = [&seen](bool read, int64_t raw)
-        { seen += read ? std::to_string(raw) + "|" : "refused|"; };
-        show(req.decimalField("x", p), p.raw());
-        show(req.decimalField("x", q), q.raw());
-        show(req.decimalField("x", v), v.raw());
-        show(req.optionalDecimalField("x", op), op.raw());
-        show(req.optionalDecimalField("x", oq), oq.raw());
-        show(req.optionalDecimalField("x", ov), ov.raw());
+        const auto show = [&seen](bool read, const auto& value)
+        { seen += read ? std::to_string(value.raw()) + "|" : "refused|"; };
+        show(req.decimalField("x", p), p);
+        show(req.decimalField("x", q), q);
+        show(req.decimalField("x", v), v);
+        show(req.optionalDecimalField("x", op), op);
+        show(req.optionalDecimalField("x", oq), oq);
+        show(req.optionalDecimalField("x", ov), ov);
         return ControlApi::ok(); }));
 
   const auto read = [&](const std::string& value)
