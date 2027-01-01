@@ -27,6 +27,7 @@
 #include <optional>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -45,6 +46,9 @@ constexpr uint64_t SELLER = 50;
 constexpr OrderId SALE = 500;
 constexpr Side BUY = Side::BUY;
 constexpr Side SELL = Side::SELL;
+// Far more than any command here has reason to print. An auction that does not
+// end fails its test at this many instead of hanging it.
+constexpr size_t MOST_TRADES = 1000;
 
 Price px(double v) { return Price::fromDouble(v); }
 Quantity qty(double v) { return Quantity::fromDouble(v); }
@@ -140,6 +144,8 @@ struct Venue
   MatchingEngine<Book> engine;
   std::vector<FillHeld> held;
   int64_t now{0};
+  size_t printed{0};  // trades of the last command
+  Amount lowest{0};   // the least free money the seller ever had, if below zero
 
   explicit Venue(const SymbolConfig& c = perp())
       : config(c),
@@ -157,11 +163,21 @@ struct Venue
     {
       held.push_back(*h);
     }
+    lowest = std::min(lowest, ledger.available(SELLER, QUOTE));
+    if (std::holds_alternative<Trade>(e) && ++printed > MOST_TRADES)
+    {
+      throw std::runtime_error("one command printed more than " + std::to_string(MOST_TRADES) + " trades");
+    }
   }
 
-  void send(const InboundCommand& c)
+  void begin()
   {
     events.clear();
+    printed = 0;
+  }
+  void send(const InboundCommand& c)
+  {
+    begin();
     engine.submit(c, ++now);
   }
   template <class... Commands>
@@ -913,6 +929,228 @@ TYPED_TEST(VenuePerpSaleMargin, AnAuctionLeavesTheHeldPartItsMargin)
     EXPECT_EQ(v.reserved(), 30);
     EXPECT_EQ(v.free(), 15);
     EXPECT_EQ(v.canceled(), "InsufficientFunds, 2, 3;");
+  }
+}
+
+// ---- an auction the seller's money does not last for -----------------------
+
+// The margin of one raw unit rounds to zero in all of these, so money that has
+// run out still covers one more, and then one more.
+
+// What the last command did to the sale: these fills, and the rest of `wanted`
+// canceled for want of money right behind the last of them.
+template <class Book>
+void expectMoneyEnded(const Venue<Book>& v, const std::vector<double>& fills, double wanted, double paid,
+                      double marginOfOne = 0.5)
+{
+  constexpr double ROUNDING = 1e-6;
+  std::vector<double> sold;
+  int64_t total = 0;
+  size_t last = 0;
+  size_t cancels = 0;
+  for (size_t i = 0; i < v.events.size(); ++i)
+  {
+    if (const auto* x = std::get_if<OrderExecuted>(&v.events[i]); x != nullptr && x->id == SALE)
+    {
+      sold.push_back(x->lastQty.toDouble());
+      total += x->lastQty.raw();
+      last = i;
+    }
+    if (const auto* c = std::get_if<OrderCanceled>(&v.events[i]); c != nullptr && c->id == SALE)
+    {
+      ++cancels;
+      EXPECT_EQ(i, last + 1);
+      EXPECT_EQ(c->reason, CancelReason::InsufficientFunds);
+      EXPECT_EQ(c->cumQty.raw(), total);
+      EXPECT_EQ(c->leavesQty.raw(), qty(wanted).raw() - total);
+    }
+  }
+  ASSERT_EQ(sold.size(), fills.size());
+  for (size_t i = 0; i < fills.size(); ++i)
+  {
+    EXPECT_NEAR(sold[i], fills[i], ROUNDING);
+  }
+  EXPECT_EQ(cancels, 1u);
+  EXPECT_EQ(v.resting(), 0);
+  EXPECT_EQ(v.engine.positionQty(SELLER), -total);
+  // Nothing is set aside but the margin of the position.
+  const double margin = marginOfOne * static_cast<double>(total) / 1e8;
+  EXPECT_NEAR(v.reserved(), margin, ROUNDING);
+  EXPECT_NEAR(v.free(), paid - margin, ROUNDING);
+  EXPECT_GE(static_cast<int64_t>(v.lowest), 0);
+}
+
+// 3 offered at 4 clear at 5. Another seller at 5 is what makes that the price.
+template <class Book>
+void collectCheap(Venue<Book>& v, double paid, double visible = 0)
+{
+  v.pay(SELLER, paid);
+  NewOrder o = sale(4, 3);
+  o.visibleQuantity = qty(visible);
+  v.all(COLLECT, o);
+  v.others({ask(1, 5, 3), bid(2, 5, 6)});
+}
+
+TYPED_TEST(VenuePerpSaleMargin, AnAuctionSellsOnceWhatTheMoneyCovers)
+{
+  for (const bool iceberg : {false, true})
+  {
+    SCOPED_TRACE(iceberg ? "iceberg" : "plain");
+    Venue<TypeParam> v;
+    collectCheap(v, 1.4, iceberg ? 1 : 0);
+    EXPECT_NEAR(v.reserved(), 1.2, 1e-9);
+    v.send(UNCROSS);
+    // An iceberg shows 1 at a time, and each of them is a pair of its own.
+    expectMoneyEnded(v, iceberg ? std::vector<double>{1, 1, 0.8} : std::vector<double>{2.8}, 3, 1.4);
+    EXPECT_EQ(v.trades(), iceberg ? 4u : 2u);
+    EXPECT_EQ(v.engine.positionQty(1), -qty(3).raw());
+  }
+}
+
+TYPED_TEST(VenuePerpSaleMargin, AnAuctionSellsOnceWithALotTooSmallForAMargin)
+{
+  SymbolConfig c = perp();
+  c.initialMarginBps = 100;
+  c.lotSize = Quantity::fromRaw(10);
+  Venue<TypeParam> v(c);
+  collectCheap(v, 0.14);
+  v.send(UNCROSS);
+  expectMoneyEnded(v, {2.8}, 3, 0.14, 0.05);
+  EXPECT_EQ(v.trades(), 2u);
+  EXPECT_EQ(v.engine.positionQty(SELLER) % 10, 0);
+}
+
+// The margin of a lot is 0.05 here, so the 0.02 left over covers no other.
+TYPED_TEST(VenuePerpSaleMargin, AnAuctionSellsWholeLotsOfWhatTheMoneyCovers)
+{
+  SymbolConfig c = perp();
+  c.lotSize = qty(0.1);
+  Venue<TypeParam> v(c);
+  collectCheap(v, 1.42);
+  v.send(UNCROSS);
+  expectMoneyEnded(v, {2.8}, 3, 1.42);
+  EXPECT_EQ(v.trades(), 2u);
+  EXPECT_EQ(v.engine.positionQty(SELLER), -qty(2.8).raw());
+}
+
+// Prices in units of 1e-10 and quantities in units of 1e-4: 0.04 and 0.05 for
+// 30'000, at a tenth of a percent.
+TYPED_TEST(VenuePerpSaleMargin, AnAuctionSellsOnceInTheUnitsOfItsInstrument)
+{
+  SymbolConfig c = perp();
+  c.priceScale = 10'000'000'000;
+  c.qtyScale = 10'000;
+  c.initialMarginBps = 10;
+  Venue<TypeParam> v(c);
+  collectCheap(v, 1.4);
+  EXPECT_NEAR(v.reserved(), 1.2, 1e-9);
+  v.send(UNCROSS);
+  expectMoneyEnded(v, {2.8}, 3, 1.4);
+  EXPECT_EQ(v.trades(), 2u);
+}
+
+TYPED_TEST(VenuePerpSaleMargin, TheNextSellerTradesWithWhatIsLeftOfTheBuyer)
+{
+  Venue<TypeParam> v;
+  v.pay(SELLER, 1.4);
+  v.all(COLLECT, sale(4, 3));
+  v.others({ask(1, 5, 4), bid(2, 5, 6)});
+  v.send(UNCROSS);
+  expectMoneyEnded(v, {2.8}, 3, 1.4);
+  EXPECT_EQ(v.trades(), 2u);
+  EXPECT_EQ(v.engine.positionQty(2), qty(6).raw());
+  EXPECT_EQ(v.engine.positionQty(1), -qty(6).raw() - v.engine.positionQty(SELLER));
+}
+
+// It waits at 3, has set aside what 4 asks for, and meets a bid of 5 from before
+// the band was narrowed.
+TYPED_TEST(VenuePerpSaleMargin, AMarketSaleSellsOnceWhatTheMoneyCovers)
+{
+  Venue<TypeParam> v;
+  v.pay(SELLER, 2.2);
+  v.others({bid(1, 5, 5)});
+  v.all(bands(3, 4), COLLECT, market(5));
+  EXPECT_NEAR(v.reserved(), 2, 1e-9);
+  v.send(UNCROSS);
+  expectMoneyEnded(v, {4.4}, 5, 2.2);
+  EXPECT_EQ(v.trades(), 1u);
+}
+
+// All of the first buyer's 1, and a part of what the second one wants.
+TYPED_TEST(VenuePerpSaleMargin, TheMoneyEndsAtTheSecondBuyer)
+{
+  for (const auto& [paid, second] : {std::pair{1.4, 1.8}, std::pair{1.2, 1.4}})
+  {
+    SCOPED_TRACE(paid);
+    Venue<TypeParam> v;
+    v.pay(SELLER, paid);
+    v.all(COLLECT, sale(4, 3));
+    v.others({ask(1, 5, 3), bid(2, 5, 1), bid(3, 5, 5)});
+    v.send(UNCROSS);
+    expectMoneyEnded(v, {1, second}, 3, paid);
+    EXPECT_EQ(v.trades(), 3u);  // and the other seller's
+    EXPECT_EQ(v.engine.positionQty(2), qty(1).raw());
+  }
+}
+
+// A bid at 4 holds 3 of the 5. The free 2 sell until the money ends, then the
+// held 3 come back with the 1.2 set aside for them, and that sells 2.4 more.
+TYPED_TEST(VenuePerpSaleMargin, AHeldPartComesBackAndSellsOnceMore)
+{
+  Venue<TypeParam> v;
+  v.pay(SELLER, 2.1);
+  NewOrder o = sale(4, 5);
+  o.lastLook = true;
+  v.send(o);
+  v.others({bid(1, 4, 3)});
+  ASSERT_EQ(v.held.size(), 1u);
+  v.send(COLLECT);
+  v.others({ask(4, 5, 1), bid(2, 5, 6)});
+  v.send(UNCROSS);
+  expectMoneyEnded(v, {1.8, 2.4}, 5, 2.1);
+  EXPECT_EQ(v.trades(), 3u);
+  const int64_t position = v.engine.positionQty(SELLER);
+  v.decide(0, true);
+  EXPECT_EQ(v.engine.positionQty(SELLER), position);
+  EXPECT_EQ(v.engine.positionQty(1), 0);
+}
+
+// The auctions of a venue: at the open, after a halt, and one that leaves the
+// session as it is.
+TYPED_TEST(VenuePerpSaleMargin, EveryAuctionEndsWhenTheMoneyDoes)
+{
+  enum class Auction
+  {
+    Opening,
+    AfterAHalt,
+    Closing,
+  };
+  for (const Auction a : {Auction::Opening, Auction::AfterAHalt, Auction::Closing})
+  {
+    SCOPED_TRACE("auction " + std::to_string(static_cast<int>(a)));
+    Venue<TypeParam> v;
+    v.pay(SELLER, 1.4);
+    if (a == Auction::AfterAHalt)
+    {
+      v.all(AdminCmd{SYM, AdminAction::Halt, {}}, AdminCmd{SYM, AdminAction::ResumeAuction, {}});
+    }
+    else
+    {
+      v.send(COLLECT);
+    }
+    v.send(sale(4, 3));
+    v.others({ask(1, 5, 3), bid(2, 5, 6)});
+    if (a == Auction::Closing)
+    {
+      v.begin();
+      v.engine.runAuction();
+    }
+    else
+    {
+      v.send(UNCROSS);
+    }
+    expectMoneyEnded(v, {2.8}, 3, 1.4);
+    EXPECT_EQ(v.trades(), 2u);
   }
 }
 

@@ -612,6 +612,7 @@ bool MatchingEngine<Book>::uncrossPass()
     // so it applies the fill-time perp limits itself: an auction is a fill
     // moment like any other, and a reduce-only order must not flip a position
     // (with no margin) just because it was filled here.
+    bool spent = false;  // the seller's money ends with this fill, and none comes back
     if (cfg_.linearPerp && ledger_ != nullptr)
     {
       const FillLimit lim = pairFillLimit(aAcct, Side::SELL, ask->reduceOnly, bAcct, Side::BUY,
@@ -630,6 +631,8 @@ bool MatchingEngine<Book>::uncrossPass()
         cancelInAuction(blocked, allowed ? CancelReason::InsufficientFunds : lim.reason);
         continue;
       }
+      // Closing a long gives its margin back, and that can sell more of the order.
+      spent = fill < lim.qty && clearing_.positionQty(aAcct) <= 0;
     }
     emit_(Trade{++tradeSeq_, cfg_.id, P, fill, askId, bidId, Side::BUY, aAcct, bAcct});
     book_.consumeById(bidId, fill);
@@ -657,6 +660,12 @@ bool MatchingEngine<Book>::uncrossPass()
                         bCumAfter});
     emit_(OrderExecuted{askId, cfg_.id, fill, al, false, al.isZero(), P, aDisp, aAcct, aClOrd,
                         aCumAfter});
+    // Asked again, the order would go on in quantities too small for the margin of
+    // one to round to anything. Only what its holds give back can sell more of it.
+    if (spent && !resolveHoldsFor(askId))
+    {
+      cancelInAuction(askId, CancelReason::InsufficientFunds);
+    }
   }
   for (const OrderId id : unfunded)
   {
