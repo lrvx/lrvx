@@ -51,7 +51,7 @@ struct BacktestConfig
 | `cancelAckLatencyNs` | 0 | Base round-trip delay between `cancelOrder()` and `CANCELED`. Zero preserves the synchronous legacy behavior. Positive turns cancels async: `PENDING_CANCEL` fires immediately, `CANCELED` when sim time reaches `now + sampled_latency`, and the order may still fill in that window (late-cancel-after-fill race) |
 | `cancelAckJitterNs` | 0 | Uniform jitter band; sampled latency is drawn from `[base - jitter, base + jitter]` |
 | `cancelAckSeed` | 42 | Seed making the ack-latency sampling reproducible across runs. Shared by the replace model |
-| `replaceAckLatencyNs` | 0 | Mirrors the cancel model. Positive turns replace async: `REPLACE_SUBMITTED` fires immediately, `REPLACE_ACCEPTED` + `REPLACED` when the deadline elapses, and `REPLACE_REJECTED` when the original filled inside the window |
+| `replaceAckLatencyNs` | 0 | Mirrors the cancel model. Positive turns replace async: `REPLACE_SUBMITTED` fires immediately, `REPLACE_ACCEPTED` + `REPLACED` when the deadline elapses, and `REPLACE_REJECTED` when the original filled, was cancelled, expired or was rejected inside the window |
 | `replaceAckJitterNs` | 0 | Jitter band for the replace ack |
 | `submitAckLatencyNs` | 0 | Positive defers `ACCEPTED` until the sampled deadline. The order does not participate in queue matching or fills until then. A `POST_ONLY` order that becomes marketable during the window is `REJECTED` with `reject_reason = "late_post_only_crossed"` |
 | `submitAckJitterNs` | 0 | Jitter band for the submit ack |

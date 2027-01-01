@@ -3182,6 +3182,52 @@ TEST_P(ModifyWhileARequestWaits, AReplacementNotAcknowledgedYetIsWhatTheNextIsJu
   run(4);
 }
 
+TEST_P(ModifyWhileARequestWaits, AReplacementBeingAcceptedIsWhatTheNextIsJudgedAgainst)
+{
+  struct OnAccepted : lrvx::IOrderExecutionListener
+  {
+    OnAccepted() : IOrderExecutionListener(78) {}
+    std::function<void(OrderId)> then;
+    void onOrderReplaceAccepted(const Order& old, const Order&) override { then(old.id); }
+  } onAccepted;
+  runner.addExecutionListener(&onAccepted);
+  sim().setReplaceAckLatency(kMs / 2, 0);
+  OrderId limit = 0;
+  OrderId stop = 0;
+  size_t accepted = 0;
+  onAccepted.then = [&](OrderId id)
+  {
+    ++accepted;
+    if (id == limit)
+    {
+      expectRefused(limit, OrderType::LIMIT, 110, 3);
+      expectRefused(limit, OrderType::LIMIT, 109, 2);
+      return;
+    }
+    EXPECT_EQ(id, stop);
+    expectRefused(stop, OrderType::STOP_MARKET, 90, 2);
+    expectRefused(stop, OrderType::STOP_MARKET, 91, 3);
+  };
+  strategy->script = [&](size_t trade)
+  {
+    if (trade == 0)
+    {
+      validator.most = 100;
+      limit = sellLimit(110, 3);
+      stop = sellStop(90, 3);
+      expectPassed(limit, 109, 1, true);
+      expectPassed(stop, 91, 2, true);
+    }
+    else if (trade == 2)
+    {
+      EXPECT_EQ(accepted, 2u);
+      expectWorking(limit, OrderType::LIMIT, 109, 1);
+      expectWorking(stop, OrderType::STOP_MARKET, 91, 2);
+    }
+  };
+  run(3);
+}
+
 // A trailing stop is the one order whose price a Modify can leave alone, with
 // a price of 0.
 TEST_P(ModifyWhileARequestWaits, ATriggerLeftAloneIsTheOneAskedForBefore)
@@ -6250,7 +6296,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     if (request.what == What::Cancel)
     {
       _answers.push_back({Status::CANCELED, request.id, {""}, request.together});
-      drop(request.id);
+      drop(request.id, request.together);
       return;
     }
     Line& line = _orders.at(request.id);
@@ -6269,9 +6315,16 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     }
   }
 
-  // The order is cancelled, and nobody is told about what was on its way to it.
-  void drop(OrderId id)
+  // The order is cancelled, and every replacement on its way to it is refused.
+  void drop(OrderId id, size_t together = 0)
   {
+    for (const Request& request : _onTheirWay)
+    {
+      if (request.id == id && request.what == What::Replace)
+      {
+        _answers.push_back({Status::REPLACE_REJECTED, id, {"unknown_order"}, together});
+      }
+    }
     std::erase_if(_onTheirWay, [&](const Request& request)
                   { return request.id == id; });
     _orders.erase(id);

@@ -37,8 +37,8 @@ executor surfaces the replace event, the group needs three things:
 
 When the configured replace ack latency knob is non-zero
 (see how-to: replace-in-flight), the executor surfaces the replace
-async. If the leg fills inside the latency window, the simulator
-emits `REPLACE_REJECTED` and the original order's fill stands.
+async. If the leg fills or is cancelled inside the latency window, the
+simulator emits `REPLACE_REJECTED`, and the fill or the cancel stands.
 
 The OrderGroup mirrors this: calling `recordReplaceAccepted` on a
 leg that is already `Filled` or `Cancelled` is a no-op — the leg's

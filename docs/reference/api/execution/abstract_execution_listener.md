@@ -103,7 +103,7 @@ The first two come from a backtest only. A live executor also publishes the thir
 | ------ | ------------ |
 | `onOrderReplaceSubmitted` | Fires immediately on `replaceOrder()`. |
 | `onOrderReplaceAccepted` | Fires after the ack latency on a successful replacement. |
-| `onOrderReplaceRejected` | The replace could not complete. In a backtest, typically because the original filled inside the ack window. |
+| `onOrderReplaceRejected` | The replace could not complete. In a backtest, typically because the original ended inside the ack window. |
 
 The terminal `REPLACED` status still arrives through `onOrderReplaced()`.
 

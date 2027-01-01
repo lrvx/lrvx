@@ -158,7 +158,7 @@ rejected itself: after a refused cancel the order is still working.
 | `MARKET_POSITION_CHANGED` | Resting order's categorical market position changed. Backtest only. |
 | `REPLACE_SUBMITTED` | Fires immediately on `replaceOrder()`. Backtest only. |
 | `REPLACE_ACCEPTED` | Fires after the ack latency on a successful replace. Backtest only. |
-| `REPLACE_REJECTED` | The original order already filled or cannot be replaced. |
+| `REPLACE_REJECTED` | The original order has already ended or cannot be replaced. |
 | `REJECTED_RATE_LIMIT` | Rejected pre-submission by client-side rate-limit enforcement. See `SimulatedExecutor::setRateLimitPolicy`. |
 | `PENDING_ONCHAIN` | Broadcast to the mempool, not yet confirmed. Connector-driven. |
 | `REVERTED`       | The chain rejected the transaction. Reason in `rejectReason`. Connector-driven. |

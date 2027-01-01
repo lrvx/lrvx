@@ -583,8 +583,9 @@ order. An order sent from a bar handler takes its id at once, so a second one un
 refused before the bar is over.
 
 The id is free again with the last event of the order: a handler of `FILLED`, `CANCELED`, `REJECTED` or
-`EXPIRED` can already submit a new order under it. If a handler throws while its order is not in the
-book, before `ACCEPTED` for example, the order is dropped and its id is free.
+`EXPIRED` can already submit a new order under it. A `REPLACE_REJECTED` that comes after that event
+answers a replace of the order that ended, not of the new one. If a handler throws while its order is
+not in the book, before `ACCEPTED` for example, the order is dropped and its id is free.
 
 ## Market state
 

@@ -1458,7 +1458,7 @@ TEST(DelayedRequestStandingBook, AfterAnOutageACancelGoesAheadOfALaterRequestAbo
         sim.at(kSent).exec.replaceOrder(1, limit(1, Side::BUY, 1.0, 91.0));
         sim.exec.cancelOrder(1);
       },
-      {"7 CANCELED 1"}, {});
+      {"7 CANCELED 1", "7 REPLACE_REJECTED 1 unknown_order"}, {});
   // What waits is about another order.
   afterAnOutage(
       [](DelayedSimulator& sim)
