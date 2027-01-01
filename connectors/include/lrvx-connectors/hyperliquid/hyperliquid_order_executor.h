@@ -606,10 +606,8 @@ class HyperliquidOrderExecutorT
 
   static constexpr size_t kAssetClassCount = 3;
 
-  // Shared tail of every constructor. Unset policy settings take the
-  // policy's defaults when defaultPolicies is set, and leave the policy
-  // uninitialised otherwise.
-  void setUp(HyperliquidExecutorOptions options, bool defaultPolicies);
+  // Shared tail of every constructor.
+  void setUp(HyperliquidExecutorOptions options);
 
   // Constructor-time fetch of every enabled class: waits up to 15 s in all.
   void loadAssetIds();

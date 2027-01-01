@@ -9,7 +9,8 @@
  * An executor with a rate limit is not created without one. A RateLimitConfig
  * with a capacity or a refillRate of 0 used to leave no limiter at all, and
  * every order went out at once, with nothing in the log. In the same way one
- * time of 0 in an OrderTimeoutConfig switched all of its timeouts off.
+ * time of 0 in an OrderTimeoutConfig switched all of its timeouts off, and so did
+ * leaving the config out, except with one constructor.
  */
 
 #include "fake_venue.h"
@@ -18,6 +19,8 @@
 #include "lrvx-connectors/hyperliquid/hl_info_client.h"
 #include "lrvx-connectors/hyperliquid/hl_signer.h"
 #include "lrvx-connectors/hyperliquid/hyperliquid_order_executor.h"
+
+#include "../../tests/support/captured_log.h"
 
 #include <lrvx/log/atomic_logger.h>
 
@@ -30,6 +33,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 using namespace lrvx;
 using namespace lrvx::test;
@@ -58,6 +62,8 @@ std::string refusal(const OrderTimeoutConfig& c)
          ". To send without timeouts, use an executor whose policies have none: NoPolicies or "
          "WithRateLimit";
 }
+
+RateLimitConfig tenPerSecond() { return limitOf(10, 10, RateLimitPolicy::REJECT); }
 
 // What the constructor throws, "created" if it does not.
 template <typename Make>
@@ -280,4 +286,56 @@ TEST(HyperliquidTimeouts, ATimeoutOfZeroIsRefused)
                 }),
             expected);
   EXPECT_EQ(venue.count(), 0u) << "a refused executor has asked the venue for something";
+}
+
+// Without an OrderTimeoutConfig the times are the defaults: 3 s for a cancel.
+TEST(TimeoutsOfAnExecutor, NoConfigTakesTheDefaults)
+{
+  test_support::CapturedLog log;
+  FakeVenue venue;
+  venue.setHandler(
+      [](const Request& q)
+      {
+        return q.body.find(R"("type":"meta")") != std::string::npos ? answerMeta(q) : held();
+      });
+  SymbolRegistry registry;
+  OrderTracker tracker;
+  std::vector<std::unique_ptr<IOrderExecutor>> executors;
+  executors.push_back(BybitRoute::make<WithTimeout>(venue, registry, tracker));
+  executors.push_back(BybitRoute::make<FullPolicies>(venue, registry, tracker, tenPerSecond()));
+  executors.push_back(BitgetRoute::make<WithTimeout>(venue, registry, tracker));
+  executors.push_back(BitgetRoute::make<FullPolicies>(venue, registry, tracker, tenPerSecond()));
+  executors.push_back(HyperliquidClientsRoute::make<WithTimeout>(venue, registry, tracker));
+  executors.push_back(HyperliquidUrlRoute::make<WithTimeout>(venue, registry, tracker));
+  SymbolInfo btc;
+  btc.exchange = "hyperliquid";
+  btc.symbol = "BTC";
+  const std::array symbols{registerBtc(registry, "bybit"), registerBtc(registry, "bitget"),
+                           registry.registerSymbol(btc)};
+
+  for (std::size_t i = 0; i < executors.size(); ++i)
+  {
+    Order order;
+    order.id = i + 1;
+    order.symbol = symbols[i / 2];
+    order.side = Side::BUY;
+    order.type = OrderType::LIMIT;
+    order.price = Price::fromDouble(60000);
+    order.quantity = Quantity::fromDouble(0.01);
+    executors[i]->submitOrder(order);
+    executors[i]->cancelOrder(order.id);
+  }
+  for (std::size_t i = 0; i < executors.size(); ++i)
+  {
+    const std::string line =
+        "Rejecting timed out order: orderId=" + std::to_string(i + 1) + " op=cancel";
+    EXPECT_TRUE(eventually(
+        [&]
+        {
+          return log.mentioning(log.warnings(), line) == 1;
+        },
+        seconds(10)))
+        << line;
+  }
+  executors.clear();
 }
