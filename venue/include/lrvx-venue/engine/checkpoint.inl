@@ -68,6 +68,12 @@ uint64_t MatchingEngine<Book>::stateHash() const
   h = mmp_.hashInto(h);
   h = stp_.hashGroupsInto(matcher_.stpGroups(), h);
   h = clOrdIds_.hashInto(h);
+  h = names_.hashInto(h);
+  for (const OrderId id : auctionMarket_)
+  {
+    h = mix(h, hash_tags::kAuctionMarket);
+    h = mix(h, id);
+  }
   h = hashBalances(h);
   return h;
 }
@@ -131,8 +137,11 @@ void MatchingEngine<Book>::writeSnapshot(Journal& out) const
   pegs_.writeSnapshot(out, ts);
   stp_.writeSnapshot(out, ts);
   clearing_.writePositions(out, ts);
-  lastLook_.writeSnapshot(out, ts, [this](OrderId id)
-                          { return pub_.tracked(id); });
+  lastLook_.writeSnapshot(
+      out, ts, [this](OrderId id)
+      { return pub_.tracked(id); },
+      [this](OrderId id)
+      { return names_.renamed(id); });
   credit_.writeReservations(out, ts);
 
   SnapshotEnd end{};
@@ -335,10 +344,12 @@ void MatchingEngine<Book>::writeBookAndStops(Journal& out, int64_t ts) const
   book_.forEachOrder(
       [&](const RestingOrder& o)
       {
-        RestoreOrder r{o.id, o.accountId, o.price, o.leaves, o.side, {}, o.hidden, o.peak, o.lastLook, o.reduceOnly, o.postOnly, {}, o.clientOrderId};
+        RestoreOrder r{o.id, o.accountId, o.price, o.leaves, o.side, {}, o.hidden, o.peak, o.lastLook, o.reduceOnly, o.postOnly, {}, {}, {}, o.clientOrderId};
         r.expiryNs = expiryOf(o.id);
         r.ocoGroup = oco_.groupOf(o.id);
         r.cumQty = o.cumQty;  // carries the real cumulative fill across a checkpoint restore
+        r.renamed = names_.renamed(o.id);
+        r.auctionMarket = auctionMarket_.contains(o.id);
         out.append(InboundCommand{r}, ts);
       });
 
@@ -390,6 +401,8 @@ typename MatchingEngine<Book>::SnapshotClone MatchingEngine<Book>::cloneForSnaps
   e.mmp_ = mmp_;
   e.lastLook_.copyHoldsFrom(lastLook_);
   e.clOrdIds_ = clOrdIds_;
+  e.names_ = names_;
+  e.auctionMarket_ = auctionMarket_;
   e.clearing_.copyStateFrom(clearing_);
   e.session_.copyForSnapshotClone(session_);
   // order: not observable -- a keyed copy into the clone's own map; the

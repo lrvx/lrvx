@@ -73,9 +73,11 @@ class Publications
   // already gone by the time this runs, wrong for a resting order a caller
   // still holds; those callers pass the real RestingOrder-derived values.
   void publishCanceled(OrderId id, CancelReason reason, uint64_t account, uint64_t clientOrderId,
-                       Quantity leavesQty = {}, Quantity cumQty = {}) const
+                       Quantity leavesQty = {}, Quantity cumQty = {},
+                       uint64_t requestClientOrderId = 0) const
   {
-    sink_(OrderCanceled{id, symbol_, reason, account, clientOrderId, leavesQty, cumQty});
+    sink_(OrderCanceled{id, symbol_, reason, account, clientOrderId, leavesQty, cumQty,
+                        requestClientOrderId});
   }
 
   // ---- per-account resting-order tracking -------------------------------

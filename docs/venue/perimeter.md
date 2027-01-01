@@ -400,17 +400,40 @@ explanation, and an unknown word answers `bad_reason` rather than being mapped
 to `manual`. Its `entry` is optional (absent keeps the average entry, and is
 NOT a zero entry), its `note` is truncated to `kAdjustNoteLen - 1`, and a
 request that moves neither size nor entry answers `no_adjustment_named`.
-`forceClosePosition` takes an optional `qty`; absent closes the whole position.
+`forceClosePosition` takes an optional `qty`. Absent, 0 or equal to the position
+closes the whole position. A smaller `qty` closes that much, leaves the account's
+resting orders in place and is not checked against the lot size. A larger one
+changes nothing: the api still answers `ok`, because it only forwards the
+command, and the engine publishes `OrderRejected` with `InvalidQuantity`. See
+[Risk](risk.md).
 
 Requests are read literally. A field nobody named is not a zero, so `setBand`
 needs both of its bounds and a paired risk limit needs both of its halves; a
 flag has to be spelled out rather than inferred. Half a band used to answer
 `ok` and write a zero over the other half, which removes the collar an operator
 believed was in place, and two handlers next to each other guessed opposite
-defaults for a missing flag. A value that does not parse, is not finite, or
-does not fit the fixed-point range answers `bad_field`; an inverted band
-answers `bad_band`. Neither reaches the registry. The REST codec states the
-same rule for order entry.
+defaults for a missing flag. A value that does not parse, is not finite, does
+not fit the fixed-point range, or is not zero but rounds to zero there answers
+`bad_field`: a zero limit means no limit, and a zero `qty` in
+`forceClosePosition` the whole position. So does a limit below zero. An
+inverted band answers `bad_band`. None of them reaches the registry. The REST
+codec states the same rule for order entry.
+
+A field the verb does not read is refused by name, before anything else in the
+request is looked at:
+`{"ok":false,"error":"unknown_field","field":"maxPositonQty"}`. Of several, the
+first in byte order is named. `jsonrpc` and `id` are accepted by every verb and
+ignored, whatever their value; `params` is not, because the fields of a verb
+stand next to `method`. A verb added with `registerMethod` checks its own
+fields.
+
+A request is one object. A field written twice answers `bad_json` rather than
+taking either value, and so does anything but white space after the closing
+brace.
+
+`setAdmissionProfile` replaces the whole profile of the account. Each `deny*`
+flag is `true` or `false`; a flag left out is not denied, and any other value
+answers `bad_field`.
 
 One connection is bounded too. A request line caps at 1 MiB
 (`TcpControlServer::kMaxRequestLine`), and a client past that gets
