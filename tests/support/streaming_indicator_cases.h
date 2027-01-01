@@ -17,6 +17,7 @@
 #include "lrvx/indicator/donchian.h"
 #include "lrvx/indicator/ema.h"
 #include "lrvx/indicator/hma.h"
+#include "lrvx/indicator/ichimoku.h"
 #include "lrvx/indicator/kama.h"
 #include "lrvx/indicator/keltner.h"
 #include "lrvx/indicator/kurtosis.h"
@@ -89,6 +90,7 @@ inline const std::map<std::string, std::vector<double>> kCases = {
     {"keltner", {20, 10, 2.0}},
     {"aroon", {25}},
     {"donchian", {20}},
+    {"ichimoku", {9, 26, 52}},
     {"parkinson_vol", {20}},
     {"rogers_satchell_vol", {20}},
     {"correlation", {20}},
@@ -198,6 +200,10 @@ std::vector<double> outputsOf(const T& ind)
   else if constexpr (std::is_same_v<T, Aroon>)
   {
     return {ind.value(), ind.upValue(), ind.downValue()};
+  }
+  else if constexpr (std::is_same_v<T, Ichimoku>)
+  {
+    return {ind.value(), ind.tenkanValue(), ind.kijunValue(), ind.spanAValue()};
   }
   else if constexpr (std::is_same_v<T, Donchian>)
   {
