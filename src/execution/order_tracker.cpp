@@ -457,8 +457,16 @@ bool OrderTracker::onTriggerAsked(OrderId id, Price trigger)
     return true;
   }
   Entry& state = it->second;
-  state.isTriggerAsked = state.isTriggerAsked || trigger != state.localOrder.triggerPrice;
-  return state.isTriggerAsked;
+  const bool isOther = trigger != state.localOrder.triggerPrice;
+  if (state.hasTriggered || !state.filled.isZero())
+  {
+    return isOther && trigger != state.askedTrigger;
+  }
+  if (isOther || !state.askedTrigger.isZero())
+  {
+    state.askedTrigger = trigger;
+  }
+  return !state.askedTrigger.isZero();
 }
 
 void OrderTracker::logReplace(Replaced result, OrderId oldId, OrderId newId) const
@@ -554,7 +562,12 @@ OrderTracker::Replaced OrderTracker::replaceLocked(OrderId oldId, const Order& n
   state.filled = known ? known->filled : Quantity{};
   // The venue can answer after the end of the order.
   state.isEndedByVenue = known && known->isEndedByVenue;
-  state.isTriggerAsked = known && known->isTriggerAsked;
+  if (known)
+  {
+    state.askedTrigger = known->askedTrigger;
+    state.isWaitingForTrigger = known->isWaitingForTrigger;
+    state.hasTriggered = known->hasTriggered;
+  }
   // Full by the count is not over: an amend can have made the order bigger.
   state.status = state.isEndedByVenue ? known->status : openStatus(state.filled);
   state.lastUpdate = now();
@@ -870,6 +883,16 @@ VenueReport OrderTracker::onVenueEvent(const OrderEvent& ev, std::string_view ex
 
 bool OrderTracker::noteVenueEventLocked(Entry& state, const OrderEvent& ev, VenueReport& report)
 {
+  if (ev.status == OrderEventStatus::PENDING_TRIGGER)
+  {
+    state.isWaitingForTrigger = true;
+  }
+  // The report of the trigger itself can be left out.
+  else if (ev.status == OrderEventStatus::TRIGGERED ||
+           (ev.status == OrderEventStatus::SUBMITTED && state.isWaitingForTrigger))
+  {
+    state.hasTriggered = true;
+  }
   const bool ends = isEnd(ev.status);
   if (state.status == OrderEventStatus::REPLACED)
   {

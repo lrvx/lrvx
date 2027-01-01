@@ -570,6 +570,118 @@ TEST(ReplaceEventsBybit, ATriggerThatIsPutBackIsSent)
   }
 }
 
+// After the trigger the order works on as a limit order, and the venue takes no
+// trigger for it.
+TEST(ReplaceEventsBybit, AStopLimitThatHasTriggeredCanStillGetAnotherPrice)
+{
+  const auto frame = [](const char* status, const char* filled = "0")
+  {
+    return BybitStream::orderFrame("EX-1", "1", status, filled);
+  };
+  const Frames reports[] = {
+      {frame("Triggered"), frame("New")},
+      {frame("Triggered")},
+      {frame("Untriggered"), frame("New")},
+      {frame("PartiallyFilled", "0.3")},
+  };
+  for (const OrderType type : {OrderType::STOP_LIMIT, OrderType::TAKE_PROFIT_LIMIT})
+  {
+    for (const OrderId newId : kNewIds)
+    {
+      for (const Frames& report : reports)
+      {
+        for (const bool isLost : {false, true})
+        {
+          SCOPED_TRACE("type " + std::to_string(static_cast<int>(type)) + " id " + idText(newId) +
+                       " " + report.back() + (isLost ? " lost" : ""));
+          Rig<OnBybit::Route> r;
+          PrivateStream<BybitStream> stream{r.registry, r.bus, &r.tracker};
+          r.answerPath(OnBybit::Route::kReplacePath, held());
+          Order stop = r.order(1);
+          stop.type = type;
+          stop.quantity = Quantity::fromDouble(1);
+          stop.triggerPrice = Price::fromDouble(58000);
+          r.ex->submitOrder(stop);
+          OrderId id = 1;
+          const auto change = [&](OrderId to, double trigger, double price)
+          {
+            stop.id = to;
+            stop.triggerPrice = Price::fromDouble(trigger);
+            stop.price = Price::fromDouble(price);
+            r.ex->replaceOrder(id, stop);
+            const auto sent = r.posts(OnBybit::Route::kReplacePath).back();
+            EXPECT_EQ(sent.field("price"), std::to_string(price));
+            return sent.field("triggerPrice");
+          };
+          const auto accept = [&]
+          {
+            r.venue.answerHeld(answer(OnBybit::Route::accepted("EX-1")));
+          };
+          EXPECT_EQ(change(1, 58100, 57990), "58100.000000");
+          if (isLost)
+          {
+            r.venue.answerHeld(error("Operation timed out"));
+          }
+          else
+          {
+            accept();
+          }
+
+          for (const std::string& text : report)
+          {
+            stream.send(text);
+          }
+
+          EXPECT_EQ(change(newId, 58100, 57900), std::nullopt);
+          accept();
+          id = newId;
+          ASSERT_TRUE(r.tracker.isActive(id));
+          EXPECT_EQ(r.tracker.get(id)->localOrder.triggerPrice,
+                    Price::fromDouble(isLost ? 58000 : 58100));
+          EXPECT_EQ(change(id, r.tracker.get(id)->localOrder.triggerPrice.toDouble(), 57800),
+                    std::nullopt);
+          accept();
+          // This one is for the venue to refuse, each time.
+          for (int i = 0; i < 2; ++i)
+          {
+            EXPECT_EQ(change(id, 58200, 57800), "58200.000000");
+            r.venue.answerHeld(answer(OnBybit::Route::refused()));
+          }
+          EXPECT_EQ(change(id, 0, 57700), std::nullopt);
+        }
+      }
+    }
+  }
+}
+
+// It is still waiting: its trigger can have got lost on the way.
+TEST(ReplaceEventsBybit, AStopLimitThatWaitsIsToldItsTrigger)
+{
+  for (const Frames& report :
+       {Frames{"Untriggered"}, Frames{"New"}, Frames{"Untriggered", "Untriggered"}})
+  {
+    SCOPED_TRACE(report.back() + std::to_string(report.size()));
+    Rig<OnBybit::Route> r;
+    PrivateStream<BybitStream> stream{r.registry, r.bus, &r.tracker};
+    r.answerPath(OnBybit::Route::kReplacePath, held());
+    Order stop = r.order(1);
+    stop.type = OrderType::STOP_LIMIT;
+    stop.triggerPrice = Price::fromDouble(58100);
+    r.ex->submitOrder(stop);
+    stop.triggerPrice = Price::fromDouble(58000);
+    r.ex->replaceOrder(1, stop);
+    r.venue.answerHeld(error("Operation timed out"));
+    for (const std::string& status : report)
+    {
+      stream.send(BybitStream::orderFrame("EX-1", "1", status, "0"));
+    }
+
+    r.ex->replaceOrder(1, stop);
+
+    EXPECT_EQ(r.posts(OnBybit::Route::kReplacePath).back().field("triggerPrice"), "58000.000000");
+  }
+}
+
 // A change that does not name a trigger leaves it, whichever answer comes first.
 TEST(ReplaceEventsBybit, AChangeWithoutATriggerKeepsTheOneTheOrderHas)
 {

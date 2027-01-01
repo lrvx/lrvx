@@ -889,6 +889,133 @@ TEST(OrderTrackerAmendedTest, ATriggerIsToldOnceAnotherHasBeenAskedFor)
   EXPECT_TRUE(tracker.onTriggerAsked(9, had)) << "nothing is known of this one";
 }
 
+// Past its trigger the order can have been anywhere between the two.
+TEST(OrderTrackerAmendedTest, AfterTheTriggerOnlyANewOneIsTold)
+{
+  using Status = OrderEventStatus;
+  const Price had = Price::fromDouble(90.0);
+  const Price asked = Price::fromDouble(95.0);
+  const Price other = Price::fromDouble(97.0);
+  Order stop = makeOrder(1);
+  stop.type = OrderType::STOP_LIMIT;
+  stop.triggerPrice = had;
+  const auto hear = [](OrderTracker& tracker, Status status, double filled = 0.0)
+  {
+    OrderEvent ev;
+    ev.status = status;
+    ev.order.filledQuantity = Quantity::fromDouble(filled);
+    tracker.onVenueEvent(ev, "ex-1", std::nullopt);
+  };
+  struct Case
+  {
+    std::vector<Status> reports;
+    double filled;
+    bool isOver;
+  };
+  for (const Case& c : {Case{{Status::TRIGGERED}, 0.0, true},
+                        Case{{Status::PENDING_TRIGGER, Status::SUBMITTED}, 0.0, true},
+                        Case{{Status::PENDING_TRIGGER, Status::TRIGGERED, Status::SUBMITTED}, 0.0, true},
+                        Case{{Status::PARTIALLY_FILLED}, 0.2, true},
+                        Case{{}, 0.0, false},
+                        Case{{Status::SUBMITTED}, 0.0, false},
+                        Case{{Status::SUBMITTED, Status::PENDING_TRIGGER}, 0.0, false}})
+  {
+    for (const bool isAskedBefore : {true, false})
+    {
+      SCOPED_TRACE(std::to_string(c.reports.size()) + " reports, the last " +
+                   std::to_string(c.reports.empty() ? -1 : static_cast<int>(c.reports.back())) +
+                   (isAskedBefore ? ", asked before" : ""));
+      OrderTracker tracker;
+      ASSERT_TRUE(tracker.onSubmitted(stop, "ex-1", "c-1"));
+      if (isAskedBefore)
+      {
+        ASSERT_TRUE(tracker.onTriggerAsked(1, asked));
+      }
+      for (const Status status : c.reports)
+      {
+        hear(tracker, status, c.filled);
+      }
+
+      EXPECT_EQ(tracker.onTriggerAsked(1, had), !c.isOver && isAskedBefore);
+      if (isAskedBefore)
+      {
+        EXPECT_EQ(tracker.onTriggerAsked(1, asked), !c.isOver);
+      }
+      // The order takes what is known of it along to another id.
+      Order moved = stop;
+      moved.id = 2;
+      ASSERT_TRUE(tracker.onAmended(1, moved, "", "c-1"));
+      EXPECT_EQ(tracker.onTriggerAsked(2, had), !c.isOver && isAskedBefore);
+      if (isAskedBefore)
+      {
+        EXPECT_EQ(tracker.onTriggerAsked(2, asked), !c.isOver);
+      }
+      EXPECT_TRUE(tracker.onTriggerAsked(2, other));
+      EXPECT_TRUE(tracker.onTriggerAsked(2, other)) << "the venue has refused it";
+    }
+  }
+}
+
+// Two amends were on their way when it triggered, and one has been answered.
+TEST(OrderTrackerAmendedTest, AfterTheTriggerTheOneAskedForLastIsNotNew)
+{
+  Order stop = makeOrder(1);
+  stop.type = OrderType::STOP_LIMIT;
+  stop.triggerPrice = Price::fromDouble(90.0);
+  Order moved = stop;
+  moved.triggerPrice = Price::fromDouble(95.0);
+  OrderTracker tracker;
+  ASSERT_TRUE(tracker.onSubmitted(stop, "ex-1", "c-1"));
+  ASSERT_TRUE(tracker.onTriggerAsked(1, moved.triggerPrice));
+  ASSERT_TRUE(tracker.onTriggerAsked(1, stop.triggerPrice));
+  OrderEvent ev;
+  ev.status = OrderEventStatus::TRIGGERED;
+  tracker.onVenueEvent(ev, "ex-1", std::nullopt);
+  ASSERT_TRUE(tracker.onAmended(1, moved, "", "c-1"));
+
+  EXPECT_FALSE(tracker.onTriggerAsked(1, stop.triggerPrice));
+  EXPECT_FALSE(tracker.onTriggerAsked(1, moved.triggerPrice));
+}
+
+TEST(OrderTrackerAmendedTest, AnOrderThatWaitsForItsTriggerDoesSoUnderAnotherId)
+{
+  Order stop = makeOrder(1);
+  stop.type = OrderType::STOP_LIMIT;
+  stop.triggerPrice = Price::fromDouble(90.0);
+  OrderTracker tracker;
+  ASSERT_TRUE(tracker.onSubmitted(stop, "ex-1", "c-1"));
+  ASSERT_TRUE(tracker.onTriggerAsked(1, Price::fromDouble(95.0)));
+  OrderEvent ev;
+  ev.status = OrderEventStatus::PENDING_TRIGGER;
+  tracker.onVenueEvent(ev, "ex-1", std::nullopt);
+  stop.id = 2;
+  ASSERT_TRUE(tracker.onAmended(1, stop, "", "c-1"));
+  ASSERT_TRUE(tracker.onTriggerAsked(2, stop.triggerPrice));
+
+  ev.status = OrderEventStatus::SUBMITTED;
+  tracker.onVenueEvent(ev, "ex-1", std::nullopt);
+
+  EXPECT_FALSE(tracker.onTriggerAsked(2, stop.triggerPrice));
+}
+
+// An order that the venue puts in the place of another one starts anew.
+TEST(OrderTrackerAmendedTest, AnotherOrderHasATriggerOfItsOwn)
+{
+  Order stop = makeOrder(1);
+  stop.type = OrderType::STOP_LIMIT;
+  stop.triggerPrice = Price::fromDouble(90.0);
+  OrderTracker tracker;
+  ASSERT_TRUE(tracker.onSubmitted(stop, "ex-1", "c-1"));
+  OrderEvent ev;
+  ev.status = OrderEventStatus::TRIGGERED;
+  tracker.onVenueEvent(ev, "ex-1", std::nullopt);
+
+  ASSERT_TRUE(tracker.onReplaced(1, stop, "ex-2", "c-2"));
+
+  EXPECT_TRUE(tracker.onTriggerAsked(1, Price::fromDouble(95.0)));
+  EXPECT_TRUE(tracker.onTriggerAsked(1, stop.triggerPrice));
+}
+
 TEST(OrderTrackerAmendedTest, AnAmendOfAnUnknownOrderIsAReplacementOfOne)
 {
   constexpr OrderId kUnknown = 9;

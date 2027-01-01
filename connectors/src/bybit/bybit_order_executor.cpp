@@ -642,8 +642,8 @@ void BybitOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldOrderId, const O
   body.append(",\"qty\":\"").append(qty).append("\"");
   // The trigger at the venue can be another than here: an earlier change is on its
   // way, or its answer was lost. An order that fills at market is always told. A
-  // limit order can be past its trigger, and the venue refuses one that the market
-  // has passed, so it is told when there has been another.
+  // limit order works on past its trigger, and then the venue refuses to take one,
+  // so the tracker says when it has to be told.
   const bool namesTrigger = !newOrder.triggerPrice.isZero() &&
                             (worksAtTrigger(amended.type) ||
                              _orderTracker->onTriggerAsked(oldOrderId, amended.triggerPrice));

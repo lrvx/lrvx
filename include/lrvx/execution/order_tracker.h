@@ -177,9 +177,11 @@ class OrderTracker
                                      std::string_view exchangeId,
                                      std::string_view clientOrderId = "");
 
-  /// An amend that wants `trigger` for the order is about to be sent. False when
-  /// the venue has that trigger: it is the one here, and no amend has asked for
-  /// another, whose answer could be on its way or lost.
+  /// An amend that wants `trigger` for the order is about to be sent: whether to
+  /// name it. Not when the venue has that trigger: it is the one here, and no
+  /// amend has asked for another, whose answer could be on its way or lost. Once
+  /// onVenueEvent() has told that the order is past its trigger, neither the one
+  /// here nor the one asked for last is named.
   bool onTriggerAsked(OrderId id, Price trigger);
 
   /// For a venue that places a new order and cancels the old one: a request to do
@@ -307,8 +309,12 @@ class OrderTracker
     // A cancel has been sent and not confirmed.
     bool isCancelRequested{false};
     bool isCancelRefused{false};
-    // An amend has asked for another trigger price.
-    bool isTriggerAsked{false};
+    // The trigger that was asked for last, from the first amend that wanted
+    // another one than the order has here. Zero before that.
+    Price askedTrigger{};
+    // What the venue has said of the trigger.
+    bool isWaitingForTrigger{false};
+    bool hasTriggered{false};
     // The id and the generation of the entry that an amend moved the order to.
     std::optional<std::pair<OrderId, uint64_t>> amendedTo;
   };

@@ -50,7 +50,7 @@ The new size is what is left to fill, as in the simulator and in `CcxtBroker`. I
 
 On Bybit a fill can come while the change is on its way. It counts toward the new size, as in the [simulator](../how-to/order-replace-flow.md): if the order of the example trades 0.2 more before the venue has the change, 1.8 is left of the 2. The order never fills more than was asked for.
 
-A stop-market or take-profit-market order on Bybit is sent its trigger with every change. A stop-limit or take-profit-limit is sent one only when `replaceOrder` asks for another trigger: after the order has triggered, the venue refuses a trigger that the market has passed. If another order takes the new id while the amend is on its way, the order changes under its old id, which `newOrder` of `REPLACED` then has.
+A stop-market or take-profit-market order on Bybit is sent its trigger with every change. A stop-limit or take-profit-limit is sent one from the first `replaceOrder` that asks for another trigger until the order triggers. From then on the limit and the size can still change, and a trigger goes out only if it is neither the one that the order has nor the one asked for last: it is for the venue to refuse. Whether the order has triggered is known from the private stream. If another order takes the new id while the amend is on its way, the order changes under its old id, which `newOrder` of `REPLACED` then has.
 
 The strategy hears the same on all three:
 
