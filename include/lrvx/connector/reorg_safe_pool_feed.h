@@ -46,7 +46,7 @@ class ReorgSafePoolFeed
   // curve immediately (the live book moves), and buffered until its height finalises.
   void onSwap(uint64_t height, bool baseForQuote, const u256& amountIn, int64_t tsNs = 0)
   {
-    _pending.push_back({height, baseForQuote, amountIn});
+    _pending.push_back({height, baseForQuote, amountIn, tsNs});
     _lastHeight = height;
     _lastTsNs = tsNs;
     _conn.onSwap(amountIn, baseForQuote, tsNs);
@@ -112,10 +112,15 @@ class ReorgSafePoolFeed
     uint64_t height;
     bool baseForQuote;
     u256 amountIn;
+    int64_t tsNs{0};
   };
 
   void apply(INTokenCurve& curve, const PendingSwap& s) const
   {
+    if (s.tsNs > 0)
+    {
+      curve.setTime(static_cast<uint64_t>(s.tsNs / 1000000000));
+    }
     const std::size_t i = s.baseForQuote ? _conn.baseIndex() : _conn.quoteIndex();
     const std::size_t j = s.baseForQuote ? _conn.quoteIndex() : _conn.baseIndex();
     curve.applySwap(i, j, s.amountIn);

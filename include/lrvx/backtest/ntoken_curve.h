@@ -12,6 +12,7 @@
 #include "lrvx/util/int/u256.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -47,6 +48,11 @@ class INTokenCurve
 
   // Execute the swap: return the output of token j and move the pool state.
   virtual u256 applySwap(std::size_t i, std::size_t j, const u256& amountIn) = 0;
+
+  // Advance the curve's clock (unix seconds) for curves whose fee depends on
+  // elapsed time. Curves with static fees ignore it; time-aware curves ignore
+  // timestamps earlier than their current time.
+  virtual void setTime(uint64_t unixSeconds) { (void)unixSeconds; }
 
   // Independent deep copy, for sizing a swap to a target without mutating the
   // live pool.
