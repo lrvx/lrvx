@@ -107,10 +107,13 @@ def test_update_and_compute_agree_bit_for_bit(period):
 
 
 def test_different_lengths_are_refused():
-    with pytest.raises(ValueError):
-        lrvx.aroon(np.ones(3), np.ones(2), period=1)
-    with pytest.raises(ValueError):
-        lrvx.Aroon(1).compute(np.ones(3), np.ones(2))
+    for call in (
+        lambda: lrvx.aroon(np.ones(3), np.ones(2), period=1),
+        lambda: lrvx.Aroon(1).compute(np.ones(3), np.ones(2)),
+    ):
+        with pytest.raises(lrvx.LrvxError) as caught:
+            call()
+        assert caught.value.code == "E_LEN_001"
 
 
 def test_the_smallest_period_is_1():
