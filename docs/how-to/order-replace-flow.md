@@ -18,6 +18,19 @@ If the original order fills before the ack arrives:
 - FILLED — on the original order
 - REPLACE_REJECTED — with reject_reason "late_replace_after_fill"
 
+If it is cancelled, expires or is refused by the venue before the ack
+arrives:
+
+- CANCELED, EXPIRED or REJECTED — on the original order
+- REPLACE_REJECTED — with reject_reason "unknown_order"
+
+The refusal comes right after the last event of the order and carries the
+order as it was in that event. Every replace of the order that is on its
+way gets its own, in the order they were sent. When the order ends in the
+callback of REPLACE_ACCEPTED, the one that is being accepted is the first.
+The refusals do not touch an order that the callback of that last event
+has submitted under the same id.
+
 A replace is also refused, with or without an ack delay, when:
 
 - it names no live order -- an id never sent, an order already filled or
@@ -27,7 +40,8 @@ A replace is also refused, with or without an ack delay, when:
   "trigger_off_tick"
 - its quantity is off the symbol's declared lot: "quantity_off_lot"
 - it would turn an order still waiting on its trigger into another
-  order type: "replace_changes_order_type"
+  order type: "replace_changes_order_type". That includes an order that an
+  earlier replace has made a stop while this one was on its way
 - its new id belongs to another live order: "duplicate_order_id"
 - the order triggered inside the ack window: "late_replace_after_trigger".
   The replacement was written for an untriggered order, so the triggered
@@ -63,7 +77,8 @@ TRIGGERED event.
 
 A replacement sent from the callback of REPLACE_ACCEPTED comes after the
 accepted one, whichever of the two ids it names: REPLACED of the accepted
-one first, then its own.
+one first, then its own. So does a cancel or a replacement that was sent
+before and becomes due in a market event the callback feeds.
 
 The order a replacement brings under a new id can be cancelled and
 replaced by that id as soon as the replacement is sent. PENDING_CANCEL
@@ -151,9 +166,8 @@ class ReplaceWatcher(lrvx.Strategy):
   same id still finds it. The new quantity is the quantity left to
   work when the Modify is sent; what the original had filled before that
   is not carried over.
-- The pending replace is dropped if the order is canceled by other
-  means before the ack arrives. Replace ack finalization runs on
-  the next simulator tick after the deadline passes.
+- Replace ack finalization runs on the next simulator tick after the
+  deadline passes.
 - A stop, take-profit or trailing order that has not triggered yet is
   replaced in place and goes on waiting, on the same async path when
   replaceAckLatencyNs > 0. The one price a Modify carries is the price
