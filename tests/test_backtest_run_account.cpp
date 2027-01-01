@@ -403,6 +403,9 @@ struct RigSetup
   Attach attach{Attach::Tracked};
   // Another number than the equity of the account by default.
   double configCapital{250000.0};
+  // For a stack whose fee schedule has no tiers.
+  std::optional<double> makerFeeRate{};
+  std::optional<double> takerFeeRate{};
 };
 
 // A runner on a venue stack with one strategy, and what happened in the last
@@ -600,6 +603,8 @@ class Rig
   {
     BacktestConfig config;
     config.initialCapital = setup.configCapital;
+    config.makerFeeRate = setup.makerFeeRate;
+    config.takerFeeRate = setup.takerFeeRate;
     return config;
   }
 
@@ -3777,6 +3782,69 @@ TEST(BacktestRunAccount, ALimitOrderOnTheWayThatDoesNotFitStopsTheRun)
   }
 }
 
+// A position of 6e10 and an order of more than 5e10 would not fit together.
+TEST(BacktestRunAccount, ALimitOrderOnTheWayThatClosesIsNotAddedToThePosition)
+{
+  for (const bool isLong : {true, false})
+  {
+    SCOPED_TRACE(isLong ? "a long" : "a short");
+    Rig rig({.equity = 2e10});
+    rig.stack.fees() = FeeSchedule{};
+    rig.stack.fees().addTier(0.0, 0.0, 0.0);
+    onOneBar(
+        rig, [&](Bot& b)
+        {
+          isLong ? b.buy(1.2e6) : b.sell(1.2e6);
+          isLong ? b.limitSell(54000, 1.2e6) : b.limitBuy(46000, 1.2e6); },
+        isLong ? Prices{50000, 55000, 50000, 52000} : Prices{50000, 50000, 45000, 48000});
+
+    EXPECT_EQ(rig.legs(), "flat");
+    EXPECT_EQ(rig.stats.liquidations, 0u);
+    // 2e10 + 4000 x 1.2e6
+    EXPECT_EQ(rig.account().equity().toDouble(), 24'800'000'000.0);
+  }
+}
+
+// 5e10 are held, and the order for 4.6e10 or 5.4e10 fits only without them. The
+// one before it does not trade either.
+TEST(BacktestRunAccount, ALimitOrderOnTheWayThatMakesThePositionTooLargeStopsTheRun)
+{
+  for (const bool isLong : {true, false})
+  {
+    SCOPED_TRACE(isLong ? "a long" : "a short");
+    Rig rig({.equity = 2e10});
+    const auto run = [&]
+    {
+      onOneBar(
+          rig, [&](Bot& b)
+          {
+            isLong ? b.buy(1e6) : b.sell(1e6);
+            isLong ? b.limitBuy(48000, 0.5) : b.limitSell(52000, 0.5);
+            isLong ? b.limitBuy(46000, 1e6) : b.limitSell(54000, 1e6); },
+          isLong ? Prices{50000, 50000, 45000, 48000} : Prices{50000, 55000, 50000, 52000});
+    };
+    EXPECT_TRUE(refuses<std::overflow_error>(run, "the value of a position does not fit"));
+    EXPECT_EQ(rig.fills, (Trail{isLong ? "2: 1 buy 1000000@50000" : "2: 1 sell 1000000@50000"}));
+  }
+}
+
+// 52000 x 1.8e6 = 9.36e10 is past the range, which matters only to a fee.
+TEST(BacktestRunAccount, ALimitOrderOnTheWayIsCheckedAtTheMakerRate)
+{
+  Rig rig({.equity = 2e10, .makerFeeRate = 0.0, .takerFeeRate = 0.0005});
+  rig.stack.fees() = FeeSchedule{};
+  onOneBar(
+      rig, [](Bot& b)
+      {
+        b.buy(1.8e6);
+        b.limitSell(52000, 1.8e6); },
+      {50000, 53000, 50000, 52500});
+
+  EXPECT_EQ(rig.fills, (Trail{"2: 1 buy 1800000@50000", "2: 2 sell 1800000@52000"}));
+  // 2e10 + 2000 x 1.8e6 - 9e10 x 0.0005
+  EXPECT_EQ(rig.account().equity().toDouble(), 23'555'000'000.0);
+}
+
 TEST(BacktestRunAccount, LimitOrdersBehindTheLiquidationPriceAreCanceled)
 {
   // The first one moves the liquidation price to 45577.62. For 2 it is behind
@@ -4130,6 +4198,38 @@ TEST(BacktestRunAccount, TheLiquidationPriceCountsTheWholeCostOfWhatWasTurnedOve
     EXPECT_EQ(rig.result->fills().back().price.raw(), c.closedAt);
     EXPECT_EQ(rig.account().equity().raw(), c.left);
   }
+}
+
+// A hundred millions sold for 1234.99 have an average of 0.0000123499, shown as
+// 0.00001234. Three orders buy them back at that price, and each brings its part
+// of the 0.99 between the two.
+TEST(BacktestRunAccount, EachClosingOnTheWayTakesItsPartOfTheCost)
+{
+  Rig rig({.equity = 10.0, .tick = 0.00000001});
+  rig.at(1, sells(1e6));
+  rig.at(2, [](Bot& b)
+         {
+           b.sell(99e6);
+           b.limitBuy(0.00001234, 98e6);
+           b.limitBuy(0.00001234, 1e6);
+           b.limitBuy(0.00001234, 21e6); });
+
+  rig.runBars({bar(0, 1, flat(0.00001234)), bar(1, 2, flat(0.00001234)),
+               bar(2, 3, {0.00001235, 0.00001235, 0.00001180, 0.00001220})});
+
+  std::vector<std::pair<int64_t, int64_t>> closed;  // exit price, PnL
+  for (const TradeRecord& t : rig.result->trades())
+  {
+    closed.emplace_back(t.exitPrice.raw(), t.pnl.raw());
+  }
+  // 0.99 x 98 %, 1 % and 1 %. The fees are 0.04 % of 1234.99 and 0.02 % of
+  // 1480.8, which leaves a balance of 10.199844 and 20 millions bought for 246.8.
+  // 10.199844 + 0.2 P - 246.8 < 0.2 P x 0.004 below 1187.75, P in raws.
+  EXPECT_EQ(closed, (std::vector<std::pair<int64_t, int64_t>>{
+                        {1234, 97'020'000}, {1234, 990'000}, {1234, 990'000}, {1187, -940'000'000}}));
+  EXPECT_EQ(rig.stats.liquidations, 1u);
+  // 10.199844 - 9.4 - 0.04 % of 237.4
+  EXPECT_EQ(rig.account().equity().raw(), 70'488'400);
 }
 
 TEST(BacktestRunAccount, WhatIsOpenedAfterAClosingIsClosedFurtherOnTheWay)

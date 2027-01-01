@@ -1716,6 +1716,23 @@ TEST(BacktestAmountBounds, TheLastUnitOfATrade)
               {"backtest: the drawdown does not fit"});
 }
 
+// No number of the last trade passes 2.3e10, and the drawdown is made of five.
+TEST(BacktestAmountBounds, ADrawdownOfFiveNumbersThatFitApart)
+{
+  BacktestConfig config = rateFee(0.0, 0.5);
+  config.makerFeeRate = 0.0;
+  Books b(config);
+  b.make(Side::BUY, 10.0, 2.3 * BN, BTC);
+  b.make(Side::SELL, 10.0, 4.6 * BN, BTC);  // the peak, 2.3e10
+  b.funding(-46 * BN);                      // leaves -2.3e10
+  b.buy(10.0, 4.6 * BN);                    // a fee of 2.3e10, paid when it is closed
+  // -2.3e10 - 2.3e10 - 2.3e10 - 1.15e10 = -8.05e10, which is 10.35e10 below the
+  // peak.
+  expectNamed(overflowOf([&]
+                         { b.sell(10.0, 2.3 * BN); }),
+              {"backtest: the drawdown does not fit"});
+}
+
 // The exact checks begin at 2^60 units of a total. The numbers are brought back
 // to a few units at the end, where a double shows each of them.
 TEST(BacktestAmountBounds, TotalsAroundTheExactChecks)
@@ -1834,6 +1851,19 @@ TEST(BacktestAmountBounds, TheTwoPartsOfAFlipPayItsWholeFee)
       EXPECT_EQ(got.closed + got.opened, fee)
           << got.closed << " and " << got.opened << (side == Side::BUY ? ", a long" : ", a short");
     }
+  }
+}
+
+TEST(BacktestAmountBounds, ATradeThatClosesNothingPaysNoFee)
+{
+  for (const bool isLong : {true, false})
+  {
+    SCOPED_TRACE(isLong ? "a long" : "a short");
+    Books b(fixedFee(0.0, 1.0));
+    b.fill(isLong ? Side::BUY : Side::SELL, 1.0, 1.0);
+    b.fill(isLong ? Side::SELL : Side::BUY, 0.0, 1.0);
+    ASSERT_EQ(b.result.trades().size(), 1u);
+    EXPECT_EQ(b.result.trades().front().fee.raw(), 0);
   }
 }
 
