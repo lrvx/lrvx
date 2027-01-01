@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "lrvx/indicator/aroon.h"
 #include "lrvx/indicator/atr.h"
 #include "lrvx/indicator/autocorrelation.h"
 #include "lrvx/indicator/bollinger.h"
@@ -81,6 +82,7 @@ inline const std::map<std::string, std::vector<double>> kCases = {
     {"cci", {20}},
     {"chop", {14}},
     {"stochastic", {14, 3}},
+    {"aroon", {25}},
     {"parkinson_vol", {20}},
     {"rogers_satchell_vol", {20}},
     {"correlation", {20}},
@@ -186,6 +188,10 @@ std::vector<double> outputsOf(const T& ind)
   else if constexpr (std::is_same_v<T, Stochastic>)
   {
     return {ind.value(), ind.dValue()};
+  }
+  else if constexpr (std::is_same_v<T, Aroon>)
+  {
+    return {ind.value(), ind.upValue(), ind.downValue()};
   }
   else
   {

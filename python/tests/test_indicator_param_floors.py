@@ -49,6 +49,7 @@ ROWS = {
     "cci": (lrvx.CCI, [1], lambda a: lrvx.cci(H, L, C, a[0])),
     "chop": (lrvx.CHOP, [2], lambda a: lrvx.chop(H, L, C, a[0])),
     "stochastic": (lrvx.Stochastic, [1, 1], lambda a: lrvx.stochastic(H, L, C, a[0], a[1])),
+    "aroon": (lrvx.Aroon, [1], lambda a: lrvx.aroon(H, L, a[0])),
     "parkinson_vol": (lrvx.ParkinsonVol, [1], lambda a: lrvx.parkinson_vol(H, L, a[0])),
     "rogers_satchell_vol": (lrvx.RogersSatchellVol, [1],
                             lambda a: lrvx.rogers_satchell_vol(O, H, L, C, a[0])),
