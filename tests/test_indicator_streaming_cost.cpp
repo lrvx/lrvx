@@ -30,9 +30,11 @@
 #include "lrvx/indicator/cmo.h"
 #include "lrvx/indicator/correlation.h"
 #include "lrvx/indicator/dema.h"
+#include "lrvx/indicator/donchian.h"
 #include "lrvx/indicator/ema.h"
 #include "lrvx/indicator/hma.h"
 #include "lrvx/indicator/kama.h"
+#include "lrvx/indicator/keltner.h"
 #include "lrvx/indicator/kurtosis.h"
 #include "lrvx/indicator/macd.h"
 #include "lrvx/indicator/parkinson_vol.h"
@@ -343,8 +345,12 @@ TEST(IndicatorStreamingCost, NoAllocationPerUpdate)
                     { return CHOP(14); });
   checkNoAllocation("Stochastic", []
                     { return Stochastic(14, 3); });
+  checkNoAllocation("Keltner", []
+                    { return Keltner(20, 10, 2.0); });
   checkNoAllocation("Aroon", []
                     { return Aroon(25); });
+  checkNoAllocation("Donchian", []
+                    { return Donchian(20); });
   checkNoAllocation("ParkinsonVol", []
                     { return ParkinsonVol(20); });
   checkNoAllocation("RogersSatchellVol", []

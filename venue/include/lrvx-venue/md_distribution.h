@@ -88,6 +88,7 @@
 #include "lrvx-venue/metrics.h"
 #include "lrvx-venue/session_registry.h"
 #include "lrvx-venue/socket_acceptor.h"
+#include "lrvx-venue/symbol_scales.h"
 
 #include "lrvx/net/socket.h"
 #include "lrvx/util/transport.h"
@@ -129,13 +130,14 @@ class MdDistributionServer
  public:
   using EncoderFactory = std::function<std::unique_ptr<MdEncoder>()>;
 
-  explicit MdDistributionServer(MdCounters* counters = nullptr, MdDistributionConfig cfg = {})
-      : counters_(counters), cfg_(cfg)
+  explicit MdDistributionServer(SymbolScales scales, MdCounters* counters = nullptr,
+                                MdDistributionConfig cfg = {})
+      : scales_(std::move(scales)), counters_(counters), cfg_(cfg)
   {
     encodings_[SbeMdEncoder::kLeadByte] = []
     { return std::unique_ptr<MdEncoder>(new SbeMdEncoder()); };
     encodings_[FixMdEncoder::kLeadByte] = [this]
-    { return std::unique_ptr<MdEncoder>(new FixMdEncoder(fixCfg_)); };
+    { return std::unique_ptr<MdEncoder>(new FixMdEncoder(scales_, fixCfg_)); };
   }
 
   ~MdDistributionServer() { stop(); }
@@ -684,6 +686,7 @@ class MdDistributionServer
     return true;
   }
 
+  const SymbolScales scales_;
   MdCounters* counters_;
   MdDistributionConfig cfg_;
   FixMdConfig fixCfg_;

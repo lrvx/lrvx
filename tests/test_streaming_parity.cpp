@@ -24,9 +24,11 @@
 #include "lrvx/indicator/cmo.h"
 #include "lrvx/indicator/correlation.h"
 #include "lrvx/indicator/dema.h"
+#include "lrvx/indicator/donchian.h"
 #include "lrvx/indicator/ema.h"
 #include "lrvx/indicator/hma.h"
 #include "lrvx/indicator/kama.h"
+#include "lrvx/indicator/keltner.h"
 #include "lrvx/indicator/kurtosis.h"
 #include "lrvx/indicator/macd.h"
 #include "lrvx/indicator/parkinson_vol.h"
@@ -267,6 +269,25 @@ TEST(StreamingParity, Stochastic)
   }
 }
 
+// Keltner (multi-output)
+TEST(StreamingParity, Keltner)
+{
+  for (const auto& bars : {randomHlc(kLen, 42), withNaNs(randomHlc(kLen, 42), 9)})
+  {
+    Keltner a(20, 10, 2.0);
+    auto r = a.compute(std::span<const double>(bars.high), std::span<const double>(bars.low), std::span<const double>(bars.close));
+    Keltner stream(20, 10, 2.0);
+    feedTwice(stream, bars.high.size(), [&](size_t i)
+              {
+              stream.update(bars.high[i], bars.low[i], bars.close[i]);
+              expectSame(stream.value(), r.middle[i], "Keltner.value", i);
+              expectSame(stream.upperValue(), r.upper[i], "Keltner.upper", i);
+              expectSame(stream.middleValue(), r.middle[i], "Keltner.middle", i);
+              expectSame(stream.lowerValue(), r.lower[i], "Keltner.lower", i);
+              EXPECT_EQ(stream.ready(), std::isfinite(r.middle[i])); });
+  }
+}
+
 // ---- High/Low only -------------------------------------------------------
 
 // Aroon (multi-output high/low)
@@ -285,6 +306,25 @@ TEST(StreamingParity, Aroon)
               expectSame(stream.downValue(), r.down[i], "Aroon.down", i);
               expectSame(stream.oscillatorValue(), r.oscillator[i], "Aroon.oscillator", i);
               EXPECT_EQ(stream.ready(), std::isfinite(r.oscillator[i])); });
+  }
+}
+
+// Donchian (multi-output)
+TEST(StreamingParity, Donchian)
+{
+  for (const auto& bars : {randomHlc(kLen, 42), withNaNs(randomHlc(kLen, 42), 9)})
+  {
+    Donchian a(20);
+    auto r = a.compute(std::span<const double>(bars.high), std::span<const double>(bars.low));
+    Donchian stream(20);
+    feedTwice(stream, bars.high.size(), [&](size_t i)
+              {
+              stream.update(bars.high[i], bars.low[i]);
+              expectSame(stream.value(), r.middle[i], "Donchian.value", i);
+              expectSame(stream.upperValue(), r.upper[i], "Donchian.upper", i);
+              expectSame(stream.middleValue(), r.middle[i], "Donchian.middle", i);
+              expectSame(stream.lowerValue(), r.lower[i], "Donchian.lower", i);
+              EXPECT_EQ(stream.ready(), std::isfinite(r.middle[i])); });
   }
 }
 
@@ -393,7 +433,7 @@ TEST(StreamingParity, CoversEveryRegistryRow)
       "EMA", "SMA", "RMA", "RSI", "KAMA",
       "DEMA", "TEMA", "WMA", "HMA", "Slope", "Skewness", "Kurtosis", "ROC", "CMO",
       "RollingZScore", "ShannonEntropy", "AutoCorrelation",
-      "ATR", "CCI", "CHOP", "Stochastic", "Aroon", "ParkinsonVol", "RogersSatchellVol",
+      "ATR", "CCI", "CHOP", "Stochastic", "Keltner", "Aroon", "Donchian", "ParkinsonVol", "RogersSatchellVol",
       "Correlation", "MACD", "Bollinger", "Highest", "Lowest"};
   std::vector<std::string> registry;
 #define LRVX_INDICATOR(Cls, name, Kind, Args) registry.emplace_back(#Cls);

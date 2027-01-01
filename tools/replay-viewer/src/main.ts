@@ -1,5 +1,6 @@
 // Entry point: wires drop-zone -> parsers -> store -> views.
 
+import { collectEntry } from './collect-entry.ts';
 import { parseLrvxDirectory } from './parsers/lrvx.ts';
 import { parseLrvxrunDirectory } from './parsers/lrvxrun.ts';
 import { Store, readBookmark, writeBookmark } from './state.ts';
@@ -37,30 +38,33 @@ async function loadFiles(files: File[]) {
     groups.set(dir, arr);
   }
   const messages: string[] = [];
+  const errors: string[] = [];
   for (const [dirName, group] of groups) {
-    const m = group.find((f) => f.name === 'manifest.json');
-    if (m) {
-      const json = JSON.parse(await m.text());
-      if (Array.isArray(json.segments) && json.segments.some((s: { record_kind?: string }) => s.record_kind)) {
-        const run = await parseLrvxrunDirectory(group);
-        store.setRun(run);
-        messages.push(
-          `${dirName || '.lrvxrun'}: ${run.signals.length} signals, ${run.orders.length} orders, ${run.fills.length} fills`,
-        );
-        continue;
-      }
-      if (Array.isArray(json.segments)) {
-        const tape = await parseLrvxDirectory(group);
-        store.setTape(tape.events);
-        store.setSymbols(tape.symbols);
-        messages.push(`${dirName || '.lrvx'}: ${tape.events.length} events`);
-        continue;
-      }
-    }
-    // No manifest. Treat the group as a legacy bare-segment .lrvx
-    // directory if any candidate file starts with the segment sentinel,
-    // which spells FLOX for compatibility with existing tapes.
+    // A folder that cannot be read, or that has a segment missing, is
+    // reported in the status line. The other folders still load.
     try {
+      const m = group.find((f) => f.name === 'manifest.json');
+      if (m) {
+        const json = JSON.parse(await m.text());
+        if (Array.isArray(json.segments) && json.segments.some((s: { record_kind?: string }) => s.record_kind)) {
+          const run = await parseLrvxrunDirectory(group);
+          store.setRun(run);
+          messages.push(
+            `${dirName || '.lrvxrun'}: ${run.signals.length} signals, ${run.orders.length} orders, ${run.fills.length} fills`,
+          );
+          continue;
+        }
+        if (Array.isArray(json.segments)) {
+          const tape = await parseLrvxDirectory(group);
+          store.setTape(tape.events);
+          store.setSymbols(tape.symbols);
+          messages.push(`${dirName || '.lrvx'}: ${tape.events.length} events`);
+          continue;
+        }
+      }
+      // No manifest. Treat the group as a legacy bare-segment .lrvx
+      // directory if any candidate file starts with the segment sentinel,
+      // which spells FLOX for compatibility with existing tapes.
       const tape = await parseLrvxDirectory(group);
       if (tape.events.length > 0) {
         store.setTape(tape.events);
@@ -68,14 +72,16 @@ async function loadFiles(files: File[]) {
         messages.push(`${dirName || 'tape'}: ${tape.events.length} events`);
       }
     } catch (err) {
-      messages.push(`${dirName}: parse error: ${(err as Error).message}`);
+      errors.push(`${dirName || 'dropped files'}: ${(err as Error).message}`);
     }
   }
   if (messages.length === 0) {
-    showStatus('No lrvx artifacts recognized. Drop a .lrvx or .lrvxrun directory.');
+    showStatus(errors.length > 0
+      ? 'not loaded · ' + errors.join(' · ')
+      : 'No lrvx artifacts recognized. Drop a .lrvx or .lrvxrun directory.');
     return;
   }
-  showStatus('loaded · ' + messages.join(' · '));
+  showStatus(['loaded', ...messages, ...errors.map((e) => `not loaded: ${e}`)].join(' · '));
   // Apply URL bookmark cursor if present.
   const bookmark = readBookmark();
   const s = store.get();
@@ -114,20 +120,6 @@ dropzone.addEventListener('drop', async (e) => {
   }
   if (files.length > 0) await loadFiles(files);
 });
-
-async function collectEntry(entry: FileSystemEntry, prefix: string, out: File[]): Promise<void> {
-  if (entry.isFile) {
-    const file = await new Promise<File>((res, rej) => (entry as FileSystemFileEntry).file(res, rej));
-    Object.defineProperty(file, 'webkitRelativePath', { value: prefix + file.name, configurable: true });
-    out.push(file);
-  } else if (entry.isDirectory) {
-    const reader = (entry as FileSystemDirectoryEntry).createReader();
-    const entries: FileSystemEntry[] = await new Promise((res, rej) => reader.readEntries(res, rej));
-    for (const child of entries) {
-      await collectEntry(child, prefix + entry.name + '/', out);
-    }
-  }
-}
 
 filepicker.addEventListener('change', async () => {
   if (filepicker.files) await loadFiles(Array.from(filepicker.files));

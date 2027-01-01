@@ -747,6 +747,10 @@ jobs:
       # in CMakeLists.txt.
       VCPKG_PACKAGES: 'lz4:x64-windows benchmark:x64-windows'
       SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      # Unlike ccache, sccache cannot drop what a run did not use, only the
+      # oldest entries past this size. The default is 10 GiB, and two sets of
+      # caches then no longer fit the 10 GB GitHub gives the repository.
+      SCCACHE_CACHE_SIZE: 500M
 
     steps:
     - uses: actions/checkout@v5
@@ -950,6 +954,8 @@ jobs:
       VCPKG_PIN: 'c76c06644034521fb761a39f8f52d8e87d1103d5'
       VCPKG_PACKAGES: 'lz4:x64-windows benchmark:x64-windows'
       SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      # See windows-msvc.
+      SCCACHE_CACHE_SIZE: 500M
 
     steps:
     - uses: actions/checkout@v5
@@ -1547,8 +1553,9 @@ jobs:
     needs: [format-check]
     if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
-    # Observed: ~9 min on a cold cache.
-    timeout-minutes: 20
+    # Observed: 19-20 min on a cold cache, which is also what a change to the
+    # venue's headers gets.
+    timeout-minutes: 30
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       # Same reason as venue-optional: apt-get gives the compiler a fresh

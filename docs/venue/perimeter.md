@@ -305,7 +305,7 @@ a second time. `FixSessionSidecar` therefore keeps them only across a clean
 stop:
 
 ```cpp
-FixSessionHost host;
+FixSessionHost host{scales};  // what a decimal means, see below
 SessionRegistry registry;
 FixSessionSidecar sidecar(journalPath, host, registry);  // outlives the shard
 
@@ -406,6 +406,15 @@ Round-trip tests pin every field, because a dropped field here changes
 behaviour: a `reduceOnly` flag lost on the wire turns a risk-reducing order
 into one that can open a position.
 
+`FixCodec` and `RestJson` carry decimals. Both take the venue's `SymbolScales`
+first and read and write every price and quantity at the scale of its instrument
+([Per-symbol scale](clearing.md#per-symbol-scale)). A value with more digits than
+the instrument carries is refused, never rounded; zeros past the last digit are
+fine. Once any instrument has a scale of its own, a FIX `D` or `G` without
+`Symbol` (55) is refused, since its numbers have no meaning. On the way out every
+`ExecutionReport` names its instrument in 55. The SBE codecs carry raws at the
+scale of the instrument.
+
 ## Hostile input
 
 The perimeter is fuzzed, and the rules are explicit:
@@ -468,10 +477,13 @@ the equivalent command (`ListInstrument`, `SetBands`, `SetTriggerRef`,
 `AdminCmd` halt/resume)
 to its command sink, which the deployment wires into the journaled stream --
 on restart, `InstrumentRegistry::apply` replays those records, driven by
-`SequencedShard::setRegistry(&reg)` (set before `start()`). There is no
-separate configuration store. The shard writes the registry on its consumer
-thread, so serve this api from that thread. See
-[Runtime and recovery](runtime.md).
+`SequencedShard::setRegistry(&reg)` (set before `start()`). Prices and
+quantities in a command are decimals at the scale of the instrument, and one with
+more digits than it carries answers `bad_field`. The scale itself is startup
+configuration: the registry is built with the venue's `SymbolScales`, and
+`listInstrument` has no field for it. There is no separate configuration store.
+The shard writes the registry on its consumer thread, so serve this api from
+that thread. See [Runtime and recovery](runtime.md).
 
 Three of the verbs act on an ACCOUNT rather than on the instrument, and each
 forwards a record that was already journaled, snapshotted and replayed and had
@@ -508,9 +520,10 @@ flag has to be spelled out rather than inferred. Half a band used to answer
 `ok` and write a zero over the other half, which removes the collar an operator
 believed was in place, and two handlers next to each other guessed opposite
 defaults for a missing flag. A value that does not parse, is not finite, does
-not fit the fixed-point range, or is not zero but rounds to zero there answers
-`bad_field`: a zero limit means no limit, and a zero `qty` in
-`forceClosePosition` the whole position. So does a limit below zero. An
+not fit the fixed-point range, or has digits finer than the instrument carries
+answers `bad_field`; nothing is rounded, because the smallest value would become
+zero, and a zero limit means no limit, a zero `qty` in `forceClosePosition` the
+whole position. A limit below zero answers `bad_field` too. An
 inverted band answers `bad_band`. None of them reaches the registry. The REST
 codec states the same rule for order entry.
 

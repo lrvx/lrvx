@@ -81,7 +81,8 @@ model and for why the venue and the backtest keep separate margin models.
 **Per-symbol scale.** A symbol whose price or supply range does not fit the
 default 1e8 scale in int64 (a meme coin with a 1e14 supply) sets its own
 `priceScale`/`qtyScale` in `SymbolConfig`. Money still settles at the fixed
-1e-8 scale. See [Clearing](clearing.md#per-symbol-scale).
+1e-8 scale. The codecs, the control panel and FIX market data take the same
+scales in one table. See [Clearing](clearing.md#per-symbol-scale).
 
 ## Verification
 

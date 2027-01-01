@@ -187,6 +187,7 @@ void MatchingEngine<Book>::processTriggers()
       }
       continue;
     }
+    settlePeak(*agg);
     // Reserve buying power now that the stop is a live aggressor -- else an
     // underfunded triggered stop would settle via unchecked debit and create
     // value (buyer receives base it can't pay for).
@@ -210,15 +211,7 @@ void MatchingEngine<Book>::processTriggers()
     }
     else if (out.residualRests)
     {
-      RestingOrder rro{agg->id, agg->accountId, agg->price, out.leaves, agg->side};
-      rro.clientOrderId = agg->clientOrderId;
-      rro.reduceOnly = agg->reduceOnly;
-      // The triggered stop crossed as an aggressor before its residual
-      // rests -- out.filled is what it filled of itself. Stamped onto the
-      // RestingOrder for the same reason as validate.inl's residualRests
-      // branch: a later report on this order must not start its cumQty over
-      // at 0.
-      rro.cumQty = out.filled;
+      RestingOrder rro = asResting(*agg, agg->price, out.leaves, out.filled);
       // The open-order cap is about what rests, so it holds back the residual
       // and not the stop: that has traded what it could already.
       if (const RejectReason why = atOpenOrderCap(agg->accountId) ? RejectReason::TooManyOpenOrders
@@ -245,6 +238,7 @@ void MatchingEngine<Book>::processTriggers()
       else
       {
         trackResting(agg->id, agg->accountId, agg->stp, agg->session);
+        releaseAboveRestingPrice(agg->id);
         sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price,
                             out.leaves + lastLook_.heldQtyFor(agg->id), true, rro.leaves,
                             agg->accountId, agg->clientOrderId, out.filled});
@@ -692,16 +686,7 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
   Quantity shown{};  // nothing, unless a part of it stands in the book
   if (out.residualRests)
   {
-    RestingOrder ro{re.id, re.accountId, re.price, out.leaves, re.side};
-    ro.clientOrderId = re.clientOrderId;
-    ro.reduceOnly = re.reduceOnly;
-    ro.postOnly = re.postOnly;
-    ro.cumQty = filled;
-    ro.lastLook = re.lastLook && cfg_.lastLookWindowNs.count() > 0;
-    if (re.visibleQuantity.raw() > 0)
-    {
-      showPeak(ro, re.visibleQuantity);
-    }
+    RestingOrder ro = asResting(re, re.price, out.leaves, filled);
     shown = ro.leaves;
     if (restOnBook(re.side, ro) != RejectReason::None)
     {
@@ -716,6 +701,7 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
       return;
     }
     trackResting(re.id, re.accountId, re.stp, re.session);
+    releaseAboveRestingPrice(re.id);
   }
   // What the re-cross left in a last-look hold has not traded and is still the
   // owner's, like on every other report (engine::LastLook::onFill).

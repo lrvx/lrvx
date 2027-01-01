@@ -369,12 +369,14 @@ MUTATIONS: list[Mutation] = [
       else
       {
         trackResting(agg->id, agg->accountId, agg->stp, agg->session);
+        releaseAboveRestingPrice(agg->id);
         sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price,
                             out.leaves + lastLook_.heldQtyFor(agg->id), true, rro.leaves,
                             agg->accountId, agg->clientOrderId, out.filled});
       }""",
         new="""      (void)restOnBook(agg->side, rro);
       trackResting(agg->id, agg->accountId, agg->stp, agg->session);
+      releaseAboveRestingPrice(agg->id);
       sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price,
                           out.leaves + lastLook_.heldQtyFor(agg->id), true, rro.leaves,
                           agg->accountId, agg->clientOrderId, out.filled});""",
@@ -403,16 +405,12 @@ MUTATIONS: list[Mutation] = [
         why="a peg target computed from a touch that ran past the band is a price with no "
             "level; the reprice reports OrderModified for an order the book dropped",
         file=PEGS,
-        old="""    if (restOnBook(nr.side, nr) != RejectReason::None)
-    {
-      releaseReservation(id);
-      forgetOrder(id);
-      pegs_.erase(id);
-      sink_(OrderCanceled{id, cfg_.id, CancelReason::BookRefused, nr.accountId, nr.clientOrderId,
-                          nr.leaves + nr.hidden, nr.cumQty});
-      continue;
-    }""",
-        new="    (void)restOnBook(nr.side, nr);",
+        old="""  if (restOnBook(o.side, o) != RejectReason::None)
+  {
+    dropPeg(o, CancelReason::BookRefused);
+    return;
+  }""",
+        new="  (void)restOnBook(o.side, o);",
     ),
     Mutation(
         name="last-look-maker-restore-ignores-the-refusal",

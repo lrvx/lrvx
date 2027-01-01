@@ -620,7 +620,7 @@ TEST(VenueConditionalLifecycle, ProtectionTrippedByAFiringStopTakesWhatIsLeftOfI
   EXPECT_EQ(d.print(50), (Lines{"triggered 31/2 at 50",
                                 "canceled 31/2/1031 MarketResidual, leaves 1, filled 0"}));
   EXPECT_EQ(d.eng.positionQty(OWNER), qty(-2).raw());
-  EXPECT_EQ(d.reserved(), 2 * 9.3);
+  EXPECT_EQ(d.reserved(), 2 * 9.4);
 }
 
 // The protection acts once the command is through: a stop that the tripping trade
@@ -1335,6 +1335,251 @@ TEST(VenueConditionalLifecycle, AFiredStopThatTradedAPartRestsUntilItsDeadline)
                                 "canceled 8/1/1008 OcoTriggered, leaves 1, filled 0"}));
   EXPECT_EQ(d.waitUntil(DEADLINE), Lines{"canceled 7/1/1007 Expired, leaves 2, filled 1"});
   expectTheIdIsFree(d);
+}
+
+// A sell stop for three that fires with nobody to trade with, and rests at 93.
+NewOrder soldLater(OrderType type)
+{
+  return stop(type, 7, Side::SELL, 3, type == OrderType::TAKE_PROFIT_LIMIT ? 104 : 95, OWNER, 93);
+}
+
+// What the venue answers once `o` rests: as the stop it is, or sent at the same
+// moment as the limit order it turns into.
+enum class Sent
+{
+  AsAStop,
+  Directly,
+};
+
+template <class Book>
+void putToRest(Desk<Book>& d, NewOrder o, Sent how)
+{
+  const double at = o.type == OrderType::TAKE_PROFIT_LIMIT ? 104 : 95;
+  d.print(100);
+  Lines all;
+  if (how == Sent::AsAStop)
+  {
+    d.send(o);
+    all = linesAbout(d.print(at), o.id);
+    ASSERT_EQ(all.size(), 2u);
+    all.erase(all.begin());  // the trigger
+  }
+  else
+  {
+    d.print(at);
+    o.type = OrderType::LIMIT;
+    o.triggerPrice = Price{};
+    all = d.send(o);
+  }
+  ASSERT_EQ(all, Lines{"accepted 7/1/1007 sell 3 @ 93 resting, filled 0"});
+}
+
+ModifyOrder amendedTo(double price, double size = 3)
+{
+  ModifyOrder m;
+  m.id = 7;
+  m.symbol = SYM;
+  m.newPrice = px(price);
+  m.newQty = qty(size);
+  m.accountId = OWNER;
+  return m;
+}
+
+TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopThatRestsKeepsItsLastLook)
+{
+  for (OrderType type : LIMIT_STOPS)
+  {
+    SCOPED_TRACE(nameOf(type));
+    Desk<TypeParam> d(withLastLook(spot()));
+    putToRest(d, lastLook(soldLater(type)), Sent::AsAStop);
+    EXPECT_EQ(d.send(limit(9, Side::BUY, 93, 1, MARKET)),
+              Lines{"held 1: 1 @ 93, maker 7/1 shows 2, taker 9/3/1009 buy, filled 0"});
+    // And after a refusal it asks again.
+    d.send(LastLookDecision{1, SYM, false, {}, OWNER});
+    d.send(cancel(9));
+    EXPECT_EQ(linesAbout(d.send(limit(11, Side::BUY, 93, 2, TAKER)), 7),
+              Lines{"held 2: 2 @ 93, maker 7/1 shows 1, taker 11/4/1011 buy, filled 0"});
+  }
+}
+
+TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopAsksNobodyWhereLastLookIsOff)
+{
+  for (OrderType type : LIMIT_STOPS)
+  {
+    SCOPED_TRACE(nameOf(type));
+    Desk<TypeParam> d(spot());
+    putToRest(d, lastLook(soldLater(type)), Sent::AsAStop);
+    EXPECT_EQ(linesAbout(d.send(limit(9, Side::BUY, 93, 1, MARKET)), 7),
+              (Lines{"trade 3: 1 @ 93, maker 7/1, taker 9/3 buy",
+                     "executed 7/1/1007 1 @ 93 maker, leaves 2, shown 2, filled 1"}));
+  }
+}
+
+TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopThatRestsNeverTakesIfItWasPostOnly)
+{
+  for (OrderType type : LIMIT_STOPS)
+  {
+    for (bool flag : {false, true})
+    {
+      SCOPED_TRACE(std::string(nameOf(type)) + (flag ? ", the flag" : ", the time in force"));
+      Desk<TypeParam> d(spot());
+      NewOrder o = soldLater(type);
+      (flag ? (void)(o.postOnly = true) : (void)(o.tif = TimeInForce::POST_ONLY));
+      putToRest(d, o, Sent::AsAStop);
+      d.send(limit(9, Side::BUY, 90, 1, MARKET));
+      for (const std::string& l : d.send(amendedTo(90)))
+      {
+        EXPECT_EQ(l.find("trade"), std::string::npos) << l;
+      }
+    }
+  }
+}
+
+TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopThatRestsShowsOnlyItsPeak)
+{
+  for (OrderType type : LIMIT_STOPS)
+  {
+    SCOPED_TRACE(nameOf(type));
+    Desk<TypeParam> d(spot());
+    NewOrder o = soldLater(type);
+    o.visibleQuantity = qty(1);
+    putToRest(d, o, Sent::AsAStop);
+    EXPECT_EQ(linesAbout(d.send(limit(9, Side::BUY, 93, 0.5, MARKET)), 7),
+              (Lines{"trade 3: 0.5 @ 93, maker 7/1, taker 9/3 buy",
+                     "executed 7/1/1007 0.5 @ 93 maker, leaves 2.5, shown 0.5, filled 0.5"}));
+  }
+}
+
+// A peak that covers the whole order is no peak: the order hides nothing, and
+// nothing of what an amend adds to it.
+TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopThatShowedAllOfItselfShowsWhatAnAmendAdds)
+{
+  for (OrderType type : LIMIT_STOPS)
+  {
+    SCOPED_TRACE(nameOf(type));
+    Desk<TypeParam> d(spot());
+    NewOrder o = soldLater(type);
+    o.visibleQuantity = qty(3);
+    putToRest(d, o, Sent::AsAStop);
+    d.send(amendedTo(93, 10));
+    EXPECT_EQ(linesAbout(d.send(limit(9, Side::BUY, 93, 1, MARKET)), 7),
+              (Lines{"trade 3: 1 @ 93, maker 7/1, taker 9/3 buy",
+                     "executed 7/1/1007 1 @ 93 maker, leaves 9, shown 9, filled 1"}));
+  }
+}
+
+// The position cuts the order to one before its peak of two is looked at.
+TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopCutToItsPositionBelowItsPeakHidesNothing)
+{
+  for (OrderType type : LIMIT_STOPS)
+  {
+    SCOPED_TRACE(nameOf(type));
+    Desk<TypeParam> d(perp());
+    d.send(limit(70, Side::SELL, 99, 1, TAKER));
+    d.send(limit(71, Side::BUY, 99, 1, OWNER));
+    d.print(100);
+    NewOrder o = soldLater(type);
+    o.reduceOnly = true;
+    o.visibleQuantity = qty(2);
+    d.send(o);
+    const Lines fired = linesAbout(d.print(type == OrderType::TAKE_PROFIT_LIMIT ? 104 : 95), 7);
+    ASSERT_EQ(fired.size(), 2u);
+    ASSERT_EQ(fired[1], "accepted 7/1/1007 sell 1 @ 93 resting, filled 0");
+    d.send(limit(72, Side::SELL, 92, 9, TAKER));
+    d.send(limit(73, Side::BUY, 92, 9, OWNER));
+    d.send(amendedTo(91, 8));
+    const Lines traded = linesAbout(d.send(limit(9, Side::BUY, 91, 1, MARKET)), 7);
+    ASSERT_EQ(traded.size(), 2u);
+    EXPECT_EQ(traded[1], "executed 7/1/1007 1 @ 91 maker, leaves 7, shown 7, filled 1");
+  }
+}
+
+// The public feed publishes this number.
+TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopThatRestsIsAnnouncedAtItsPeak)
+{
+  for (OrderType type : LIMIT_STOPS)
+  {
+    SCOPED_TRACE(nameOf(type));
+    std::vector<Quantity> shown;
+    MatchingEngine<TypeParam> eng(
+        spot(),
+        [&](const OutboundEvent& e)
+        {
+          const auto* a = std::get_if<OrderAccepted>(&e);
+          if (a != nullptr && a->id == 7 && a->restingOnBook)
+          {
+            shown.push_back(a->displayQty);
+          }
+        },
+        emptyBook<TypeParam>());
+    const auto print = [&](double price, OrderId id)
+    {
+      eng.submit(InboundCommand{limit(id, Side::SELL, price, 1, MARKET)});
+      eng.submit(InboundCommand{limit(id + 1, Side::BUY, price, 1, TAKER)});
+    };
+    print(100, 500);
+    NewOrder o = soldLater(type);
+    o.visibleQuantity = qty(1);
+    eng.submit(InboundCommand{o});
+    shown.clear();
+    print(type == OrderType::TAKE_PROFIT_LIMIT ? 104 : 95, 502);
+    EXPECT_EQ(shown, std::vector<Quantity>{qty(1)});
+  }
+}
+
+TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopThatRestsNeverTradesWithItsOwner)
+{
+  for (OrderType type : LIMIT_STOPS)
+  {
+    SCOPED_TRACE(nameOf(type));
+    Desk<TypeParam> d(spot());
+    NewOrder o = soldLater(type);
+    o.stp = STPMode::CancelNewest;
+    putToRest(d, o, Sent::AsAStop);
+    d.send(limit(9, Side::BUY, 90, 1, OWNER));
+    EXPECT_EQ(d.send(amendedTo(90)),
+              Lines{"canceled 7/1/1007 SelfTradePrevention, leaves 3, filled 0"});
+  }
+}
+
+// Whatever it was sent with, it rests as the order that came in by the front
+// door does: everything that happens to it from here on reads the same.
+TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopRestsAsTheSameOrderSentDirectly)
+{
+  for (OrderType type : LIMIT_STOPS)
+  {
+    for (unsigned with = 0; with < 32; ++with)
+    {
+      SCOPED_TRACE(std::string(nameOf(type)) + ", sent with " + std::to_string(with));
+      std::vector<Lines> seen[2];
+      for (Sent how : {Sent::AsAStop, Sent::Directly})
+      {
+        Desk<TypeParam> d(withLastLook(perp()));
+        d.send(limit(70, Side::SELL, 99, 5, TAKER));
+        d.send(limit(71, Side::BUY, 99, 5, OWNER));  // what a reduce-only order reduces
+        NewOrder o = soldLater(type);
+        o.lastLook = (with & 1) != 0;
+        o.postOnly = (with & 2) != 0;
+        o.reduceOnly = (with & 4) != 0;
+        o.visibleQuantity = (with & 8) != 0 ? qty(1) : (with & 16) != 0 ? qty(3)
+                                                                        : Quantity{};
+        putToRest(d, o, how);
+        if (this->HasFatalFailure())
+        {
+          return;
+        }
+        std::vector<Lines>& out = seen[how == Sent::Directly];
+        out.push_back(d.send(limit(9, Side::BUY, 93, 1.5, MARKET)));
+        out.push_back(d.send(LastLookDecision{1, SYM, false, {}, OWNER}));
+        out.push_back(d.send(cancel(9)));
+        out.push_back(d.send(limit(10, Side::BUY, 90, 1, MARKET)));
+        out.push_back(d.send(amendedTo(90)));
+        out.push_back(d.send(limit(11, Side::SELL, 92, 4, OWNER)));
+        out.push_back(d.send(limit(12, Side::BUY, 94, 9, MARKET)));
+      }
+      EXPECT_EQ(seen[0], seen[1]);
+    }
+  }
 }
 
 // The bid the peg followed is still there when the order that has its id now is

@@ -74,7 +74,7 @@ std::unordered_map<int, std::string> fields(const std::string& msg)
 GatewaySession::Decoder fixDecoder()
 {
   return [](const uint8_t* p, size_t n)
-  { return FixCodec::decode(std::string(reinterpret_cast<const char*>(p), n)); };
+  { return FixCodec::decode(SymbolScales{}, std::string(reinterpret_cast<const char*>(p), n)); };
 }
 
 // What a gateway puts on the wire for a session-level refusal: the reject
@@ -84,7 +84,7 @@ std::unordered_map<int, std::string> wireReject(const RejectEcho& echo, SessionR
 {
   const OutboundEvent ev{OrderRejected{echo.id, echo.symbol, toRejectReason(reason), account,
                                        echo.clientOrderId}};
-  return fields(FixCodec::encode(ev, /*seq=*/1, "VENUE", "CLIENT", "20260921-00:00:00.000",
+  return fields(FixCodec::encode(SymbolScales{}, ev, /*seq=*/1, "VENUE", "CLIENT", "20260921-00:00:00.000",
                                  /*possDup=*/false, /*origSendingTime=*/{}, text));
 }
 
@@ -340,14 +340,14 @@ TEST(SessionPerimeter, TheWireRefusalCarriesTheWaitThroughTheGateway)
                                   std::vector<uint8_t>& out)
                  {
                    const std::string m =
-                       FixCodec::encode(e, seq, sender, target, "20260921-00:00:00.000");
+                       FixCodec::encode(SymbolScales{}, e, seq, sender, target, "20260921-00:00:00.000");
                    out.assign(m.begin(), m.end());
                    return !m.empty();
                  });
   gw.setRejectEncoder([sender, target](const OutboundEvent& e, std::string_view text, uint64_t seq,
                                        int64_t, std::vector<uint8_t>& out)
                       {
-                        const std::string m = FixCodec::encode(
+                        const std::string m = FixCodec::encode(SymbolScales{}, 
                             e, seq, sender, target, "20260921-00:00:00.000", false, {}, text);
                         out.assign(m.begin(), m.end());
                         return !m.empty(); });
@@ -403,7 +403,7 @@ SessionRegistry::Encoder fixEncoder()
 {
   return [](const OutboundEvent& e, uint64_t seq, int64_t, std::vector<uint8_t>& out)
   {
-    const std::string m = FixCodec::encode(e, seq, "VENUE", "CLIENT", "20260921-00:00:00.000");
+    const std::string m = FixCodec::encode(SymbolScales{}, e, seq, "VENUE", "CLIENT", "20260921-00:00:00.000");
     out.assign(m.begin(), m.end());
     return !m.empty();
   };

@@ -491,7 +491,7 @@ TEST(VenueRecovery, ConfigReplayReproducesInstrumentState)
   ASSERT_EQ(records.size(), cmds.size());
 
   // Registry side: the WAL rebuilds the configuration store.
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   for (const auto& [ts, cmd] : records)
   {
     EXPECT_TRUE(reg.apply(cmd));

@@ -9,24 +9,42 @@
 #pragma once
 
 #include "lrvx-venue/matching_engine.h"
+#include "lrvx-venue/symbol_scales.h"
 
 #include <algorithm>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace lrvx::venue
 {
 
+// The scales are for the instruments listed by a command: the command carries
+// its prices as raws and not what they are counted in.
 class InstrumentRegistry
 {
  public:
+  explicit InstrumentRegistry(SymbolScales scales) : scales_(std::move(scales)) {}
+
+  const SymbolScales& scales() const noexcept { return scales_; }
+
   // List a new tradable instrument. Returns false if the id already exists.
+  // Throws std::invalid_argument, and lists nothing, when the scales of the
+  // instrument are not the ones the table has for it: the codecs read orders
+  // by the table, so it would trade at a wrong size.
   bool listInstrument(const SymbolConfig& cfg)
   {
     if (instruments_.count(cfg.id))
     {
       return false;
+    }
+    if (scales_.of(cfg.id) != SymbolScale{cfg.priceScale, cfg.qtyScale})
+    {
+      throw std::invalid_argument("InstrumentRegistry: instrument " + std::to_string(cfg.id) +
+                                  " has other scales than SymbolScales has for it");
     }
     instruments_[cfg.id] = cfg;
     return true;
@@ -84,7 +102,10 @@ class InstrumentRegistry
     if (const auto* li = std::get_if<ListInstrument>(&cmd))
     {
       SymbolConfig c;
+      const SymbolScale scale = scales_.of(li->symbol);
       c.id = li->symbol;
+      c.priceScale = scale.price;
+      c.qtyScale = scale.qty;
       c.tickSize = li->tickSize;
       c.lotSize = li->lotSize;
       c.minPrice = li->minPrice;
@@ -157,6 +178,7 @@ class InstrumentRegistry
   size_t size() const noexcept { return instruments_.size(); }
 
  private:
+  SymbolScales scales_;
   std::unordered_map<SymbolId, SymbolConfig> instruments_;
 };
 

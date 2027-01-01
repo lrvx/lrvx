@@ -95,6 +95,34 @@ it takes goes out as `OrderQty` (38), which in FIX is the size of the whole
 order: count what has already been executed in it. To leave 50 working on an
 order that has filled 30, pass 80.
 
+## Instruments with their own scale
+
+FIX carries decimals, `Price` and `Quantity` carry raws. For an instrument whose
+`SymbolInfo` has its own `priceScale` or `qtyScale`, the session has to know the
+two:
+
+```cpp
+cfg.scales[memeCoin] = {.price = 1'000'000'000'000, .qty = 10'000};
+```
+
+Its orders are then printed from raws at that scale and its reports are read
+into them. An instrument that is not in `scales` is at 1e8. A scale that is not
+a power of ten throws `std::invalid_argument` in the constructor.
+
+The entry is needed also when the strategy counts the instrument at 1e8 and the
+venue does not: the decimals of a venue with a finer scale do not fit 1e8. Such
+a number is not rounded. Its field in the `ExecutionReport` is zero and its tag
+is in `unread`, and so is the tag of every number in a report without
+`Symbol` (55), or with one that is not an instrument number, once `scales` has
+an entry: the client cannot say whose number it is.
+Check that list before a fill is booked:
+
+```cpp
+if (!e->unread.empty()) {
+  // 31 in it: lastPx is not a price of zero, it could not be read
+}
+```
+
 ## Logon and the sequence space
 
 The outgoing Logon (`35=A`) carries `HeartBtInt` (108) and, by default,

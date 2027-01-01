@@ -19,10 +19,13 @@ namespace lrvx::venue::decwire
 {
 
 using lrvx::decwire::kFracDigits;
+using lrvx::decwire::kMaxFracDigits;
 using lrvx::decwire::kScale;
 
 using lrvx::decwire::append;
 using lrvx::decwire::appendU64;
+using lrvx::decwire::fracDigitsOf;
 using lrvx::decwire::parse;
+using lrvx::decwire::powerOfTen;
 
 }  // namespace lrvx::venue::decwire

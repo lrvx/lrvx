@@ -48,6 +48,12 @@ class IAggregator
   // does nothing, so an implementation that accumulates must override it.
   virtual void reset() {}
 
+  // Called by the reader after reset() and before the first onEvent of a run.
+  // `has_start` is true when the read was given a start time, so the walk can
+  // begin in the middle of the tape: changes to a book then arrive before the
+  // snapshot they build on. The default ignores it.
+  virtual void beginRun(bool has_start) { (void)has_start; }
+
   // Called once per ReplayEvent in (exchange_ts_ns, segment-order) order.
   // On a partitioned run(panel, n) each clone is called for a contiguous
   // slice of one segment, in that order (see BinaryLogReader::run).

@@ -156,7 +156,7 @@ TEST(VenueClearingIntegrity, UnconfiguredLegIsMarginedBeforeItsCollateralIsGone)
 // discounts the debt, which shows up directly as equity that is not there.
 TEST(VenueClearingIntegrity, HaircutDoesNotDiscountADebt)
 {
-  CollateralSchedule sched;
+  CollateralSchedule sched{SymbolScales{}};
   sched.configure(BTC_ASSET, px(100000).raw(), /*haircut*/ 2000);  // 20%
 
   EXPECT_EQ(sched.value(BTC_ASSET, amountOf(Quantity::fromDouble(1.0))), usd(80000))
@@ -171,7 +171,7 @@ TEST(VenueClearingIntegrity, DiscountedDebtCannotBeWithdrawn)
   led.deposit(1, USD, usd(100000));
   led.deposit(1, BTC_ASSET, -amountOf(Quantity::fromDouble(1.0)));  // funding drove it negative
 
-  CollateralSchedule sched;
+  CollateralSchedule sched{SymbolScales{}};
   sched.configure(USD, px(1).raw(), 0);
   sched.configure(BTC_ASSET, px(100000).raw(), 2000);
 
