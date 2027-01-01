@@ -131,13 +131,15 @@ TEST(VenueIdleReader, AClientThatReadsOneLongReportSlowlyIsNot)
         pause += 256 * 1024;
       }
     }
+    // Before the report is decoded: that can take longer than the timeout, and
+    // the client is silent meanwhile.
+    EXPECT_TRUE(isConnected(venue.registry, ACCOUNT));
+    EXPECT_EQ(venue.counters.slowConsumerDisconnects.load(), 0u);
     std::vector<uint8_t> message;
     while (message.size() != kHugeReportBytes)
     {
       ASSERT_EQ(client.connection().read(message), Got::Message);
-    }
-    EXPECT_TRUE(isConnected(venue.registry, ACCOUNT));
-    EXPECT_EQ(venue.counters.slowConsumerDisconnects.load(), 0u); });
+    } });
 }
 
 TEST(VenueIdleReader, AClientWithNothingToReadIsNot)

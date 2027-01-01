@@ -6,13 +6,16 @@ the code it covers is wrong. This script breaks each part of the EventBus fix
 one at a time, in the source, and checks that the test written for it goes
 red -- and that an unmutated tree goes green before and after.
 
-Four pieces of the fix are covered:
+Six pieces of the fix are covered:
 
     the monitor thread's period          a floor of 1 ms under stallThreshold/2
     publishBatch's bound                 a refusal, not an assert
     the consumer health book             atomics, and one report is one update
     stop() against a live publisher      the sequence line is closed and the
                                          run's claims are counted out of the ring
+    a consumer that threw                an optional one holds nobody
+    a publisher across a restart         room seen in one run is not room in the
+                                         next
 
 Every run is honest about the build: the mutated file's hash is printed before
 and after, the target's object files are deleted so nothing can be served from
@@ -156,6 +159,14 @@ STOP_CHECKS = [
     Check("build", LIFECYCLE, "EventBusLifecycle.*"),
     Check("build-release", LIFECYCLE, "EventBusLifecycle.*"),
     Check("build-tsan", LIFECYCLE, "EventBusLifecycle.*", repeats=3),
+]
+
+OUT_OF_SERVICE_CHECKS = [
+    Check("build", HEALTH, "*EventBusOutOfService*"),
+]
+
+RESTART_CHECKS = [
+    Check("build", HEALTH, "EventBusSequenceLine.*"),
 ]
 
 
@@ -761,6 +772,26 @@ MUTATIONS: list[Mutation] = [
         )],
         checks=STOP_CHECKS,
         expect_survive=True,
+    ),
+    Mutation(
+        name="dead-optional-consumer-holds-the-ring",
+        why="an optional consumer that is out of service is still waited for, so one listener "
+            "that threw stops every publisher a ring later",
+        edits=[Edit(
+            old="      if (s < mn && (!slot.failed.load(std::memory_order_acquire) || slot.required))",
+            new="      if (s < mn)",
+        )],
+        checks=OUT_OF_SERVICE_CHECKS,
+    ),
+    Mutation(
+        name="room-of-the-previous-run-is-used",
+        why="tryPublish() that saw room before a stop() and a start() writes into the ring of the "
+            "new run without waiting, over an event its consumers have not read",
+        edits=[Edit(
+            old="        if (_run.load(std::memory_order_relaxed) != run)",
+            new="        if (run == 0)",
+        )],
+        checks=RESTART_CHECKS,
     ),
 ]
 

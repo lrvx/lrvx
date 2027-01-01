@@ -270,7 +270,7 @@ struct Stopper
 // holding a sequence. Publishers are let go one at a time, in the order they
 // arrived, so what the second one is told does not depend on how the first one
 // was scheduled.
-struct ParkingSeam
+struct ParkingSeam : NoPublishSeam
 {
   static std::atomic<bool> arm;
   static std::atomic<int> parked;
