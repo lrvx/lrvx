@@ -109,6 +109,8 @@ The classic levels (70 = overbought, 30 = oversold) work well in ranging markets
 
 A window with zero gain and zero loss (the instrument hasn't moved at all) reports the neutral 50, not 100: on a flat market, "maximally overbought" would be a misleading signal. A genuine uptrend (all gains) still reports 100, and a decline followed by a flat plateau still reports 0.
 
+The first value comes after `period + 1` values in a row. A NaN before that restarts the warm-up, so the RSI of another indicator starts where that indicator does. After the warm-up a NaN repeats the last value.
+
 ### MACD
 
 Difference between a fast EMA and a slow EMA, with a signal line on top.
