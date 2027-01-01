@@ -37,24 +37,29 @@ class RateLimiter
   /// back. It used to be guarded by an assert alone, which NDEBUG removes from
   /// every shipped build and left refill() evaluating seconds(1) / 0.
   explicit RateLimiter(Config config)
-      : _capacity(config.capacity), _refillRate(config.refillRate), _tokens(config.capacity), _lastRefill(Clock::now().time_since_epoch().count())
+      : _capacity(config.capacity), _refillRate(config.refillRate)
   {
   }
 
   /// Try to acquire tokens. Returns true if successful.
   [[nodiscard]] bool tryAcquire(uint32_t tokens = 1) noexcept
   {
-    refill();
-
-    uint32_t current = _tokens.load(std::memory_order_relaxed);
-    while (current >= tokens)
+    // Acquire: the time is read after it, so what others took is never ahead.
+    int64_t fullAt = _fullAt.load(std::memory_order_acquire);
+    for (;;)
     {
-      if (_tokens.compare_exchange_weak(current, current - tokens, std::memory_order_acq_rel))
+      const int64_t now = clock();
+      _triedAt.store(now, std::memory_order_relaxed);
+      const int64_t next = std::max(fullAt, now) + tokens * nsPerToken();
+      if (next - now > _capacity * nsPerToken())
+      {
+        return false;
+      }
+      if (_fullAt.compare_exchange_weak(fullAt, next, std::memory_order_acq_rel))
       {
         return true;
       }
     }
-    return false;
   }
 
   /// Time until tokens become available. Duration::max() means "never": either
@@ -62,8 +67,7 @@ class RateLimiter
   /// bucket can ever hold.
   [[nodiscard]] Duration timeUntilAvailable(uint32_t tokens = 1) const noexcept
   {
-    uint32_t current = _tokens.load(std::memory_order_relaxed);
-    if (current >= tokens)
+    if (available() >= tokens)
     {
       return Duration::zero();
     }
@@ -73,22 +77,18 @@ class RateLimiter
       return Duration::max();
     }
 
-    const uint32_t needed = tokens - current;
-    return Duration(static_cast<int64_t>(needed) * nsPerToken());
+    return Duration(std::max<int64_t>(nsUntilFull() - (_capacity - tokens) * nsPerToken(), 0));
   }
 
-  /// Current available tokens
+  /// Tokens that were there at the last tryAcquire(), less those it took
   uint32_t available() const noexcept
   {
-    return _tokens.load(std::memory_order_relaxed);
+    const int64_t missing = (nsUntilFull() + nsPerToken() - 1) / nsPerToken();
+    return _capacity - static_cast<uint32_t>(missing);
   }
 
   /// Reset to full capacity
-  void reset() noexcept
-  {
-    _tokens.store(_capacity, std::memory_order_relaxed);
-    _lastRefill.store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
-  }
+  void reset() noexcept { _fullAt.store(0, std::memory_order_relaxed); }
 
   uint32_t capacity() const noexcept { return _capacity; }
   uint32_t refillRate() const noexcept { return _refillRate; }
@@ -97,68 +97,34 @@ class RateLimiter
   static constexpr int64_t kNanosPerSecond = 1'000'000'000;
 
   /// Nanoseconds per token, never zero. A rate above one token per nanosecond
-  /// would round the period down to zero and make the division below a second
+  /// would round the period down to zero and make the division in available() a
   /// division by zero; the bucket cannot be drained faster than that anyway,
   /// so clamping the period costs nothing.
   int64_t nsPerToken() const noexcept
   {
-    const int64_t ns = kNanosPerSecond / static_cast<int64_t>(_refillRate);
-    return ns > 0 ? ns : 1;
+    return _refillRate == 0 ? 1 : std::max<int64_t>(kNanosPerSecond / _refillRate, 1);
   }
 
-  void refill() noexcept
+  /// For a bucket that never refills the time stands still.
+  int64_t clock() const noexcept
   {
-    if (_refillRate == 0)
-    {
-      return;
-    }
+    return _refillRate == 0 ? 0 : Duration(Clock::now().time_since_epoch()).count();
+  }
 
-    auto now = Clock::now();
-    auto lastNs = _lastRefill.load(std::memory_order_relaxed);
-    auto last = Clock::time_point(Duration(lastNs));
-
-    auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last);
-    const int64_t perToken = nsPerToken();
-
-    if (elapsed.count() < perToken)
-    {
-      return;
-    }
-
-    // Capped here rather than only after the add: an uncapped count overflows
-    // the uint32_t cast after a long idle period and lands on an arbitrary
-    // small number of tokens.
-    const int64_t tokensElapsed = elapsed.count() / perToken;
-    const int64_t tokensToAdd = std::min(tokensElapsed, static_cast<int64_t>(_capacity));
-    if (tokensToAdd == 0)
-    {
-      return;
-    }
-
-    // Try to update last refill time. What is longer than a full bucket takes is
-    // dropped: kept, it would fill the bucket again at each of the next calls.
-    const auto filledAt = tokensElapsed > tokensToAdd ? now : last + Duration(tokensToAdd * perToken);
-    const auto newLastNs = filledAt.time_since_epoch().count();
-    if (!_lastRefill.compare_exchange_strong(lastNs, newLastNs, std::memory_order_acq_rel))
-    {
-      return;  // Another thread refilled
-    }
-
-    // Add tokens (capped at capacity)
-    uint32_t current = _tokens.load(std::memory_order_relaxed);
-    uint32_t newTokens;
-    do
-    {
-      newTokens = static_cast<uint32_t>(
-          std::min<uint64_t>(static_cast<uint64_t>(current) + static_cast<uint64_t>(tokensToAdd),
-                             static_cast<uint64_t>(_capacity)));
-    } while (!_tokens.compare_exchange_weak(current, newTokens, std::memory_order_acq_rel));
+  int64_t nsUntilFull() const noexcept
+  {
+    const int64_t left = _fullAt.load(std::memory_order_relaxed) - _triedAt.load(std::memory_order_relaxed);
+    return std::clamp<int64_t>(left, 0, _capacity * nsPerToken());
   }
 
   uint32_t _capacity;
   uint32_t _refillRate;
-  std::atomic<uint32_t> _tokens;
-  std::atomic<int64_t> _lastRefill;
+  // When the bucket is full again. This alone says whether a token is there: with
+  // the tokens and the time of the last refill apart, a thread could empty the
+  // bucket between the two and have it filled once more.
+  std::atomic<int64_t> _fullAt{0};
+  // For available() and timeUntilAvailable() only.
+  std::atomic<int64_t> _triedAt{0};
 };
 
 }  // namespace lrvx

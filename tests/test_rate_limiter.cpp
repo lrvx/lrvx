@@ -10,6 +10,8 @@
 #include "lrvx/util/rate_limiter.h"
 
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <numeric>
 #include <thread>
 #include <vector>
 
@@ -111,6 +113,64 @@ TEST(RateLimiterTest, IdleTimeFillsTheBucketOnce)
       EXPECT_GE(passed, capacity);
       // A slow machine may refill some while the loop runs.
       EXPECT_LE(passed, capacity + took / std::chrono::milliseconds(kPerToken) + 1);
+    }
+  }
+}
+
+// At most capacity + refillRate * t passes, from the first call on and with any
+// number of threads.
+TEST(RateLimiterTest, TheRateHoldsAfterAPause)
+{
+  using std::chrono::microseconds;
+  using Clock = RateLimiter::Clock;
+  struct Case
+  {
+    uint32_t capacity;
+    microseconds perToken;
+    microseconds pause;
+    int threads;
+    int times;
+  };
+  const Case cases[] = {{1, microseconds(20'000), microseconds(19'000), 1, 3},
+                        {10, microseconds(20'000), microseconds(39'000), 1, 3},
+                        {100, microseconds(5), microseconds(700), 4, 1000}};
+  for (const auto& c : cases)
+  {
+    SCOPED_TRACE(c.capacity);
+    for (int time = 0; time < c.times; ++time)
+    {
+      RateLimiter limiter(
+          {.capacity = c.capacity,
+           .refillRate = static_cast<uint32_t>(microseconds(std::chrono::seconds(1)) / c.perToken)});
+      const auto from = Clock::now() + c.pause;
+      std::vector<std::thread> threads;
+      std::vector<uint32_t> passed(c.threads);
+      std::vector<Clock::time_point> ended(c.threads);
+      for (int t = 0; t < c.threads; ++t)
+      {
+        threads.emplace_back(
+            [&, t]
+            {
+              while (Clock::now() < from)
+              {
+              }
+              uint32_t mine = 0;
+              for (int i = 0; i < 60 || Clock::now() < from + c.perToken / 4; ++i)
+              {
+                mine += limiter.tryAcquire() ? 1 : 0;
+              }
+              ended[t] = Clock::now();
+              passed[t] = mine;
+            });
+      }
+      for (auto& thread : threads)
+      {
+        thread.join();
+      }
+
+      const auto took = *std::max_element(ended.begin(), ended.end()) - from;
+      const auto all = std::accumulate(passed.begin(), passed.end(), int64_t{0});
+      ASSERT_LE(all, c.capacity + took / c.perToken);
     }
   }
 }
