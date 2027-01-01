@@ -11,6 +11,7 @@
 
 #include <cctype>
 #include <climits>
+#include <cmath>
 
 namespace lrvx
 {
@@ -111,11 +112,18 @@ int64_t Account::legNotionalRaw(const LeveragedPosition& p, Price mark)
 
 void Account::setMark(SymbolId symbol, double price, int64_t tsNs)
 {
-  setMark(symbol, Price::fromDouble(price), tsNs);
+  if (std::isfinite(price))
+  {
+    setMark(symbol, Price::fromDouble(price), tsNs);
+  }
 }
 
 void Account::setMark(SymbolId symbol, Price price, int64_t tsNs)
 {
+  if (price.raw() <= 0)
+  {
+    return;
+  }
   for (auto& m : _marks)
   {
     if (m.symbol == symbol)

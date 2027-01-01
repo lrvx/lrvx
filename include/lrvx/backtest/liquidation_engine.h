@@ -215,6 +215,10 @@ class LiquidationEngine
   // after each liquidation pass. If the recomputed mark forces more
   // positions underwater, the engine cascades within the same call
   // up to `maxCascadeDepth` rounds.
+  //
+  // A price that is not a number, is infinite or is not above zero is no mark:
+  // nothing is walked, and the accounts keep the mark they have. onMarks skips
+  // such a pair and takes the others.
   LiquidationOutcome onMark(SymbolId symbol, double markPrice);
 
   // Multi-symbol atomic mark update. Updates every attached

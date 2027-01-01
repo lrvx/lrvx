@@ -725,9 +725,13 @@ jobs:
     needs: [format-check]
     if: needs.format-check.outputs.cpp != 'false'
     runs-on: windows-latest
-    # Observed: ~13 min. The step-level timeout-minutes below is separate --
-    # that one bounds a single flaky-network step, not the whole job.
-    timeout-minutes: 30
+    # The build takes up to 10 min after a change to a header that most files
+    # include, and 25 when the cache has next to nothing for the tests, as after
+    # a change of GoogleTest. The tests take several more, and a pull request
+    # does not save the cache, so a second run is no shorter. The step-level
+    # timeout-minutes below is separate -- that one bounds a single
+    # flaky-network step, not the whole job.
+    timeout-minutes: 60
 
     env:
       # The VC++ telemetry uploader touches freshly linked binaries and
@@ -739,7 +743,9 @@ jobs:
       # vcpkg release 2026.07.29. A tag, resolved to its commit, so the
       # toolchain is the same on every run and the cache key is stable.
       VCPKG_PIN: 'c76c06644034521fb761a39f8f52d8e87d1103d5'
-      VCPKG_PACKAGES: 'lz4:x64-windows gtest:x64-windows benchmark:x64-windows'
+      # No gtest: the DLLs of vcpkg run no tests at all, see LRVX_FETCH_GTEST
+      # in CMakeLists.txt.
+      VCPKG_PACKAGES: 'lz4:x64-windows benchmark:x64-windows'
       SCCACHE_DIR: ${{ github.workspace }}/.sccache
 
     steps:
@@ -880,6 +886,7 @@ jobs:
               -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
               -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake" `
               -DLRVX_LTO=OFF `
+              -DLRVX_FETCH_GTEST=ON `
               -DLRVX_BUILD_TESTS=ON `
               -DLRVX_BUILD_BENCHMARKS=ON `
               -DLRVX_BUILD_DEMO=ON `

@@ -21,6 +21,7 @@
 //     running a quadratic loop to completion; the check fails when no run
 //     finishes inside the bound.
 
+#include "lrvx/indicator/aroon.h"
 #include "lrvx/indicator/atr.h"
 #include "lrvx/indicator/autocorrelation.h"
 #include "lrvx/indicator/bollinger.h"
@@ -339,6 +340,8 @@ TEST(IndicatorStreamingCost, NoAllocationPerUpdate)
                     { return CHOP(14); });
   checkNoAllocation("Stochastic", []
                     { return Stochastic(14, 3); });
+  checkNoAllocation("Aroon", []
+                    { return Aroon(25); });
   checkNoAllocation("ParkinsonVol", []
                     { return ParkinsonVol(20); });
   checkNoAllocation("RogersSatchellVol", []
