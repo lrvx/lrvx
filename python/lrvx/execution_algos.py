@@ -94,15 +94,16 @@ class _AlgoBase:
     """Common Python facade. Subclasses build the native engine
     object in __init__ and route step / fills / observed volume.
 
-    Child orders are numbered from ``first_order_id`` up. Algos that share an
-    executor need ranges that do not overlap.
+    Child orders are numbered from ``first_order_id`` up, each with an id of
+    its own, one that is sent again too. Give every algo on an executor a range
+    that no other algo and no order of yours reaches.
 
     ``lot_size`` is the quantity step of the symbol, for example
     ``registry.lot_size(symbol)``. Every child is a whole number of lots, and
     so is their sum: what a child loses to rounding goes into the next one. A
-    target that is not a whole number of lots is rounded down to one. With
-    None or 0 the step is not known, and children are whole numbers of 1e-8,
-    the unit of the engine."""
+    target that is not a whole number of lots is rounded down to one. None or 0
+    says that the symbol has no step: children are whole numbers of 1e-8, the
+    unit of the engine, and an exchange with a larger step rejects them all."""
 
     side: str
     symbol: int
@@ -185,8 +186,9 @@ class TWAPExecutor(_AlgoBase):
         duration_ns: int = 0,
         slice_count: int = 0,
         start_time_ns: int = 0,
-        first_order_id: int = 1,
-        lot_size: Optional[float] = None,
+        *,
+        first_order_id: int,
+        lot_size: Optional[float],
     ) -> None:
         from lrvx._lrvx import _TWAPExecutorNative  # type: ignore[attr-defined]
         super().__init__(first_order_id, lot_size)
@@ -234,8 +236,9 @@ class VWAPExecutor(_AlgoBase):
         type: str = "market",
         price: float = 0.0,
         volume_curve: Optional[Sequence[tuple]] = None,
-        first_order_id: int = 1,
-        lot_size: Optional[float] = None,
+        *,
+        first_order_id: int,
+        lot_size: Optional[float],
     ) -> None:
         from lrvx._lrvx import _VWAPExecutorNative  # type: ignore[attr-defined]
         super().__init__(first_order_id, lot_size)
@@ -266,8 +269,9 @@ class IcebergExecutor(_AlgoBase):
         type: str = "market",
         price: float = 0.0,
         visible_qty: float = 0.0,
-        first_order_id: int = 1,
-        lot_size: Optional[float] = None,
+        *,
+        first_order_id: int,
+        lot_size: Optional[float],
     ) -> None:
         from lrvx._lrvx import _IcebergExecutorNative  # type: ignore[attr-defined]
         super().__init__(first_order_id, lot_size)
@@ -299,8 +303,9 @@ class POVExecutor(_AlgoBase):
         price: float = 0.0,
         participation_rate: float = 0.0,
         min_slice_qty: float = 0.0,
-        first_order_id: int = 1,
-        lot_size: Optional[float] = None,
+        *,
+        first_order_id: int,
+        lot_size: Optional[float],
     ) -> None:
         from lrvx._lrvx import _POVExecutorNative  # type: ignore[attr-defined]
         super().__init__(first_order_id, lot_size)

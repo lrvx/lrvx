@@ -23,16 +23,18 @@ PortfolioRiskAggregator::PortfolioRiskAggregator(RiskRules rules,
       _initial_equity(initial_equity),
       _peak_equity(initial_equity)
 {
-  // No comparison with NaN is true, so a limit of NaN would never fire.
+  // No comparison with NaN is true, so a limit of NaN would never fire. A share
+  // is at most 1, so neither would a cap of 1 or more on one.
   const struct
   {
     const char* rule;
     const std::optional<double>& cap;
+    bool share;
   } caps[] = {
-      {"max_drawdown_pct", _rules.max_drawdown_pct},
-      {"max_daily_loss", _rules.max_daily_loss},
-      {"max_gross_exposure", _rules.max_gross_exposure},
-      {"max_concentration_pct", _rules.max_concentration_pct},
+      {"max_drawdown_pct", _rules.max_drawdown_pct, true},
+      {"max_daily_loss", _rules.max_daily_loss, false},
+      {"max_gross_exposure", _rules.max_gross_exposure, false},
+      {"max_concentration_pct", _rules.max_concentration_pct, true},
   };
   for (const auto& c : caps)
   {
@@ -40,6 +42,13 @@ PortfolioRiskAggregator::PortfolioRiskAggregator(RiskRules rules,
     {
       throw std::invalid_argument("portfolio risk: " + std::string(c.rule) +
                                   " is nan; leave the rule unset for no limit");
+    }
+    if (c.share && c.cap && (*c.cap < 0.0 || *c.cap >= 1.0))
+    {
+      throw std::invalid_argument("portfolio risk: " + std::string(c.rule) + " is " +
+                                  std::to_string(*c.cap) +
+                                  "; it is a fraction from 0 to below 1, 0.20 for 20 percent; "
+                                  "leave the rule unset for no limit");
     }
   }
   if (_rules.max_drawdown_pct.has_value() && !(initial_equity > 0.0))
@@ -77,6 +86,12 @@ void PortfolioRiskAggregator::update(const std::string& name,
       throw std::invalid_argument("portfolio risk: " + std::string(c.field) + " for strategy \"" + name +
                                   "\" is " + std::to_string(c.value) + ", not a finite number");
     }
+  }
+  if ((field_mask & field_mask::FEES) && fields.fees < 0.0)
+  {
+    throw std::invalid_argument("portfolio risk: fees for strategy \"" + name + "\" is " +
+                                std::to_string(fields.fees) +
+                                "; fees are what was paid, add a rebate to realized_pnl");
   }
 
   std::lock_guard<std::mutex> guard(_mutex);
@@ -410,7 +425,7 @@ PortfolioSnapshot PortfolioRiskAggregator::buildSnapshotLocked() const
     s.total_trade_count += a.trade_count;
     s.accounts.push_back(static_cast<const StrategyAccount&>(a));
   }
-  s.total_daily_pnl = s.total_realized_pnl + s.total_unrealized_pnl + s.total_fees;
+  s.total_daily_pnl = s.total_realized_pnl + s.total_unrealized_pnl - s.total_fees;
   s.current_equity = _initial_equity + s.total_daily_pnl;
   s.peak_equity = _peak_equity;
   s.drawdown_pct = drawdownPctLocked();
