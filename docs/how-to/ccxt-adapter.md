@@ -269,6 +269,11 @@ text as `reject_reason`, and `Runner.order_closed` is called for the order.
 This applies to placements only: a failed cancel or modify calls `on_error` and
 is not reported as the end of the order.
 
+An order that a pre-trade gate of the runner refuses (`RiskManager`, `KillSwitch`,
+`OrderValidator`) is not sent. The strategy receives `REJECTED` in `on_order_update` with
+the name of the gate in `event.reject_reason`, such as `risk_manager`, after the callback
+that sent the order has returned. `on_error` is not called.
+
 The exchange also refuses to cancel an order that is over: one that has just been
 filled, for example, while the update that told of the fill was lost with the
 connection. So when the exchange refuses a cancel, the broker asks `fetch_order`

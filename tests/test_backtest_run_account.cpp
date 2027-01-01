@@ -2711,7 +2711,7 @@ TEST(BacktestRunAccount, AClosingOrderIsNotPutToTheGatesOfTheStrategy)
   stopped.at(1, buys(2));
   stopped.at(3, buys(1));
   stopped.run(trades({50000, 45200, 45200}));
-  EXPECT_EQ(stopped.orders, (Trail{"1: FILLED 1", "2: FILLED close"}));
+  EXPECT_EQ(stopped.orders, (Trail{"1: FILLED 1", "2: FILLED close", "3: REJECTED 2"}));
   EXPECT_EQ(killSwitch.asked.size(), 2u);
 
   OneOrderRisk risk;
@@ -2720,7 +2720,7 @@ TEST(BacktestRunAccount, AClosingOrderIsNotPutToTheGatesOfTheStrategy)
   limited.at(1, buys(2));
   limited.at(3, buys(1));
   limited.run(trades({50000, 45200, 45200}));
-  EXPECT_EQ(limited.orders, (Trail{"1: FILLED 1", "2: FILLED close"}));
+  EXPECT_EQ(limited.orders, (Trail{"1: FILLED 1", "2: FILLED close", "3: REJECTED 2"}));
   EXPECT_EQ(risk.asked.size(), 2u);
 }
 

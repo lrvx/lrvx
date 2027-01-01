@@ -14,10 +14,14 @@ namespace lrvx
 
 void Runner::onTrade(const TradeEvent& event)
 {
-  for (IStrategy* strategy : strategies())
-  {
-    strategy->onTrade(event);
-  }
+  callStrategies(
+      [&]
+      {
+        for (IStrategy* strategy : strategies())
+        {
+          strategy->onTrade(event);
+        }
+      });
   if (const auto recorder = _recorder.get())
   {
     recorder->onTrade(event);
@@ -26,10 +30,14 @@ void Runner::onTrade(const TradeEvent& event)
 
 void Runner::onBookUpdate(const BookUpdateEvent& event)
 {
-  for (IStrategy* strategy : strategies())
-  {
-    strategy->onBookUpdate(event);
-  }
+  callStrategies(
+      [&]
+      {
+        for (IStrategy* strategy : strategies())
+        {
+          strategy->onBookUpdate(event);
+        }
+      });
   if (const auto recorder = _recorder.get())
   {
     recorder->onBookUpdate(event);
@@ -38,10 +46,14 @@ void Runner::onBookUpdate(const BookUpdateEvent& event)
 
 void Runner::onBar(const BarEvent& event)
 {
-  for (IStrategy* strategy : strategies())
-  {
-    strategy->onBar(event);
-  }
+  callStrategies(
+      [&]
+      {
+        for (IStrategy* strategy : strategies())
+        {
+          strategy->onBar(event);
+        }
+      });
 }
 
 void Runner::onOrderEvent(const OrderEvent& event)
@@ -52,7 +64,8 @@ void Runner::onOrderEvent(const OrderEvent& event)
   {
     signals().orders().countFill(event.order.id, event.fillQty);
   }
-  deliver(event);
+  callStrategies([&]
+                 { deliver(event); });
 }
 
 }  // namespace lrvx
