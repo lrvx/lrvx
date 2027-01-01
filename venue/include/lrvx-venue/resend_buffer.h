@@ -131,6 +131,10 @@ class GapDetector
   void reset(SymbolId symbol, uint64_t epoch, uint64_t nextSeq, const DeliverFn& deliver = {})
   {
     Stream& s = streams_[symbol];
+    if (s.epochSet && s.epoch != epoch)
+    {
+      s.held.clear();  // numbers of another run
+    }
     s.epoch = epoch;
     s.epochSet = true;
     s.next = nextSeq;
