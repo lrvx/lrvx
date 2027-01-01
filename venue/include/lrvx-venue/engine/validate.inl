@@ -608,10 +608,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   }
   committed = true;  // past all reject gates: the order will match/rest, and any
                      // OCO resolution is now owned by processOco / forgetOrder.
-  if (o.visibleQuantity.raw() < 0 || o.visibleQuantity >= o.quantity)
-  {
-    o.visibleQuantity = Quantity{};  // it shows itself whole, so it is not an iceberg
-  }
+  settlePeak(o);
 
   if (session_.auction())
   {
@@ -626,15 +623,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     // exactly what a book entry built without it gives away. A good-till-date
     // order that never reaches the expiry book never expires at all, in the auction
     // or after it.
-    RestingOrder ro{o.id, o.accountId, restPx, o.quantity, o.side};
-    ro.clientOrderId = o.clientOrderId;
-    ro.reduceOnly = o.reduceOnly;
-    ro.postOnly = o.postOnly;
-    ro.lastLook = o.lastLook && cfg_.lastLookWindowNs.count() > 0;
-    if (o.visibleQuantity.raw() > 0)
-    {
-      showPeak(ro, o.visibleQuantity);
-    }
+    RestingOrder ro = asResting(o, restPx, o.quantity, {});
     // An auction accumulates without matching, so nothing has printed and a
     // book that will not take the order can still refuse it outright: the
     // reservation goes back, the order is never tracked, and clearing
@@ -697,20 +686,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   }
   if (out.residualRests)
   {
-    RestingOrder ro{o.id, o.accountId, o.price, out.leaves, o.side};
-    ro.clientOrderId = o.clientOrderId;
-    ro.lastLook = o.lastLook && cfg_.lastLookWindowNs.count() > 0;  // window 0 = feature off
-    ro.reduceOnly = o.reduceOnly;                                   // carried so a later modify preserves it
-    ro.postOnly = o.postOnly;                                       // same reason
-    // This order may have partially filled itself (as aggressor)
-    // before its residual rests -- out.filled is that fill. Stamped onto the
-    // RestingOrder now so a later report (cancel, exec, modify) on this
-    // order carries the real running total instead of starting over at 0.
-    ro.cumQty = out.filled;
-    if (o.visibleQuantity.raw() > 0)
-    {
-      showPeak(ro, o.visibleQuantity);
-    }
+    RestingOrder ro = asResting(o, o.price, out.leaves, out.filled);
     if (const RejectReason why = restOnBook(o.side, ro); why != RejectReason::None)
     {
       // The book would not take the residual. What the owner is told depends

@@ -443,7 +443,9 @@ profile does not allow.
 `NewOrder` carries the full venue vocabulary:
 
 - **Types**: `LIMIT`, `MARKET`, `STOP_MARKET`, `STOP_LIMIT`, `TAKE_PROFIT*`,
-  `TRAILING_STOP`.
+  `TRAILING_STOP`. A stop-limit or a take-profit-limit that fires and rests is the
+  order it would be if it were sent at that moment: last look, post-only,
+  reduce-only and the iceberg peak included.
 - **TIF**: `GTC`, `IOC`, `FOK`, `GTD` (with `expiryNs`), `POST_ONLY`.
 - **Iceberg.** `visibleQuantity` shows a peak and hides the rest; the hidden
   reserve is real liquidity for matching and stays out of the public feed.

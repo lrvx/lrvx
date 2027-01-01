@@ -327,6 +327,33 @@ class MatchingEngine
       ro.leaves = peak;
     }
   }
+  // An order that shows itself whole is not an iceberg. Asked once its size is
+  // final: a reduce-only order may have been cut to its position first.
+  static void settlePeak(NewOrder& o)
+  {
+    if (o.visibleQuantity.raw() < 0 || o.visibleQuantity >= o.quantity)
+    {
+      o.visibleQuantity = Quantity{};
+    }
+  }
+  // What `leaves` of an order goes into the book as, whichever way it gets
+  // there: everything it was sent with comes along.
+  RestingOrder asResting(const NewOrder& o, Price price, Quantity leaves, Quantity filled) const
+  {
+    RestingOrder ro{o.id, o.accountId, price, leaves, o.side};
+    ro.clientOrderId = o.clientOrderId;
+    ro.reduceOnly = o.reduceOnly;
+    ro.postOnly = o.postOnly;
+    ro.lastLook = o.lastLook && cfg_.lastLookWindowNs.count() > 0;  // window 0 = feature off
+    // What it has filled of itself on the way in: a later report must not
+    // start its total over at 0.
+    ro.cumQty = filled;
+    if (o.visibleQuantity.raw() > 0)
+    {
+      showPeak(ro, o.visibleQuantity);
+    }
+    return ro;
+  }
   int64_t restingReduceOnlyRaw(uint64_t account, Side side, OrderId exclude) const;
 
   int64_t legFillLimit(uint64_t account, Side side, bool reduceOnly, int64_t want,

@@ -467,7 +467,8 @@ What trades differently:
 - The ladder book refuses a price between two of its levels.
 - A quote with a fault in one leg is refused whole, and the old one stays.
 - An order that a refused hold gives back is what it was sent as: last look,
-  post-only or an iceberg.
+  post-only or an iceberg. So is a stop-limit or a take-profit-limit that fires
+  and rests.
 - A forced close with a quantity closes that much. It used to close the whole
   position.
 
