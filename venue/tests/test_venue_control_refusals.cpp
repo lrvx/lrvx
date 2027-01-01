@@ -1017,14 +1017,16 @@ TEST(VenueControlRefusals, ARegisteredMethodReadsDecimalsByTheSameRule)
         Price op{};
         Quantity oq{};
         Volume ov{};
-        const auto show = [&seen](bool read, int64_t raw)
-        { seen += read ? std::to_string(raw) + "|" : "refused|"; };
-        show(req.decimalField("x", p, SymbolScale{}.price), p.raw());
-        show(req.decimalField("x", q, SymbolScale{}.qty), q.raw());
-        show(req.decimalField("x", v, kMoneyScale), v.raw());
-        show(req.optionalDecimalField("x", op, SymbolScale{}.price), op.raw());
-        show(req.optionalDecimalField("x", oq, SymbolScale{}.qty), oq.raw());
-        show(req.optionalDecimalField("x", ov, kMoneyScale), ov.raw());
+        // `value` by reference: arguments are evaluated in no fixed order, and the
+        // read fills it.
+        const auto show = [&seen](bool read, const auto& value)
+        { seen += read ? std::to_string(value.raw()) + "|" : "refused|"; };
+        show(req.decimalField("x", p, SymbolScale{}.price), p);
+        show(req.decimalField("x", q, SymbolScale{}.qty), q);
+        show(req.decimalField("x", v, kMoneyScale), v);
+        show(req.optionalDecimalField("x", op, SymbolScale{}.price), op);
+        show(req.optionalDecimalField("x", oq, SymbolScale{}.qty), oq);
+        show(req.optionalDecimalField("x", ov, kMoneyScale), ov);
         return ControlApi::ok(); }));
 
   const auto read = [&](const std::string& value)
