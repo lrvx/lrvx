@@ -167,6 +167,20 @@ ROC = 100 × (x[now] − x[now − period]) / x[now − period]
 
 Positive when the value has risen over the period, negative when it has fallen; it is a simple momentum measure. It needs `period + 1` values, so the first `period` results are NaN. It looks at the two values only: NaN when one of them is NaN or infinite, or when the old one is 0. The smallest period is 1.
 
+### CMO
+
+Chande momentum oscillator: how much of the movement of the last `period` changes went up, and how much went down.
+
+```
+up   = sum of the changes above 0
+down = sum of the changes below 0, without the minus sign
+CMO  = 100 × (up − down) / (up + down)
+```
+
+Ranges −100 to +100: +100 when every change was up, −100 when every change was down, and 0 when up and down are equal or nothing changed. Levels of +50 and −50 are commonly read as overbought and oversold. The sums are plain ones. Some libraries smooth them the way RSI does, and their numbers are different.
+
+It needs `period + 1` values, so the first `period` results are NaN. It is also NaN while a NaN or an infinite value is among those values, and carries on as if it had never been there once it has left. The smallest period is 1.
+
 ### Bollinger Bands
 
 SMA with bands at ±N standard deviations.

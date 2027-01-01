@@ -55,6 +55,7 @@ inline constexpr RowParamFloors kRowParamFloors[] = {
     {"skewness", {{{"period", 3}}}, 1},
     {"kurtosis", {{{"period", 4}}}, 1},
     {"roc", {{{"period", 1}}}, 1},
+    {"cmo", {{{"period", 1}}}, 1},
     {"rolling_zscore", {{{"period", 2}}}, 1},
     {"shannon_entropy", {{{"period", 2}, {"bins", 2}}}, 2},
     {"autocorrelation", {{{"window", 2}, {"lag", 1}}}, 2},
