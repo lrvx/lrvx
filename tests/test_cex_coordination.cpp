@@ -34,6 +34,8 @@
 #include "lrvx/position/aggregated_position_tracker.h"
 #include "lrvx/util/sync/exchange_clock_sync.h"
 
+#include "support/cost_model.h"
+
 using namespace lrvx;
 
 // ============================================================================
@@ -492,6 +494,183 @@ TEST(AggregatedPositionTrackerTest, CrossVenueHedgeValuesBothLegs)
   // Mark 51,000: 1.0 * 1000 - 0.3 * 900 = 730.
   EXPECT_NEAR(tracker.unrealizedPnl(1, Price::fromDouble(51000)).toDouble(), 730.0, 0.01);
 }
+
+// A million coins at 0.00001234 and three at 0.00001300 have cost 51.34, which
+// is 4 * 12.83 and 0.02 over. The average price does not show the 0.02, and a
+// reduction must not lose them.
+TEST(AggregatedPositionTrackerTest, AReductionTakesItsShareOfTheCost)
+{
+  constexpr int64_t million = 100'000'000'000'000;
+  for (const int64_t sign : {1, -1})
+  {
+    SCOPED_TRACE(sign > 0 ? "long" : "short");
+    AggregatedPositionTracker<4> tracker;
+    const auto fill = [&](int64_t millions, int64_t price)
+    {
+      tracker.onFill(0, 1, Quantity::fromRaw(sign * millions * million), Price::fromRaw(price));
+    };
+    const auto expect = [&](int64_t cost, int64_t entry, int64_t unrealized)
+    {
+      EXPECT_EQ(tracker.position(0, 1).costBasis.raw(), sign * cost);
+      EXPECT_EQ(tracker.position(0, 1).avgEntryPrice.raw(), entry);
+      EXPECT_EQ(tracker.unrealizedPnl(1, Price::fromRaw(1300)).raw(), sign * unrealized);
+    };
+
+    fill(1, 1234);
+    fill(3, 1300);
+    expect(5'134'000'000, 1283, 66'000'000);
+    fill(-2, 1290);
+    expect(2'567'000'000, 1283, 33'000'000);
+    fill(-1, 1310);
+    expect(1'283'500'000, 1283, 16'500'000);
+
+    // Past flat: nothing of the old cost is in the new position.
+    fill(-3, 1305);
+    EXPECT_EQ(tracker.position(0, 1).quantity.raw(), -sign * 2 * million);
+    EXPECT_EQ(tracker.position(0, 1).costBasis.raw(), -sign * 2'610'000'000);
+    EXPECT_EQ(tracker.position(0, 1).avgEntryPrice.raw(), 1305);
+    EXPECT_EQ(tracker.unrealizedPnl(1, Price::fromRaw(1300)).raw(), sign * 10'000'000);
+
+    fill(2, 1300);
+    EXPECT_EQ(tracker.position(0, 1).costBasis.raw(), 0);
+    EXPECT_EQ(tracker.unrealizedPnl(1, Price::fromRaw(1300)).raw(), 0);
+  }
+}
+
+// One coin on one venue against 0.99999999 on the other leaves 0.00000001 that
+// has cost about 40000 either way, which is 4e12 for a whole coin.
+TEST(AggregatedPositionTrackerTest, AnAverageOfAnAlmostClosedHedgeStopsAtTheLargestPrice)
+{
+  constexpr int64_t coin = Quantity::Scale;
+  constexpr int64_t largest = std::numeric_limits<int64_t>::max();
+  constexpr int64_t lowest = std::numeric_limits<int64_t>::min();
+  struct Case
+  {
+    const char* name;
+    int64_t first;   // on venue 0
+    int64_t second;  // on venue 1
+    double firstPrice;
+    double secondPrice;
+    int64_t cost;
+    int64_t average;
+    int64_t unrealized;  // at 60000, where what is left is worth 0.0006
+  };
+  const Case cases[] = {
+      {"long, paid for", coin, 1 - coin, 90000, 50000, 4'000'000'050'000, largest,
+       -3'999'999'990'000},
+      {"long, paid to hold", coin, 1 - coin, 50000, 90000, -3'999'999'910'000, lowest,
+       3'999'999'970'000},
+      {"short, paid for", -coin, coin - 1, 90000, 50000, -4'000'000'050'000, largest,
+       3'999'999'990'000},
+      {"short, paid to hold", -coin, coin - 1, 50000, 90000, 3'999'999'910'000, lowest,
+       -3'999'999'970'000},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    AggregatedPositionTracker<4> tracker;
+    tracker.onFill(0, 1, Quantity::fromRaw(c.first), Price::fromDouble(c.firstPrice));
+    tracker.onFill(1, 1, Quantity::fromRaw(c.second), Price::fromDouble(c.secondPrice));
+
+    const auto total = tracker.totalPosition(1);
+    EXPECT_EQ(total.quantity.raw(), c.first + c.second);
+    EXPECT_EQ(total.costBasis.raw(), c.cost);
+    EXPECT_EQ(total.avgEntryPrice.raw(), c.average);
+    EXPECT_EQ(tracker.unrealizedPnl(1, Price::fromDouble(60000)).raw(), c.unrealized);
+  }
+}
+
+// 0.00000001 is left of the hedge. A cost of 922.33720368 is the last one whose
+// average is a price: 92233720368 raws of it times 1e8 are below 2^63.
+TEST(AggregatedPositionTrackerTest, TheLargestAverageThatFitsIsExact)
+{
+  constexpr int64_t coin = Quantity::Scale;
+  // 0.99999999 at a price of 1.
+  constexpr int64_t otherLeg = 99'999'999;
+  for (const int64_t sign : {1, -1})
+  {
+    SCOPED_TRACE(sign > 0 ? "long" : "short");
+    const auto averageOf = [&](int64_t cost)
+    {
+      AggregatedPositionTracker<4> tracker;
+      tracker.onFill(0, 1, Quantity::fromRaw(sign * coin), Price::fromRaw(cost + otherLeg));
+      tracker.onFill(1, 1, Quantity::fromRaw(sign * (1 - coin)), Price::fromDouble(1));
+      EXPECT_EQ(tracker.totalPosition(1).costBasis.raw(), sign * cost);
+      return tracker.totalPosition(1).avgEntryPrice.raw();
+    };
+    EXPECT_EQ(averageOf(92'233'720'368), 9'223'372'036'800'000'000);
+    EXPECT_EQ(averageOf(92'233'720'369), std::numeric_limits<int64_t>::max());
+  }
+}
+
+#if LRVX_HAS_NATIVE_INT128
+
+// Two venues and random fills on each. The cost is kept in raws of money: a
+// fill puts its value in, a reduction leaves cost * (held - closed) / held, all
+// of it rounded toward zero.
+TEST(AggregatedPositionTrackerTest, TheCostIsWhatTheFillsLeftOfIt)
+{
+  using test_cost::Wide;
+
+  for (const test_cost::FillSizes& sizes : test_cost::kFillSizes)
+  {
+    for (uint64_t seed = 1; seed <= 20; ++seed)
+    {
+      SCOPED_TRACE(std::string(sizes.name) + ", seed " + std::to_string(seed));
+      std::mt19937_64 rng(seed);
+      AggregatedPositionTracker<4> tracker;
+      // The two positions have to fit into one quantity.
+      test_cost::FillSizes each = sizes;
+      each.quantity = std::min(each.quantity, test_cost::kLargest / 64);
+      std::array<test_cost::PositionCost, 2> size;
+      std::array<int64_t, 2> held{};
+      std::array<Wide, 2> cost{};
+      const auto valueOf = [](int64_t quantity, int64_t price)
+      { return static_cast<Wide>(quantity) * price / Volume::Scale; };
+
+      for (int step = 0; step < 300; ++step)
+      {
+        const size_t venue = rng() % 2;
+        const test_cost::CostFill next = test_cost::someFill(rng, each, size[venue]);
+        size[venue].fill(next.side, next.price, next.quantity);
+        const int64_t filled = next.side == Side::BUY ? next.quantity : -next.quantity;
+
+        const int64_t before = held[venue];
+        const int64_t after = before + filled;
+        if (before == 0 || (before > 0) == (filled > 0))
+        {
+          cost[venue] += valueOf(filled, next.price);
+        }
+        else if (after != 0 && (after > 0) == (before > 0))
+        {
+          cost[venue] = cost[venue] * after / before;
+        }
+        else
+        {
+          cost[venue] = valueOf(after, next.price);
+        }
+        held[venue] = after;
+        tracker.onFill(static_cast<ExchangeId>(venue), 1, Quantity::fromRaw(filled),
+                       Price::fromRaw(next.price));
+
+        const auto position = tracker.position(static_cast<ExchangeId>(venue), 1);
+        ASSERT_EQ(position.quantity.raw(), after) << "step " << step;
+        ASSERT_EQ(position.costBasis.raw(), static_cast<int64_t>(cost[venue])) << "step " << step;
+
+        const int64_t both = held[0] + held[1];
+        if (both != 0)
+        {
+          const Wide worth = valueOf(both, next.price) - cost[0] - cost[1];
+          ASSERT_EQ(tracker.unrealizedPnl(1, Price::fromRaw(next.price)).raw(),
+                    static_cast<int64_t>(worth))
+              << "step " << step;
+        }
+      }
+    }
+  }
+}
+
+#endif  // LRVX_HAS_NATIVE_INT128
 
 // ============================================================================
 // CompositeBookMatrix Tests

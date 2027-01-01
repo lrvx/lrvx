@@ -157,9 +157,14 @@ and unrealised PnL are summed through `mulDivI64` and checked adds, so
 the aggregates the maintenance-margin check and the liquidation
 decision read are exact to the raw and identical on every toolchain.
 
+A `Volume` ends at 92 233 720 368. When a position, a sum or a product on
+the way is past that, the account counts the whole sum in doubles, from the
+full size of every position, and the result reads as the nearest `Volume`.
+The margin of such a position is therefore the margin of all of it.
+
 Python takes and returns `float`. A value is rounded to fixed point once,
-when it enters (`Volume::fromDouble` and friends), so no double travels
-through the margin arithmetic. C++ callers should prefer the fixed-point
+when it enters (`Volume::fromDouble` and friends), so inside that range no
+double travels through the margin arithmetic. C++ callers should prefer the fixed-point
 overloads; the ones that take a double are for configuration and for the
 Python module.
 

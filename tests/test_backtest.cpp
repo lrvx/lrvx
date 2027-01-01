@@ -14,9 +14,14 @@
 #include "lrvx/replay/abstract_event_reader.h"
 #include "lrvx/replay/writers/binary_log_writer.h"
 
+#include "support/cost_model.h"
+
 #include <gtest/gtest.h>
 #include <cmath>
 #include <filesystem>
+#include <random>
+#include <string>
+#include <vector>
 
 using namespace lrvx;
 
@@ -513,6 +518,204 @@ TEST_F(BacktestTest, HighPriceWeightedAverageNoOverflow)
   EXPECT_EQ(stats.totalTrades, 1);
   EXPECT_EQ(stats.winningTrades, 1);
 }
+
+namespace
+{
+
+constexpr int64_t kMillionCoins = 100'000'000'000'000;  // in raws
+
+Fill rawFill(Side side, int64_t price, int64_t quantity)
+{
+  static OrderId nextId = 1;
+  Fill fill;
+  fill.orderId = nextId;
+  fill.symbol = 1;
+  fill.side = side;
+  fill.price = Price::fromRaw(price);
+  fill.quantity = Quantity::fromRaw(quantity);
+  fill.timestampNs = UnixNanos::fromRaw(static_cast<int64_t>(nextId) * 1000);
+  ++nextId;
+  return fill;
+}
+
+Side otherSide(Side side) { return side == Side::BUY ? Side::SELL : Side::BUY; }
+
+BacktestResult freeOfFees()
+{
+  BacktestConfig config;
+  config.initialCapital = 1'000'000.0;
+  config.feeRate = 0.0;
+  return BacktestResult(config);
+}
+
+}  // namespace
+
+// A million coins at 0.00001234, then a thousand times as many at 0.00001300:
+// 1 * 1234 + 1000 * 1300 = 1001 * 1299 + 935.
+TEST_F(BacktestTest, SmallFillsMoveTheEntryPriceOfACheapCoin)
+{
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    SCOPED_TRACE(side == Side::BUY ? "long" : "short");
+    const int64_t sign = side == Side::BUY ? 1 : -1;
+    BacktestResult result = freeOfFees();
+    result.recordFill(rawFill(side, 1234, kMillionCoins));
+    for (int i = 0; i < 1000; ++i)
+    {
+      result.recordFill(rawFill(side, 1300, kMillionCoins));
+    }
+    ASSERT_EQ(result.openPositions().size(), 1u);
+    EXPECT_EQ(result.openPositions()[0].entryPrice.raw(), 1299);
+    // Marked at the last fill: 1001 * 1300 - 1301234 = 66.
+    EXPECT_EQ(result.openPositions()[0].unrealizedPnl.raw(), sign * 66'000'000);
+
+    // 1001 * 2000 - 1301234 = 700766 raws for each million.
+    result.recordFill(rawFill(otherSide(side), 2000, 1001 * kMillionCoins));
+    ASSERT_EQ(result.trades().size(), 1u);
+    EXPECT_EQ(result.trades()[0].side, side);
+    EXPECT_EQ(result.trades()[0].entryPrice.raw(), 1299);
+    EXPECT_EQ(result.trades()[0].pnl.raw(), sign * 700'766'000'000);
+    EXPECT_DOUBLE_EQ(result.computeStats().totalPnl, static_cast<double>(sign) * 7007.66);
+  }
+}
+
+// Four millions have cost 5134 for each, 2 more than 4 * 1283. What the
+// shown price leaves out is shared out between the trades.
+TEST_F(BacktestTest, PartsOfAPositionBringWhatOneCloseBrings)
+{
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    SCOPED_TRACE(side == Side::BUY ? "long" : "short");
+    const int64_t sign = side == Side::BUY ? 1 : -1;
+    BacktestResult inParts = freeOfFees();
+    BacktestResult atOnce = freeOfFees();
+    for (BacktestResult* result : {&inParts, &atOnce})
+    {
+      result->recordFill(rawFill(side, 1234, kMillionCoins));
+      result->recordFill(rawFill(side, 1300, 3 * kMillionCoins));
+    }
+
+    atOnce.recordFill(rawFill(otherSide(side), 1300, 4 * kMillionCoins));
+    ASSERT_EQ(atOnce.trades().size(), 1u);
+    EXPECT_EQ(atOnce.trades()[0].pnl.raw(), sign * 66'000'000);
+
+    inParts.recordFill(rawFill(otherSide(side), 1300, 2 * kMillionCoins));
+    ASSERT_EQ(inParts.openPositions().size(), 1u);
+    EXPECT_EQ(inParts.openPositions()[0].entryPrice.raw(), 1283);
+    EXPECT_EQ(inParts.openPositions()[0].unrealizedPnl.raw(), sign * 33'000'000);
+    inParts.recordFill(rawFill(otherSide(side), 1300, 2 * kMillionCoins));
+    ASSERT_EQ(inParts.trades().size(), 2u);
+    for (const TradeRecord& trade : inParts.trades())
+    {
+      EXPECT_EQ(trade.entryPrice.raw(), 1283);
+      EXPECT_EQ(trade.pnl.raw(), sign * 33'000'000);
+    }
+  }
+}
+
+TEST_F(BacktestTest, AFlipOpensAtThePriceOfTheFillWithNothingLeftOver)
+{
+  BacktestResult result = freeOfFees();
+  result.recordFill(rawFill(Side::BUY, 1234, kMillionCoins));
+  result.recordFill(rawFill(Side::BUY, 1300, 3 * kMillionCoins));
+  result.recordFill(rawFill(Side::SELL, 1300, 6 * kMillionCoins));
+  ASSERT_EQ(result.trades().size(), 1u);
+  EXPECT_EQ(result.trades()[0].pnl.raw(), 66'000'000);
+  ASSERT_EQ(result.openPositions().size(), 1u);
+  EXPECT_EQ(result.openPositions()[0].side, Side::SELL);
+  EXPECT_EQ(result.openPositions()[0].entryPrice.raw(), 1300);
+  EXPECT_EQ(result.openPositions()[0].unrealizedPnl.raw(), 0);
+
+  // 2 * 1300 + 1301 = 3901, bought back at 1290, and two more are a long.
+  result.recordFill(rawFill(Side::SELL, 1301, kMillionCoins));
+  result.recordFill(rawFill(Side::BUY, 1290, 5 * kMillionCoins));
+  ASSERT_EQ(result.trades().size(), 2u);
+  EXPECT_EQ(result.trades()[1].side, Side::SELL);
+  EXPECT_EQ(result.trades()[1].entryPrice.raw(), 1300);
+  EXPECT_EQ(result.trades()[1].pnl.raw(), 31'000'000);
+  // Each of them is as old as the fill that opened it, whatever was added.
+  EXPECT_EQ(result.trades()[0].entryTimeNs, result.fills()[0].timestampNs);
+  EXPECT_EQ(result.trades()[1].entryTimeNs, result.fills()[2].timestampNs);
+  result.recordFill(rawFill(Side::SELL, 1290, 2 * kMillionCoins));
+  EXPECT_EQ(result.trades()[2].pnl.raw(), 0);
+}
+
+#if LRVX_HAS_NATIVE_INT128
+
+// The same fills with the sides changed over give the same trades with the
+// opposite profit, and both are what the whole cost of the position says.
+TEST_F(BacktestTest, TradesCountTheWholeCostForALongAndForAShort)
+{
+  for (const test_cost::FillSizes& sizes : test_cost::kFillSizes)
+  {
+    for (uint64_t seed = 1; seed <= 20; ++seed)
+    {
+      SCOPED_TRACE(std::string(sizes.name) + ", seed " + std::to_string(seed));
+      std::mt19937_64 rng(seed);
+      BacktestResult result = freeOfFees();
+      BacktestResult mirror = freeOfFees();
+      test_cost::PositionCost model;
+      int64_t total = 0;
+      UnixNanos opened{};
+      for (int step = 0; step < 300; ++step)
+      {
+        const test_cost::CostFill next = test_cost::someFill(rng, sizes, model);
+        const int64_t before = model.position();
+        const int64_t entry = model.average();
+        const bool closes = before != 0 && (before > 0) != (next.side == Side::BUY);
+        const int64_t won = model.fill(next.side, next.price, next.quantity);
+        total += won;
+        const Fill fill = rawFill(next.side, next.price, next.quantity);
+        Fill opposite = fill;
+        opposite.side = otherSide(fill.side);
+        result.recordFill(fill);
+        mirror.recordFill(opposite);
+
+        if (closes)
+        {
+          const TradeRecord& trade = result.trades().back();
+          ASSERT_EQ(trade.side, before > 0 ? Side::BUY : Side::SELL) << "step " << step;
+          ASSERT_EQ(trade.entryPrice.raw(), entry) << "step " << step;
+          ASSERT_EQ(trade.quantity.raw(), std::min(std::abs(before), next.quantity))
+              << "step " << step;
+          ASSERT_EQ(trade.pnl.raw(), won) << "step " << step;
+          ASSERT_EQ(mirror.trades().back().pnl.raw(), -won) << "step " << step;
+          ASSERT_EQ(mirror.trades().back().entryPrice.raw(), entry) << "step " << step;
+          ASSERT_EQ(trade.entryTimeNs, opened) << "step " << step;
+          ASSERT_EQ(mirror.trades().back().entryTimeNs, opened) << "step " << step;
+        }
+        if (before == 0 || (before > 0) != (model.position() > 0))
+        {
+          opened = fill.timestampNs;
+        }
+
+        const int64_t mark = test_cost::somePrice(rng, sizes, next.price);
+        const int64_t position = model.position();
+        for (BacktestResult* each : {&result, &mirror})
+        {
+          SCOPED_TRACE(each == &result ? "as filled" : "mirrored");
+          const int64_t sign = each == &result ? 1 : -1;
+          each->markPrice(1, Price::fromRaw(mark));
+          const std::vector<OpenPosition> open = each->openPositions();
+          ASSERT_EQ(open.size(), position == 0 ? 0u : 1u) << "step " << step;
+          if (position != 0)
+          {
+            ASSERT_EQ(open[0].side, sign * position > 0 ? Side::BUY : Side::SELL);
+            ASSERT_EQ(open[0].quantity.raw(), std::abs(position)) << "step " << step;
+            ASSERT_EQ(open[0].entryPrice.raw(), model.average()) << "step " << step;
+            ASSERT_EQ(open[0].unrealizedPnl.raw(),
+                      sign * model.profitOf(std::abs(position), mark))
+                << "step " << step;
+          }
+        }
+      }
+      EXPECT_EQ(result.computeStats().totalPnl, Volume::fromRaw(total).toDouble());
+      EXPECT_EQ(mirror.computeStats().totalPnl, Volume::fromRaw(-total).toDouble());
+    }
+  }
+}
+
+#endif  // LRVX_HAS_NATIVE_INT128
 
 TEST_F(BacktestTest, HighPriceMultipleRoundTrips)
 {
