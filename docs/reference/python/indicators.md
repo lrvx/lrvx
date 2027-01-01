@@ -430,6 +430,7 @@ for v in stream:
 | `Skewness` | `lrvx.Skewness(period)` | SingleInput |
 | `Kurtosis` | `lrvx.Kurtosis(period)` | SingleInput |
 | `ROC` | `lrvx.ROC(period)` | SingleInput |
+| `CMO` | `lrvx.CMO(period)` | SingleInput |
 | `RollingZScore` | `lrvx.RollingZScore(period)` | SingleInput |
 | `ShannonEntropy` | `lrvx.ShannonEntropy(period, bins)` | SingleInput |
 | `AutoCorrelation` | `lrvx.AutoCorrelation(window, lag)` | SingleInput |
@@ -439,6 +440,9 @@ for v in stream:
 | `CCI` | `lrvx.CCI(period)` | BarInput |
 | `CHOP` | `lrvx.CHOP(period)` | BarInput |
 | `Stochastic` | `lrvx.Stochastic(k_period, d_period)` | BarInput |
+| `Keltner` | `lrvx.Keltner(period, atr_period, multiplier)` | BarInput |
+| `Aroon` | `lrvx.Aroon(period)` | HighLowInput |
+| `Donchian` | `lrvx.Donchian(period)` | HighLowInput |
 | `ParkinsonVol` | `lrvx.ParkinsonVol(period)` | HighLowInput |
 | `RogersSatchellVol` | `lrvx.RogersSatchellVol(period)` | OhlcInput |
 | `Correlation` | `lrvx.Correlation(period)` | PairInput |

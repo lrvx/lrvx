@@ -12,13 +12,14 @@ FIX could not quote at all.
 
 `FixCodec::decode` is the same function for `D`/`F`/`G` and for
 `i`/`Z`, so the strictness below is the same on all of them. Every refusal
-fills in the reason of the two-argument
-`decode(const std::string&, std::string*)`, formatted as
+fills in the reason of
+`decode(const SymbolScales&, const std::string&, std::string*)`, formatted as
 `<FixFieldName>(<tag>): <what was wrong>` -- `ClOrdID(11)`, `Account(1)`,
 `Symbol(55)`. `FixConnection` puts that string in the `Text` (58) of the
 `QuoteStatusReport` it answers a refused MassQuote/QuoteCancel with, which is
-the only place the sender ever sees it. The one-argument `decode` remains the
-decoder hook the gateways install.
+the only place the sender ever sees it. The reason is optional. The first
+argument says how many digits each instrument carries
+([Per-symbol scale](clearing.md#per-symbol-scale)).
 
 ### The id fields
 

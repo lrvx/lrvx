@@ -17,7 +17,13 @@ from __future__ import annotations
 from decimal import Decimal, localcontext
 from typing import List, Optional, Sequence, Tuple, Union
 
-from . import Amount, Pool, Token, _DEX_CTX
+from . import Amount, Pool, Token, UniswapV2, UniswapV3, _DEX_CTX
+
+# topic0 of the swap event of each pool.
+# Swap(address,uint256,uint256,uint256,uint256,address)
+_V2_SWAP_TOPIC = "0xd78ad95fa46c994b6551d0da85fc275fe613ce37657fb8d5e3d130840159d822"
+# Swap(address,address,int256,int256,uint160,uint128,int24)
+_V3_SWAP_TOPIC = "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67"
 
 # A swap event: (ts, in_token_index, amount_in_wei, out_token_index).
 # A checkpoint event: (ts, reserve0_wei, reserve1_wei).
@@ -75,24 +81,33 @@ class Tape:
 
     @classmethod
     def from_evm_logs(cls, pool: Pool, swap_logs: Sequence[dict]) -> "Tape":
-        """Build from decoded Uniswap v2 Swap logs.
+        """Build from the Swap logs of a UniswapV2 or a UniswapV3 pool.
 
-        Each log is the eth_getLogs dict; the data word layout is
-        (amount0In, amount1In, amount0Out, amount1Out). token0/token1 of `pool` must
-        match the pool's on-chain token order.
+        Each log is the eth_getLogs dict. The data words of v2 are (amount0In, amount1In,
+        amount0Out, amount1Out); those of v3 start with amount0 and amount1, signed, and the
+        positive one is the input. token0/token1 of `pool` must match the pool's on-chain
+        token order. A log with ``removed: true``, from a block that was rolled back, is
+        skipped.
         """
+        v3 = _swap_topic(pool) == _V3_SWAP_TOPIC
         tape = cls(pool)
         for lg in swap_logs:
+            if lg.get("removed"):
+                continue
             data = lg["data"][2:] if lg["data"].startswith("0x") else lg["data"]
             words = [int(data[k:k + 64], 16) for k in range(0, len(data), 64)]
-            a0in, a1in = words[0], words[1]
+            if v3:
+                in0, in1 = _signed(words[0]), _signed(words[1])
+            else:
+                # Both inputs can be above 0, when a swap also returns some of its output.
+                in0, in1 = words[0] - words[2], words[1] - words[3]
             ts = int(lg.get("blockNumber", lg.get("ts", 0)), 16) if isinstance(
                 lg.get("blockNumber", lg.get("ts", 0)), str) else int(lg.get("blockNumber",
                                                                               lg.get("ts", 0)))
-            if a0in > 0:
-                tape.swap_wei(ts, a0in, base_for_quote=True)
-            elif a1in > 0:
-                tape.swap_wei(ts, a1in, base_for_quote=False)
+            if in0 > 0:
+                tape.swap_wei(ts, in0, base_for_quote=True)
+            elif in1 > 0:
+                tape.swap_wei(ts, in1, base_for_quote=False)
         return tape
 
     # -- replay --
@@ -168,6 +183,20 @@ class Tape:
             return df
         except ImportError:
             return rows
+
+
+def _swap_topic(pool: Pool) -> str:
+    """topic0 of the event that an EVM pool logs for a swap."""
+    if isinstance(pool, UniswapV3):
+        return _V3_SWAP_TOPIC
+    if isinstance(pool, UniswapV2):
+        return _V2_SWAP_TOPIC
+    raise ValueError(f"no swap logs for a {pool.venue} pool (use UniswapV2 or UniswapV3)")
+
+
+def _signed(word: int) -> int:
+    """A 256-bit word as a signed number."""
+    return word - (1 << 256) if word >> 255 else word
 
 
 def _has_ranges(pool: Pool) -> bool:

@@ -36,8 +36,8 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
       clearing_(cfg_, sink_,
                 engine::Clearing::Hooks{
                     this,
-                    [](void* c, OrderId id, int64_t qtyRaw)
-                    { return static_cast<MatchingEngine*>(c)->consumeOrderIM(id, qtyRaw); },
+                    [](void* c, OrderId id, int64_t qtyRaw, int64_t priceRaw)
+                    { return static_cast<MatchingEngine*>(c)->consumeOrderIM(id, qtyRaw, priceRaw); },
                     [](void* c, OrderId id, int64_t qtyRaw, uint64_t acct)
                     { static_cast<MatchingEngine*>(c)->releaseOrderIM(id, qtyRaw, acct); },
                     [](void* c, uint64_t acct)
@@ -81,6 +81,8 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
           engine::LastLook::Sweep sweep{taker, leaves};
           return resolveHoldsFor(resting, &sweep);
         });
+    matcher_.setRestingHeldHook([this](OrderId resting)
+                                { return lastLook_.heldQtyFor(resting); });
   }
 
   // An STP decrement trims a resting order in place. Freeing the reservation
@@ -309,6 +311,13 @@ void MatchingEngine<Book>::submit(const InboundCommand& cmd, SeqNanos tsNs)
       onAdjustPosition(*ap);
     }
   }
+  else if (const auto* rs = std::get_if<ReleaseSession>(&cmd))
+  {
+    if (rs->symbol == cfg_.id)
+    {
+      sessions_.release(rs->session);
+    }
+  }
   else if (std::get_if<TimeTick>(&cmd) != nullptr)
   {
     // Pure time sweep: expireHolds/expireOrders already ran above. Sequenced
@@ -321,12 +330,12 @@ void MatchingEngine<Book>::submit(const InboundCommand& cmd, SeqNanos tsNs)
   // it is dropped, and the venue carries on as if it had never been sent.
   // Snapshot-only records are supposed to land here; a new LIVE command is
   // not, and nothing but this says so.
-  static_assert(std::variant_size_v<InboundCommand> == 37,
+  static_assert(std::variant_size_v<InboundCommand> == 38,
                 "new InboundCommand alternative: give it a branch in submit(), or confirm it "
                 "is snapshot-only and handled in applySnapshotRecord");
   processOco();
-  repeg();
   mmpEnforce();
+  repeg();  // last: a peg follows the book the passes above leave
 }
 
 // Idempotent time sweep: advance engine time and resolve overdue last-look

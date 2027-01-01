@@ -111,7 +111,7 @@ std::string ask(int fd, const std::string& request)
 // knows nothing about the verb.
 TEST(VenueControlMethods, RegisteredMethodIsServedOverTcp)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   ASSERT_TRUE(reg.listInstrument(listed(1)));
 
   std::vector<InboundCommand> forwarded;
@@ -179,7 +179,7 @@ TEST(VenueControlMethods, RegisteredMethodIsServedOverTcp)
 // reached the wrong process.
 TEST(VenueControlMethods, UnknownMethodAnswersWithTheName)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   ControlApi api(reg);
 
   const std::string answer = api.handle(R"({"method":"parkInstrument","symbol":1})");
@@ -211,7 +211,7 @@ TEST(VenueControlMethods, UnknownMethodAnswersWithTheName)
 // silently answers in place of another.
 TEST(VenueControlMethods, RegistrationRefusesCollisions)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   ControlApi api(reg);
   auto stub = [](const ControlRequest&)
   { return ControlApi::ok(); };

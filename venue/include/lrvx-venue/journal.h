@@ -22,6 +22,8 @@
  * partial/garbage command. The crc is what separates damage from a foreign
  * format, so it is verified BEFORE the stamp and the tag it covers are
  * believed; loadReported names which of the two ended the read and where.
+ * A writer that continues a file has to cut the torn tail off first (cutTo):
+ * a record appended behind it can never be read. SequencedShard::start() does.
  *
  * Format compatibility: ONE version is readable, the one this build writes.
  * A file in any other version is refused by name (JournalFormatError) rather
@@ -32,7 +34,8 @@
  * even in the default (Sync::Off) mode, unlike a userspace-buffered stream.
  * Sync::Full additionally fsync()s each record, so it also survives power loss;
  * that is the mode a production venue should run its shard WAL in (trading
- * throughput for durability). SequencedShard selects the mode.
+ * throughput for durability). SequencedShard selects the mode. A write or an
+ * fsync the system refuses throws; the record is then not in the file.
  */
 #pragma once
 
@@ -42,12 +45,17 @@
 #include "lrvx/util/base/scale_check.h"  // LRVX_SCALE_CHECKS: it changes the on-disk layout
 #include "lrvx/util/crc32.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -97,10 +105,11 @@ static_assert(std::is_trivially_copyable_v<SetRiskLimits>, "SetRiskLimits must b
 static_assert(std::is_trivially_copyable_v<AdjustPosition>, "AdjustPosition must be blittable");
 static_assert(std::is_trivially_copyable_v<SetAccountRiskLimits>,
               "SetAccountRiskLimits must be blittable");
+static_assert(std::is_trivially_copyable_v<ReleaseSession>, "ReleaseSession must be blittable");
 static_assert(std::is_trivially_copyable_v<QuoteLadderLevel>,
               "QuoteLadderLevel must be blittable");
 static_assert(std::is_trivially_copyable_v<QuoteLadder>, "QuoteLadder must be blittable");
-static_assert(std::variant_size_v<InboundCommand> == 37,
+static_assert(std::variant_size_v<InboundCommand> == 38,
               "new InboundCommand alternative: extend expectedBodySize/appendDecoded and the "
               "blittable asserts above");
 
@@ -185,6 +194,8 @@ static_assert(std::has_unique_object_representations_v<SetRiskLimits>,
               "SetRiskLimits carries padding");
 static_assert(std::has_unique_object_representations_v<SetAccountRiskLimits>,
               "SetAccountRiskLimits carries padding");
+static_assert(std::has_unique_object_representations_v<ReleaseSession>,
+              "ReleaseSession carries padding");
 static_assert(std::has_unique_object_representations_v<AdjustPosition>,
               "AdjustPosition carries padding");
 static_assert(std::has_unique_object_representations_v<QuoteLadderLevel>,
@@ -203,7 +214,8 @@ static_assert(kQuoteLadderHeadSize ==
                       sizeof(QuoteLadder::symbol) + sizeof(QuoteLadder::levels) +
                       sizeof(QuoteLadder::stp) + sizeof(QuoteLadder::lastLook) +
                       sizeof(QuoteLadder::postOnly) + sizeof(QuoteLadder::reduceOnly) +
-                      sizeof(QuoteLadder::tif) + sizeof(QuoteLadder::pad0_),
+                      sizeof(QuoteLadder::tif) + sizeof(QuoteLadder::pad0_) +
+                      sizeof(QuoteLadder::session),
               "QuoteLadder has a gap between its head and its levels");
 static_assert(sizeof(QuoteLadder) ==
                   kQuoteLadderHeadSize + kQuoteLadderLevels * sizeof(QuoteLadderLevel),
@@ -281,6 +293,11 @@ static_assert(sizeof(QuoteLadder) ==
 // 23/24 -> 25/26: the same commands give other fills and other reports than
 // the previous build gave for them (docs/venue/runtime.md says which), so the
 // pair moves for the reason it did at 9/10, whether or not a body changed size.
+// Bodies did change as well: CancelOrder, ModifyOrder and RestoreOrder carry how
+// an order is named, and RestoreHeld carries whether the taker is tracked and,
+// for an order held whole, its deadline and its OCO group. The two totals of
+// RestoreHeld are now the ones confirmed when the snapshot was written. There is
+// one new body, ReleaseSession (tag 37).
 #if LRVX_SCALE_CHECKS
 inline constexpr uint8_t kRecordVersion = 26;
 #else
@@ -348,12 +365,12 @@ consteval uint64_t bodyLayoutFingerprint()
 // that did not add up during recovery. Now it stops the build here, next to
 // the version it invalidates.
 #if LRVX_SCALE_CHECKS
-static_assert(bodyLayoutFingerprint() == 0x50d8206f5955c1fbULL,
+static_assert(bodyLayoutFingerprint() == 0x01e8ddbae0500236ULL,
               "a journaled command struct changed size, so the on-disk layout is no longer the "
               "one kRecordVersion promises. Bump kRecordVersion, update this fingerprint, and "
               "record the change in docs/venue/runtime.md");
 #else
-static_assert(bodyLayoutFingerprint() == 0xe2b33d7b407dbdcbULL,
+static_assert(bodyLayoutFingerprint() == 0xec6aa7a4c6141216ULL,
               "a journaled command struct changed size, so the on-disk layout is no longer the "
               "one kRecordVersion promises. Bump kRecordVersion, update this fingerprint, and "
               "record the change in docs/venue/runtime.md");
@@ -394,6 +411,14 @@ class JournalFormatError : public std::runtime_error
   explicit JournalFormatError(const std::string& what) : std::runtime_error(what) {}
 };
 
+// The file is in this build's format and part of it cannot be read, with
+// history behind the damage. A torn tail is not this: nothing follows it.
+class JournalDamageError : public std::runtime_error
+{
+ public:
+  explicit JournalDamageError(const std::string& what) : std::runtime_error(what) {}
+};
+
 class Journal
 {
  public:
@@ -412,6 +437,10 @@ class Journal
   // A recovering writer MUST open in Append: Truncate erases the very log the
   // process is supposed to replay. SequencedShard always uses Append; Truncate
   // is for starting a fresh log on a path the caller knows is disposable.
+  //
+  // Append writes after whatever the file ends with, and nothing written after
+  // a torn record can be read back. Whoever opens a file a crash may have cut
+  // reads it with loadReported() first and calls cutTo(stopOffset).
   enum class OpenMode
   {
     Truncate,
@@ -425,7 +454,7 @@ class Journal
                    OpenMode mode = OpenMode::Truncate)
       : sync_(sync)
   {
-    fd_ = openFile(path, mode);
+    adopt(path, openFile(path, mode));
   }
 
   ~Journal()
@@ -443,16 +472,31 @@ class Journal
   // checkpoint). Resets the per-segment record/byte counters; they count
   // appends since open, so on an Append reopen of an existing file they
   // approximate the segment size from this process's perspective only.
+  //
+  // Throws and stays on the current file when that file cannot be made durable
+  // or the new one cannot be opened.
   void reopen(const std::string& path, OpenMode mode)
   {
+    flush();
+    const OpenedFile next = openFile(path, mode);
     if (fd_ >= 0)
     {
-      lrvx::fileio::syncFd(fd_);
       lrvx::fileio::closeFd(fd_);
     }
-    fd_ = openFile(path, mode);
+    adopt(path, next);
     count_.store(0, std::memory_order_relaxed);
     bytes_.store(0, std::memory_order_relaxed);
+  }
+
+  // Drop everything past `size`, durably: how a recovering writer removes the
+  // torn record a crash left behind, before it appends anything.
+  void cutTo(uint64_t size)
+  {
+    if (!lrvx::fileio::truncateTo(fd_, size) || !lrvx::fileio::syncFd(fd_))
+    {
+      throw std::runtime_error(failureMessage("cannot be cut to its last whole record"));
+    }
+    size_ = size;
   }
 
   void append(const InboundCommand& c) { append(c, 0); }
@@ -460,8 +504,15 @@ class Journal
   // Write-ahead record: [ts][stamp][tag][len][body][crc]. The sequencer
   // timestamp is journaled so replay reproduces last-look / MMP / LULD timing
   // exactly; the stamp names the format the body was written in.
+  //
+  // Throws when the record could not be written or, under Sync::Full, made
+  // durable. The file then ends where it did before the call.
   void append(const InboundCommand& c, int64_t tsNs)
   {
+    if (cutFailed_ || syncFailed_)
+    {
+      throw std::runtime_error(failureMessage("takes no more records after a failed write"));
+    }
     // The alternative's own tag, not its position in the variant. See
     // kWireTag: the two used to be the same thing, which made reordering the
     // variant a silent re-read of every old journal.
@@ -491,27 +542,39 @@ class Journal
           appendBytes(&crc, sizeof(crc));
         },
         c);
-    writeAll(rec_.data(), rec_.size());
+    if (!lrvx::fileio::writeAll(fd_, rec_.data(), rec_.size()))
+    {
+      const std::string what = failureMessage("write failed", errno);
+      cutFailed_ = !lrvx::fileio::truncateTo(fd_, size_);
+      throw std::runtime_error(what);
+    }
     if (sync_ == Sync::Full)
     {
-      lrvx::fileio::syncFd(fd_);
+      if (!lrvx::fileio::syncFd(fd_))
+      {
+        const std::string what = noteSyncFailure();
+        cutFailed_ = !lrvx::fileio::truncateTo(fd_, size_);
+        throw std::runtime_error(what);
+      }
     }
     else if (sync_ == Sync::Group)
     {
       dirty_ = true;
     }
+    size_ += rec_.size();
     count_.fetch_add(1, std::memory_order_relaxed);
     bytes_.fetch_add(rec_.size(), std::memory_order_relaxed);
   }
 
   // Make everything appended since the last call durable. A no-op unless there
   // is something to make durable, so calling it on every quiet batch costs a
-  // branch rather than a syscall.
+  // branch rather than a syscall. Throws when the system refuses: none of those
+  // records may be acknowledged then.
   void sync()
   {
     if (dirty_ && fd_ >= 0)
     {
-      lrvx::fileio::syncFd(fd_);
+      flush();
       ++syncs_;
       dirty_ = false;
     }
@@ -526,9 +589,15 @@ class Journal
 
   void flush()
   {
-    if (fd_ >= 0)
+    // A second fsync after a failed one can report success for bytes the
+    // system has already dropped, so the first failure is the answer.
+    if (syncFailed_)
     {
-      lrvx::fileio::syncFd(fd_);
+      throw std::runtime_error(failureMessage("was not made durable"));
+    }
+    if (fd_ >= 0 && !lrvx::fileio::syncFd(fd_))
+    {
+      throw std::runtime_error(noteSyncFailure());
     }
   }
   // Records/bytes appended since open (atomic: the shard's idle sweeper reads
@@ -551,10 +620,14 @@ class Journal
   //
   // Intact:  the read stopped on a record boundary with nothing left over.
   // Torn:    the last record's bytes are not all in the file -- the ordinary
-  //          shape of a crash, and the prefix ahead of it is sound.
+  //          shape of a crash, and the prefix ahead of it is sound. Zeros to
+  //          the end of the file count as missing bytes: a file whose length
+  //          reached the disk before its data reads back that way.
   // Corrupt: a record failed to verify and WHOLE BYTES FOLLOW it, so the file
   //          was not cut short: it rotted, and there is history behind the
-  //          hole that this build will not replay.
+  //          hole that this build will not replay. So is a record that does
+  //          verify and has a length its command cannot have, wherever it is:
+  //          nothing of it is missing, it was written like that.
   enum class Tail : uint8_t
   {
     Intact,
@@ -573,6 +646,10 @@ class Journal
     // Byte offset of the first record that was not recovered; the file size
     // when the tail is Intact.
     uint64_t stopOffset{0};
+    uint64_t fileSize{0};
+    // Nothing was recovered although a whole header of this build's format
+    // stands at the start: the very first record is damaged.
+    bool firstRecordBad{false};
   };
 
   // Replay records with their sequencer timestamps. Stops at the first record
@@ -586,9 +663,17 @@ class Journal
   // after the header was laid out by rules this build does not have. Returning
   // a prefix there would hand back a state that looks plausible and is short of
   // history, which is the outcome the whole recovery path is written to refuse.
+  //
+  // It throws the same for a file whose first record is damaged: there is
+  // nobody here to tell that the empty result is not an empty history.
   static std::vector<std::pair<int64_t, InboundCommand>> loadTimed(const std::string& path)
   {
-    return loadReported(path).records;
+    LoadReport report = loadReported(path);
+    if (report.firstRecordBad)
+    {
+      throw JournalFormatError(unreadableFileMessage(path, kRecordStamp));
+    }
+    return std::move(report.records);
   }
 
   // THE CRC DECIDES WHICH FAILURE THIS IS, so it is checked before anything
@@ -607,15 +692,15 @@ class Journal
   // statement and is refused by name, exactly as before.
   //
   // The other half of the rule: "the largest intact prefix" has to be a prefix
-  // OF SOMETHING. A file whose very first record does not read has never been
-  // this build's file, and handing back zero records from it is not a prefix,
+  // OF SOMETHING. Zero records from a file with a header in it is not a prefix,
   // it is the whole history lost without a word -- the outcome every check in
-  // this loader exists to refuse. So a stop at offset 0, with a header there to
-  // read, is refused by name rather than returned. That is also where a
-  // genuinely foreign file usually lands: a version that moves a field moves
-  // the frame the crc is computed over, so a foreign build's crc does not match
-  // the one computed here either. "Crc valid, stamp foreign" is the narrow
-  // case; "the file reads as nothing at all" is the common one.
+  // this loader exists to refuse. So at offset 0 the stamp is asked after all:
+  // another one than ours is refused by name, and ours sets firstRecordBad.
+  // The first is where a genuinely foreign file usually lands: a version that
+  // moves a field moves the frame the crc is computed over, so a foreign
+  // build's crc does not match the one computed here either. "Crc valid, stamp
+  // foreign" is the narrow case; "the file reads as nothing at all" is the
+  // common one.
   //
   // Truncation is the exception, because truncation is not a statement about
   // format: a file that simply ENDS inside a record whose shape this build
@@ -628,12 +713,27 @@ class Journal
     std::ifstream in(path, std::ios::binary);
     if (!in)
     {
+      if (std::filesystem::exists(path))
+      {
+        throwUnreadable(path, 0);
+      }
       return report;
     }
     in.seekg(0, std::ios::end);
     const std::streamoff endPos = in.tellg();
-    const uint64_t fileSize = endPos > 0 ? static_cast<uint64_t>(endPos) : 0;
+    if (endPos < 0)
+    {
+      throwUnreadable(path, 0);
+    }
+    const uint64_t fileSize = static_cast<uint64_t>(endPos);
+    report.fileSize = fileSize;
     in.seekg(0, std::ios::beg);
+    // What a record that cannot be read says about the file, `end` being the
+    // offset behind it. Reads ahead, so it is asked only when the load stops.
+    const auto tailAfter = [&](uint64_t end)
+    {
+      return onlyZerosFrom(in, end) ? Tail::Torn : Tail::Corrupt;
+    };
 
     std::vector<uint8_t> frame;  // header+body, staged for one-shot crc
     uint64_t off = 0;
@@ -654,19 +754,22 @@ class Journal
       frame.resize(kHeaderSize);
       if (!in.read(reinterpret_cast<char*>(frame.data()), kHeaderSize))
       {
-        report.tail = Tail::Torn;
-        break;
+        throwUnreadable(path, off);
       }
       uint32_t len;
       std::memcpy(&len, frame.data() + 10, sizeof(len));
-      // A header is there, so from here on a stop that recovers nothing is a
-      // file this build cannot read rather than a prefix of one it can.
+      // A header is there, so from here on a stop that recovers nothing is not
+      // a prefix of anything.
       const uint8_t stamp = frame[8];
       const auto refuseIfNothingRead = [&]
       {
         if (report.records.empty())
         {
-          throw JournalFormatError(unreadableFileMessage(path, stamp));
+          if (stamp != kRecordStamp)
+          {
+            throw JournalFormatError(unreadableFileMessage(path, stamp));
+          }
+          report.firstRecordBad = true;
         }
       };
       // A length past the largest body this build writes describes no record
@@ -677,7 +780,7 @@ class Journal
       if (len > maxBodySize())
       {
         refuseIfNothingRead();
-        report.tail = off + kHeaderSize < fileSize ? Tail::Corrupt : Tail::Torn;
+        report.tail = tailAfter(off + kHeaderSize);
         break;
       }
       // The extent the header claims, now that the claim is one this build
@@ -687,30 +790,59 @@ class Journal
       // a power cut, the ordinary torn tail. This is the one stop that is NOT
       // refused when it recovers nothing -- a segment rotated and then cut
       // inside its first append is a crash, not an unreadable file.
+      //
+      // The header has to be one an append of ours starts with, because a torn
+      // tail gets cut off: a length that rotted near the end of the file also
+      // reaches past it, with whole records behind it.
       if (need > left)
       {
-        report.tail = Tail::Torn;
+        if (report.records.empty() && stamp != kRecordStamp && !allZero(frame))
+        {
+          throw JournalFormatError(versionMismatchMessage(path, 0, stamp));
+        }
+        const uint32_t expect = expectedBodySize(frame[9]);
+        bool ours = stamp == kRecordStamp && expect != 0 && bodySizeAccepted(frame[9], len, expect);
+        // One flipped bit turns the length of a ladder into that of a deeper
+        // one. Its level count is a second witness, once the file has it.
+        if (ours && frame[9] == kQuoteLadderWireTag && left >= kHeaderSize + kQuoteLadderHeadSize)
+        {
+          frame.resize(kHeaderSize + kQuoteLadderHeadSize);
+          if (!in.read(reinterpret_cast<char*>(frame.data() + kHeaderSize), kQuoteLadderHeadSize))
+          {
+            throwUnreadable(path, off);
+          }
+          ours = quoteLadderLengthAgrees(frame.data() + kHeaderSize, len);
+        }
+        if (ours)
+        {
+          report.tail = Tail::Torn;
+          break;
+        }
+        report.tail = allZero(frame) ? tailAfter(off + kHeaderSize) : Tail::Corrupt;
+        if (report.tail == Tail::Corrupt)
+        {
+          refuseIfNothingRead();
+        }
         break;
       }
       frame.resize(kHeaderSize + len);
-      if (!in.read(reinterpret_cast<char*>(frame.data() + kHeaderSize), len))
-      {
-        report.tail = Tail::Torn;  // torn body
-        break;
-      }
       uint32_t crc;
-      if (!in.read(reinterpret_cast<char*>(&crc), sizeof(crc)))
+      if (!in.read(reinterpret_cast<char*>(frame.data() + kHeaderSize), len) ||
+          !in.read(reinterpret_cast<char*>(&crc), sizeof(crc)))
       {
-        report.tail = Tail::Torn;  // torn crc
-        break;
+        throwUnreadable(path, off);
       }
       // Whole, and verified or not: from here the record either stops the read
       // as damage, or its header speaks for the build that wrote it.
-      const Tail damaged = off + need < fileSize ? Tail::Corrupt : Tail::Torn;
       if (lrvx::util::Crc32::compute(frame.data(), frame.size()) != crc)
       {
-        refuseIfNothingRead();
-        report.tail = damaged;
+        report.tail = tailAfter(off + need);
+        // A file of zeros is a segment whose data never arrived, not a file in
+        // another format.
+        if (report.tail != Tail::Torn || crc != 0 || !allZero(frame))
+        {
+          refuseIfNothingRead();
+        }
         break;
       }
 
@@ -731,26 +863,21 @@ class Journal
         // not.
         throw JournalFormatError(unknownTagMessage(path, tag, report.records.size()));
       }
-      if (!bodySizeAccepted(tag, len, expect))
+      // The body has to be the size its tag asks for, and a ladder's also the
+      // one its own `levels` byte does. The crc has already passed, so a
+      // mismatch is not damage in transit -- it is a record laid out by rules
+      // this build does not have, and applying it would replay a command
+      // nobody sent. Nor is it an append cut short, so it is never Torn.
+      if (!bodySizeAccepted(tag, len, expect) ||
+          (tag == kQuoteLadderWireTag && !quoteLadderLengthAgrees(frame.data() + kHeaderSize, len)))
       {
         refuseIfNothingRead();
-        report.tail = damaged;  // body the wrong size for its tag: corrupt, stop
+        report.tail = Tail::Corrupt;
         break;
       }
 
       int64_t ts;
       std::memcpy(&ts, frame.data(), sizeof(ts));
-      // The one length that the framing alone cannot confirm: a ladder's
-      // record length has to be the length its own `levels` byte asks for.
-      // The crc has already passed, so a mismatch is not damage in transit --
-      // it is a record laid out by rules this build does not have, and
-      // applying its rungs would replay a ladder nobody sent.
-      if (tag == kQuoteLadderWireTag && !quoteLadderLengthAgrees(frame.data() + kHeaderSize, len))
-      {
-        refuseIfNothingRead();
-        report.tail = damaged;
-        break;
-      }
       appendDecoded(report.records, ts, tag, frame.data() + kHeaderSize, len);
       off += need;
     }
@@ -758,6 +885,14 @@ class Journal
   }
 
  private:
+  // The bytes are there and the system does not hand them over. Not a torn
+  // tail: what cannot be read now may be read later, and must not be cut off.
+  [[noreturn]] static void throwUnreadable(const std::string& path, uint64_t offset)
+  {
+    throw std::runtime_error("Journal: '" + path + "' cannot be read at byte " +
+                             std::to_string(offset));
+  }
+
   // What to tell an operator whose file this build will not read. The point is
   // to name the two versions: the old failure mode was a length that did not
   // add up, several structs away from the field that had changed.
@@ -805,7 +940,40 @@ class Journal
  public:
   static constexpr uint32_t expectedBodySizeForTag(uint8_t tag) { return expectedBodySize(tag); }
 
+  // Where a load that did not end cleanly stopped, in the words an operator
+  // needs to find it.
+  static std::string stopMessage(const std::string& path, const LoadReport& r)
+  {
+    return "journal '" + path + "' cannot be read from record " +
+           std::to_string(r.records.size()) + " (byte " + std::to_string(r.stopOffset) + ", " +
+           std::to_string(r.fileSize - r.stopOffset) + " bytes to the end of the file)";
+  }
+
  private:
+  static bool allZero(const std::vector<uint8_t>& bytes)
+  {
+    return std::all_of(bytes.begin(), bytes.end(), [](uint8_t b)
+                       { return b == 0; });
+  }
+
+  // True at the end of the file too: nothing is left there but nothing.
+  static bool onlyZerosFrom(std::ifstream& in, uint64_t from)
+  {
+    in.clear();
+    in.seekg(static_cast<std::streamoff>(from), std::ios::beg);
+    std::vector<uint8_t> chunk(64 * 1024);
+    while (in)
+    {
+      in.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+      chunk.resize(static_cast<size_t>(in.gcount()));
+      if (!allZero(chunk))
+      {
+        return false;
+      }
+    }
+    return in.eof() && !in.bad();
+  }
+
   // The largest body any command in this build occupies on disk. The bound the
   // loader reads a record against when the header's own length is the part it
   // cannot trust yet.
@@ -924,6 +1092,8 @@ class Journal
         return sizeof(AdjustPosition);
       case 36:
         return sizeof(SetAccountRiskLimits);
+      case 37:
+        return sizeof(ReleaseSession);
       case 35:
         // The MAXIMUM, not the only length: a ladder record is as long as the
         // rungs it names (bodySizeAccepted below). Every caller that wants
@@ -1072,6 +1242,9 @@ class Journal
       case 36:
         v.emplace_back(ts, fromBody<SetAccountRiskLimits>(body));
         break;
+      case 37:
+        v.emplace_back(ts, fromBody<ReleaseSession>(body));
+        break;
     }
   }
 
@@ -1083,8 +1256,16 @@ class Journal
   // runs on the matching path with an order waiting -- so the cheaper place to
   // pay is the one that is already stopped (lrvx::fileio::reserveFirstBlock).
   // A byte left behind by a failure there would sit in front of record 0, so a
-  // failure is fatal to the open rather than ignored.
-  static int openFile(const std::string& path, OpenMode mode)
+  // failure is fatal to the open rather than ignored, and the file goes with it:
+  // an empty segment newer than the one still being written would be taken for
+  // the current one at the next start.
+  struct OpenedFile
+  {
+    int fd{-1};
+    uint64_t size{0};
+  };
+
+  static OpenedFile openFile(const std::string& path, OpenMode mode)
   {
     const int fd = lrvx::fileio::openForWrite(
         path, mode == OpenMode::Truncate ? lrvx::fileio::OpenMode::Truncate
@@ -1093,12 +1274,21 @@ class Journal
     {
       throw std::runtime_error("Journal: cannot open '" + path + "' for writing");
     }
-    if (mode == OpenMode::Truncate && !lrvx::fileio::reserveFirstBlock(fd))
+    const bool fresh = mode == OpenMode::Truncate;
+    if (fresh && !lrvx::fileio::reserveFirstBlock(fd))
     {
       lrvx::fileio::closeFd(fd);
+      std::error_code ec;
+      std::filesystem::remove(path, ec);
       throw std::runtime_error("Journal: cannot prepare '" + path + "' for writing");
     }
-    return fd;
+    const std::optional<uint64_t> size = fresh ? 0 : lrvx::fileio::sizeOf(fd);
+    if (!size)
+    {
+      lrvx::fileio::closeFd(fd);
+      throw std::runtime_error("Journal: cannot tell how long '" + path + "' is");
+    }
+    return OpenedFile{fd, *size};
   }
 
   void appendBytes(const void* p, size_t n)
@@ -1107,16 +1297,38 @@ class Journal
     rec_.insert(rec_.end(), b, b + n);
   }
 
-  void writeAll(const uint8_t* p, size_t n)
+  void adopt(const std::string& path, const OpenedFile& file)
   {
-    if (!lrvx::fileio::writeAll(fd_, p, n))
-    {
-      throw std::runtime_error("Journal: write failed");
-    }
+    path_ = path;
+    fd_ = file.fd;
+    size_ = file.size;
+    dirty_ = false;
+    cutFailed_ = false;
+    syncFailed_ = false;
   }
 
+  std::string failureMessage(const char* what, int err = 0) const
+  {
+    std::string msg = "Journal: '" + path_ + "' " + what;
+    if (err != 0)
+    {
+      msg += ": " + std::generic_category().message(err);
+    }
+    return msg;
+  }
+
+  std::string noteSyncFailure()
+  {
+    syncFailed_ = true;
+    return failureMessage("fsync failed", errno);
+  }
+
+  std::string path_;
   int fd_{-1};
   Sync sync_{Sync::Off};
+  uint64_t size_{0};  // where the last whole record ends
+  bool cutFailed_{false};
+  bool syncFailed_{false};
   bool dirty_{false};  // Group mode: records appended since the last sync()
   uint64_t syncs_{0};
   std::atomic<uint64_t> count_{0};

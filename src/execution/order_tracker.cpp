@@ -834,6 +834,7 @@ VenueReport OrderTracker::onVenueEvent(const OrderEvent& ev, std::string_view ex
   else if (const auto former = _formerIds.find(exchangeOrderId); former != _formerIds.end())
   {
     report.id = former->second;
+    report.isOfEarlierOrder = true;
     report.action = Action::PublishFillOnly;
   }
   else if (const auto pending = _pendingReplaces.find(clientOrderId);
@@ -852,6 +853,7 @@ VenueReport OrderTracker::onVenueEvent(const OrderEvent& ev, std::string_view ex
         entry.clientOrderId != clientOrderId)
     {
       report.id = it->first;
+      report.isOfEarlierOrder = true;
       report.action = Action::PublishFillOnly;
     }
     // A closed order can be without its exchange id too: the cancel named it by

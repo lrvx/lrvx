@@ -165,7 +165,7 @@ asked for trades only still has to be told the instrument stopped trading.
 | Field | Meaning |
 |---|---|
 | `price` | mark price (the last `SetMark` the engine was given) |
-| `fundingRateRaw` | last applied funding rate, at `kFundingRateScale` (= the price/qty scale, 1e-8). A rate never travels as a float |
+| `fundingRateRaw` | last applied funding rate, at `kFundingRateScale` (1e-8, whatever the scale of the instrument). A rate never travels as a float |
 | `nextFundingNs` | next settlement boundary; **0 = the venue does not fund this instrument** |
 | `qty` | open interest: the long side of the open positions the engine tracks (equal to the short side) |
 
@@ -389,7 +389,7 @@ Running both is the normal arrangement: fan the publisher's sink into the
 multicast publisher and the distribution server together.
 
 ```cpp
-MdDistributionServer dist(&counters);
+MdDistributionServer dist(scales, &counters);  // SymbolScales: FIX prices are decimals
 
 MarketDataPublisher<> md([&](const MdMessage& m)
                          {
@@ -556,8 +556,8 @@ reports.
 
 That is why `OrderExecuted` and `OrderModified` carry two quantities:
 
-- `leavesQty`: the whole remaining (peak + hidden), for the owner's execution
-  report. You should see your own order in full.
+- `leavesQty`: the whole remaining (peak, hidden and held by last look), for the
+  owner's execution report. You should see your own order in full.
 - `displayLeaves`: the displayed peak, for the public feed.
 
 The publisher drives depth from `displayLeaves`. Using the whole remaining

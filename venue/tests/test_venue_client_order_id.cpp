@@ -134,7 +134,7 @@ TEST(ClientOrderId, AcceptReportsTheSubmittersNameAndTheVenuesSeparately)
   EXPECT_EQ(a->id, kVenueId);
   EXPECT_EQ(a->clientOrderId, kClientId);
 
-  const std::string wire = FixCodec::encode(OutboundEvent{*a});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*a});
   EXPECT_EQ(tag(wire, 37), std::to_string(kVenueId)) << "37 is the venue's identifier";
   EXPECT_EQ(tag(wire, 11), std::to_string(kClientId)) << "11 is the submitter's";
   EXPECT_NE(tag(wire, 11), tag(wire, 37)) << "and they are not the same field";
@@ -150,7 +150,7 @@ TEST(ClientOrderId, AnOrderThatGaveNoNameGetsNoTagRatherThanTheVenuesId)
   ASSERT_NE(a, nullptr);
   EXPECT_EQ(a->clientOrderId, 0u);
 
-  const std::string wire = FixCodec::encode(OutboundEvent{*a});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*a});
   EXPECT_EQ(tag(wire, 37), std::to_string(kVenueId));
   EXPECT_TRUE(tag(wire, 11).empty())
       << "no ClOrdID was given, so none is claimed -- 11 must not echo 37";
@@ -230,7 +230,7 @@ TEST(ClientOrderId, ARejectCarriesItToo)
   EXPECT_EQ(j->clientOrderId, kClientId)
       << "a reject is where this matters most: there may never be another report to match on";
 
-  const std::string wire = FixCodec::encode(OutboundEvent{*j});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*j});
   EXPECT_EQ(tag(wire, 11), std::to_string(kClientId));
 }
 
@@ -282,8 +282,8 @@ TEST(ClientOrderId, AQuoteSplitIntoTwoLegsSharesOneClOrdIdWithDifferentOrderIds)
   EXPECT_EQ(bid->clientOrderId, kClientId);
   EXPECT_EQ(ask->clientOrderId, kClientId) << "one ClOrdID names both children of the split";
 
-  const std::string bidWire = FixCodec::encode(OutboundEvent{*bid});
-  const std::string askWire = FixCodec::encode(OutboundEvent{*ask});
+  const std::string bidWire = FixCodec::encode(SymbolScales{}, OutboundEvent{*bid});
+  const std::string askWire = FixCodec::encode(SymbolScales{}, OutboundEvent{*ask});
   EXPECT_EQ(tag(bidWire, 11), std::to_string(kClientId));
   EXPECT_EQ(tag(askWire, 11), std::to_string(kClientId));
   EXPECT_EQ(tag(bidWire, 37), std::to_string(kBidId));
@@ -380,7 +380,7 @@ TEST(ClientOrderId, AHeldFillAndItsRejectCarryTheTakersName)
   EXPECT_EQ(heldPtr->clientOrderId, kClientId)
       << "the taker's own name, not the maker's (" << kOtherClientId << ") and not 0";
 
-  const std::string heldWire = FixCodec::encode(OutboundEvent{*heldPtr});
+  const std::string heldWire = FixCodec::encode(SymbolScales{}, OutboundEvent{*heldPtr});
   EXPECT_EQ(tag(heldWire, 11), std::to_string(kClientId));
 
   std::vector<uint8_t> heldBuf;
@@ -405,7 +405,7 @@ TEST(ClientOrderId, AHeldFillAndItsRejectCarryTheTakersName)
   EXPECT_EQ(rejected->clientOrderId, kClientId)
       << "the reject is often the only report a client gets for this fill";
 
-  const std::string rejWire = FixCodec::encode(OutboundEvent{*rejected});
+  const std::string rejWire = FixCodec::encode(SymbolScales{}, OutboundEvent{*rejected});
   EXPECT_EQ(tag(rejWire, 11), std::to_string(kClientId));
 
   std::vector<uint8_t> rejBuf;
@@ -434,7 +434,7 @@ TEST(ClientOrderId, AHeldFillFromAnUnnamedTakerClaimsNoTag)
   const auto* held = cap.first<FillHeld>();
   ASSERT_NE(held, nullptr);
   EXPECT_EQ(held->clientOrderId, 0u);
-  const std::string wire = FixCodec::encode(OutboundEvent{*held});
+  const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*held});
   EXPECT_TRUE(tag(wire, 11).empty());
 }
 

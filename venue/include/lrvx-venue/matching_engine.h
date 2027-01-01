@@ -18,6 +18,7 @@
 #include "lrvx-venue/engine/mmp.h"
 #include "lrvx-venue/engine/oco.h"
 #include "lrvx-venue/engine/order_names.h"
+#include "lrvx-venue/engine/order_sessions.h"
 #include "lrvx-venue/engine/pegs.h"
 #include "lrvx-venue/engine/publications.h"
 #include "lrvx-venue/engine/quote.h"
@@ -160,6 +161,14 @@ class MatchingEngine
 
   // engine/ledger_fees.inl
   AccountSnapshot snapshotAccount(uint64_t acct) const;
+
+  // engine/publications.inl
+  // The connection a live order is tied to (NewOrder::session), 0 = none. An
+  // order last look holds whole still has its own.
+  uint32_t sessionOf(OrderId id) const;
+  bool hasSessionOrders() const noexcept;
+
+  // engine/ledger_fees.inl
   Amount totalPositionMargin() const;
 
   // engine/clearing.inl
@@ -223,8 +232,12 @@ class MatchingEngine
   void openContinuous();
   void runAuction();
   bool uncrossPass();
+  Quantity fundAuctionSale(const RestingOrder& ask, uint64_t buyer, Price at, Quantity want,
+                           std::vector<OrderId>& unfunded);
+  void cancelInAuction(OrderId id, CancelReason reason);
   Price marketRestPrice(Side side, Price named) const;
-  void quotedLevels(Side side, std::vector<std::pair<Price, Quantity>>& out) const;
+  void quotedLevels(Side side, std::vector<std::pair<Price, Quantity>>& out,
+                    std::optional<OrderId> except = {}) const;
   void cancelAuctionMarket();
 
   // ---- checkpoint (journal-format snapshot) ----
@@ -314,6 +327,33 @@ class MatchingEngine
       ro.leaves = peak;
     }
   }
+  // An order that shows itself whole is not an iceberg. Asked once its size is
+  // final: a reduce-only order may have been cut to its position first.
+  static void settlePeak(NewOrder& o)
+  {
+    if (o.visibleQuantity.raw() < 0 || o.visibleQuantity >= o.quantity)
+    {
+      o.visibleQuantity = Quantity{};
+    }
+  }
+  // What `leaves` of an order goes into the book as, whichever way it gets
+  // there: everything it was sent with comes along.
+  RestingOrder asResting(const NewOrder& o, Price price, Quantity leaves, Quantity filled) const
+  {
+    RestingOrder ro{o.id, o.accountId, price, leaves, o.side};
+    ro.clientOrderId = o.clientOrderId;
+    ro.reduceOnly = o.reduceOnly;
+    ro.postOnly = o.postOnly;
+    ro.lastLook = o.lastLook && cfg_.lastLookWindowNs.count() > 0;  // window 0 = feature off
+    // What it has filled of itself on the way in: a later report must not
+    // start its total over at 0.
+    ro.cumQty = filled;
+    if (o.visibleQuantity.raw() > 0)
+    {
+      showPeak(ro, o.visibleQuantity);
+    }
+    return ro;
+  }
   int64_t restingReduceOnlyRaw(uint64_t account, Side side, OrderId exclude) const;
 
   int64_t legFillLimit(uint64_t account, Side side, bool reduceOnly, int64_t want,
@@ -377,14 +417,15 @@ class MatchingEngine
   uint64_t stpScope(uint64_t account) const;
   void cancelForStp(OrderId id, uint64_t account);
   void decrementForStp(OrderId id, Quantity by);
-  void trackResting(OrderId id, uint64_t account, STPMode stp);
+  void trackResting(OrderId id, uint64_t account, STPMode stp, uint32_t session);
   void forgetOrder(OrderId id);
   void releaseReservationPro(OrderId id, int64_t fromQtyRaw, int64_t toQtyRaw);
   void cancelAllForAccount(uint64_t account, CancelReason reason = CancelReason::UserRequested);
   bool cancelPendingStop(OrderId id, CancelReason reason, uint64_t requestClientOrderId = 0);
   void dropRecords(OrderId id);
-  void forgetName(OrderId id);
+  void forgetNameAndSession(OrderId id);
   void onMassCancel(const MassCancel& mc);
+  void cancelSession(uint32_t session);
 
   // ---- two-sided market-maker quote (replace prior bid/ask) ----
   // engine/quote_mmp.inl
@@ -412,6 +453,7 @@ class MatchingEngine
   // decides anything.
   Amount imForRaw(int64_t qtyRaw, int64_t priceRaw) const;
   bool reserveFunds(const NewOrder& o);
+  void releaseAboveRestingPrice(OrderId id);
 
   // ---- journaled balance genesis ----
   void onDeposit(const Deposit& d);
@@ -419,7 +461,7 @@ class MatchingEngine
   void emitBalance(uint64_t account, AssetId asset, BalanceReason reason);
   void releaseReservation(OrderId id);
   bool hasHoldsFor(OrderId id) const;
-  std::optional<uint64_t> heldTakerAccount(OrderId id) const;
+  std::optional<uint64_t> heldAccount(OrderId id) const;
   void releaseReservationExceptHeld(OrderId id);
   void cleanupOrderIfDone(OrderId id);
   void settleTrade(const Trade& t);
@@ -434,7 +476,7 @@ class MatchingEngine
 
   // engine/clearing.inl
   static int64_t iabs64(int64_t v);
-  Amount consumeOrderIM(OrderId orderId, int64_t qtyRaw);
+  Amount consumeOrderIM(OrderId orderId, int64_t qtyRaw, int64_t priceRaw);
   void releaseOrderIM(OrderId orderId, int64_t qtyRaw, uint64_t acct);
   void onAdjustPosition(const AdjustPosition& a);
 
@@ -461,6 +503,7 @@ class MatchingEngine
   void writeConfigSection(Journal& out, int64_t ts) const;
   void writeBookAndStops(Journal& out, int64_t ts) const;
   void writeBalances(Journal& out, int64_t ts) const;
+  engine::HeldLeg heldLeg(OrderId id) const;
 
   // engine/checkpoint_restore.inl
   SeqNanos expiryOf(OrderId id) const;
@@ -471,6 +514,8 @@ class MatchingEngine
   bool applyRestoreStop(const RestoreStop& r);
   bool applyRestoreBalance(const RestoreBalance& r);
   bool applyRestoreHeld(const RestoreHeld& r);
+  bool restoreHeldLeg(OrderId id, uint64_t account, uint64_t clientOrderId,
+                      const engine::HeldLeg& leg);
   bool applyRestoreReservation(const RestoreReservation& r);
   bool applyRestorePosition(const RestorePosition& r);
   bool applySnapshotEnd(const SnapshotEnd& e);
@@ -505,7 +550,10 @@ class MatchingEngine
     void releaseHeldLeg(OrderId id, Quantity qty);
     void cleanupOrderIfDone(OrderId id);
     void rememberStp(OrderId id, STPMode stp);
+    void rememberSession(OrderId id, uint32_t session);
     void adoptRestingTaker(const Held& h);
+    bool isLive(OrderId id) const;
+    void endOrder(OrderId id);
 
    private:
     MatchingEngine& e_;
@@ -525,9 +573,15 @@ class MatchingEngine
 
   // engine/expiry_pegs.inl
   void expireOrders();
-  std::optional<Price> bestQuoted(Side side) const;
-  int64_t pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw) const;
+  std::optional<Price> bestQuoted(Side side, std::optional<OrderId> self = {}) const;
+  std::optional<int64_t> pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw,
+                                      OrderId self) const;
   void repeg();
+  bool bandOfOnePrice() const;
+  void dropPegsWithoutPrice(const std::vector<OrderId>& ids);
+  void repricePegs(const std::vector<OrderId>& ids, std::vector<OrderId>& waiting, bool last);
+  void repricePeg(RestingOrder o, Price price);
+  void dropPeg(const RestingOrder& o, CancelReason reason);
   void processOco();
   void cancelOcoSibling(OrderId id);
 
@@ -614,6 +668,9 @@ class MatchingEngine
   // rest of it, but name no price: the uncross does not clear at theirs, and
   // whatever it leaves of them is canceled. Empty in continuous trading.
   std::set<OrderId> auctionMarket_;
+
+  // Live orders that go with their connection (see engine/order_sessions.h).
+  OrderSessions sessions_;
 
   // The two refusals that are not supposed to happen: snapshot-only records
   // seen on the live submit path, and trades left unsettled rather than

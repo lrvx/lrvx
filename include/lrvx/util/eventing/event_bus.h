@@ -17,9 +17,11 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <new>
 #include <optional>
+#include <string>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -98,6 +100,9 @@ struct NoPublishSeam
   // Called between publish()'s read of _running and its claim. Also on the
   // batch path, between the same read and the batch's reservation.
   static void beforeClaim() noexcept {}
+
+  // Called in tryPublish() between its look at the consumers and its claim.
+  static void beforeBoundedClaim() noexcept {}
 };
 
 template <typename Event,
@@ -173,17 +178,19 @@ class EventBus : public ISubsystem
     size_t maxRun{kMaxConsumeRun};             // run cap, resolved at start()
     bool dropBehind{false};                    // resolved at start()
     alignas(64) std::atomic<int64_t> seq{-1};  // last handled seq, published
+    // Set when the listener threw: the slot is out of service, whoever drives
+    // it stops driving it, and health reports it dead. Deliberately NOT "the
+    // loop is running": a consumer stepped by a shared executor has no loop of
+    // its own to be inside, and liveness there is progress, not presence.
+    // Next to seq because a publisher at the reclaim fence reads the two
+    // together. See takeOutOfService().
+    std::atomic<bool> failed{false};
     std::optional<jthread> thread{};
     uint32_t coreIndex{0};  // index for core distribution
 #if LRVX_CPU_AFFINITY_ENABLED
     // Written by the consumer's thread before start() returns.
     performance::ThreadPlacement placement{};
 #endif
-    // Set when the listener threw: the slot is out of service, whoever drives
-    // it stops driving it, and health reports it dead. Deliberately NOT "the
-    // loop is running": a consumer stepped by a shared executor has no loop of
-    // its own to be inside, and liveness there is progress, not presence.
-    std::atomic<bool> failed{false};
     std::atomic<uint64_t> droppedBehind{0};  // events skipped by drop-behind
   };
 
@@ -194,6 +201,11 @@ class EventBus : public ISubsystem
   // protection scans every consumer). Either way the bus freezes silently.
   // The health layer makes the failure loud and gives optional consumers a
   // documented degradation: drop-behind.
+  //
+  // A dead consumer is a different case from a stalled one: it will never read
+  // a slot again. A dead OPTIONAL consumer holds nobody and the bus goes on
+  // without it. A dead REQUIRED one stops the bus, by the contract of
+  // required, and the log says so when it dies.
 
   enum class ConsumerHealth : uint8_t
   {
@@ -588,12 +600,15 @@ class EventBus : public ISubsystem
     return i < MaxConsumers && _consumers[i].failed.load(std::memory_order_acquire);
   }
 
-  // The last sequence a publisher has claimed (-1 before the first) and the
-  // last one consumer i has handled and published its progress for. With
-  // them a third party can wait for one consumer to pass a point of the
-  // stream; waitConsumed() only answers for all the required consumers
-  // together and never returns when one of them has failed.
-  int64_t claimedThrough() const noexcept { return _next.load(std::memory_order_acquire); }
+  // The last sequence a publisher has claimed (-1 before the first, and while
+  // the bus is stopped) and the last one consumer i has handled and published
+  // its progress for. With them a third party can wait for one consumer to
+  // pass a point of the stream; waitConsumed() only answers for all the
+  // required consumers together and never returns when one of them has failed.
+  int64_t claimedThrough() const noexcept
+  {
+    return std::max<int64_t>(_next.load(std::memory_order_acquire), -1);
+  }
   int64_t consumedThrough(uint32_t i) const noexcept
   {
     return i < MaxConsumers ? _consumers[i].seq.load(std::memory_order_acquire) : INT64_MAX;
@@ -619,9 +634,20 @@ class EventBus : public ISubsystem
                          _abandonedClaims.load(std::memory_order_relaxed),
                      std::memory_order_release);
     _sealed.store(false, std::memory_order_relaxed);
-    _next.store(-1, std::memory_order_release);
 
+    // Every consumer is back in service before the sequence line opens. A
+    // publisher may already be waiting for it to open, and one that still saw
+    // the previous run's dead consumer would take its slots for free ones and
+    // remember that for the whole run.
     const uint32_t n = _consumerCount.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < n; ++i)
+    {
+      _consumers[i].failed.store(false, std::memory_order_relaxed);
+    }
+    // Release, for claimBounded(): a publisher that reads the new number reads
+    // the closed line and the consumers as stop() left them, not older ones.
+    _run.fetch_add(1, std::memory_order_release);
+    _next.store(-1, std::memory_order_release);
 
     // Resolved once, here, because they depend on the health config, which is
     // fixed before start(): a consumer's run cap and whether it may skip.
@@ -636,7 +662,6 @@ class EventBus : public ISubsystem
       _healthBook[i].reset(startedAt);
       auto& slot = _consumers[i];
       slot.next = -1;
-      slot.failed.store(false, std::memory_order_relaxed);
 #if LRVX_CPU_AFFINITY_ENABLED
       slot.placement = {};
 #endif
@@ -699,14 +724,16 @@ class EventBus : public ISubsystem
   void stop() override { doStop(/*joinMonitor=*/true); }
 
  private:
-  // Where the sequence line goes when the bus stops. Deep enough in the
+  // Where the sequence line is while the bus does not run. Deep enough in the
   // negatives that no run of refused claims can walk it back into the valid
-  // range: claimBlocking and publishBatch put back what they took, and what is
-  // left is a transient +1 per publisher in flight.
+  // range: 2^61 of them would not. So a refused claim stays on the line, and
+  // start() overwrites it. Putting it back would not be safe: start() may open
+  // the line between the claim and its return, and the return would then take
+  // the line of the new run below its start.
   static constexpr int64_t kSequenceLineClosed = std::numeric_limits<int64_t>::min() / 2;
   // Anything below this can only be a closed line: an open one starts at -1
-  // and counts up, and a closed one sits at kSequenceLineClosed with at most a
-  // handful of transient claims on top of it, each of which puts itself back.
+  // and counts up, and a closed one sits at kSequenceLineClosed with the
+  // refused claims on top of it.
   static constexpr int64_t kSequenceLineClosedFloor = std::numeric_limits<int64_t>::min() / 4;
 
   // A claim that will never be stamped. Every sequence handed out under a
@@ -954,9 +981,7 @@ class EventBus : public ISubsystem
     if (firstSeq < 0)
     {
       // The sequence line is closed (or, never seen, overflowed): no claim was
-      // made, so put back what the reservation took and leave without touching
-      // a slot.
-      _next.fetch_sub(static_cast<int64_t>(count), std::memory_order_acq_rel);
+      // made, so leave without touching a slot.
       return -1;
     }
 
@@ -1069,6 +1094,8 @@ class EventBus : public ISubsystem
 
   // Publish with timeout - returns result and sequence number (-1 on failure).
   // Default 1ms: zero-timeout is an anti-pattern on multi-core due to cache coherency latency.
+  // A call that overlaps both a stop() and the next start() can wait for room
+  // longer than its timeout.
   std::pair<PublishResult, int64_t> tryPublish(const Event& ev,
                                                std::chrono::microseconds timeout = std::chrono::microseconds{1000})
   {
@@ -1455,25 +1482,20 @@ class EventBus : public ISubsystem
         }
         catch (...)
         {
-          // Publish progress up to the previous event and take the slot out
-          // of service. Swallowing would keep a broken handler in the loop;
-          // rethrowing would terminate the process. And the failure stays on
-          // the slot rather than on whoever is stepping it, because under a
-          // shared executor that is every other consumer on the same thread.
-          // A dead REQUIRED consumer stalls gating by design -- checkHealth()
-          // surfaces it and applies the configured policy.
-          slot.next = last;
-          slot.seq.store(last, std::memory_order_release);
-          if (required)
-          {
-            _gating[i].v.store(last, std::memory_order_release);
-          }
-          slot.failed.store(true, std::memory_order_release);
+          // Swallowing would keep a broken handler in the loop; rethrowing
+          // would terminate the process. And the failure stays on the slot
+          // rather than on whoever is stepping it, because under a shared
+          // executor that is every other consumer on the same thread.
+          // What it was handed before this event is still committed.
           if (delivered != 0)
           {
             _consumeCount.fetch_add(delivered, std::memory_order_relaxed);
+            if (!commitLastBatch(i, *l))
+            {
+              last = next;
+            }
           }
-          LRVX_LOG_ERROR("EventBus consumer " << i << ": handler threw, consumer is dead");
+          takeOutOfService(i, last);
           return delivered != 0;
         }
         ++delivered;
@@ -1491,13 +1513,19 @@ class EventBus : public ISubsystem
     // End of everything that was available: the consumer has drained the
     // ring for now. A listener that batches work -- amortising an fsync, a
     // syscall, a flush -- needs exactly this edge, because it is the moment
-    // where waiting longer buys nothing. Opt-in: a dispatcher without the
-    // hook compiles to nothing.
+    // where waiting longer buys nothing. One that throws here has not
+    // committed the run, so none of it counts as handled.
     if (delivered != 0)
     {
-      if constexpr (requires { EventDispatcher<Event>::endOfBatch(*l); })
+      try
       {
-        EventDispatcher<Event>::endOfBatch(*l);
+        endOfBatch(*l);
+      }
+      catch (...)
+      {
+        _consumeCount.fetch_add(delivered, std::memory_order_relaxed);
+        takeOutOfService(i, next);
+        return true;
       }
     }
     slot.seq.store(last, std::memory_order_release);
@@ -1579,6 +1607,79 @@ class EventBus : public ISubsystem
     _parkCv.notify_all();
   }
 
+  // Tell a listener that batches to commit what it was handed. Opt-in: a
+  // dispatcher without the hook compiles to nothing.
+  template <typename L>
+  static void endOfBatch(L& l)
+  {
+    if constexpr (requires { EventDispatcher<Event>::endOfBatch(l); })
+    {
+      EventDispatcher<Event>::endOfBatch(l);
+    }
+  }
+
+  // The same for a listener that has just thrown on an event and may throw
+  // again. False when it did.
+  template <typename L>
+  bool commitLastBatch(uint32_t i, L& l)
+  {
+    try
+    {
+      endOfBatch(l);
+      return true;
+    }
+    catch (...)
+    {
+      LRVX_LOG_ERROR("EventBus consumer " << i << ": end of batch threw too: " << thrownText());
+      return false;
+    }
+  }
+
+  // What the listener threw, for the log. Only inside a catch block.
+  static std::string thrownText()
+  {
+    try
+    {
+      throw;
+    }
+    catch (const std::exception& e)
+    {
+      return e.what();
+    }
+    catch (...)
+    {
+      return "unknown exception";
+    }
+  }
+
+  // The listener of consumer i threw: publish its progress up to the last
+  // event it handled and take the slot out of service. Called from the catch
+  // block. The order matters. The text is read first, because an exception
+  // may point into the event it was thrown over, and the flag is raised last:
+  // from that store on a publisher is free to overwrite what this consumer
+  // was reading (see minConsumed()).
+  void takeOutOfService(uint32_t i, int64_t handled)
+  {
+    ConsumerSlot& slot = _consumers[i];
+    const bool required = slot.required;
+    const std::string why = thrownText();
+    slot.next = handled;
+    slot.seq.store(handled, std::memory_order_release);
+    if (required)
+    {
+      _gating[i].v.store(handled, std::memory_order_release);
+    }
+    slot.failed.store(true, std::memory_order_release);
+    const char* const consequence =
+        !_running.load(std::memory_order_acquire)
+            ? ". The bus is stopping, the rest of the ring is not delivered to it"
+        : required ? ". It is a required consumer, so the bus stops with it: publish() blocks "
+                     "once the ring is full and flush() does not return until stop()"
+                   : ". It is an optional consumer, the bus goes on without it";
+    LRVX_LOG_ERROR("EventBus consumer " << i << ": handler threw, consumer is dead: " << why
+                                        << consequence);
+  }
+
   // Everything still published for this consumer, no run cap, no waiting.
   // Taken on the way down when the bus was told to drain on stop: the events
   // are already in the ring and the producer is gone, so the only question is
@@ -1591,23 +1692,38 @@ class EventBus : public ISubsystem
   {
     ConsumerSlot& slot = _consumers[i];
     const bool required = slot.required;
-    int64_t seq = slot.seq.load(std::memory_order_relaxed);
+    int64_t committed = slot.seq.load(std::memory_order_relaxed);
+    int64_t seq = committed;
     uint64_t delivered = 0;
     // The drain owes the listener the same batch contract as the step above.
     // A listener that batches -- amortising an fsync, a durability barrier,
     // a flush -- commits what it was handed only on this edge, so a drain
     // that dispatches without it applies the events and never lets them out.
-    const auto endBatch = [&]
+    // Progress is published after it, as in the step: the slots of a run are
+    // free for the publisher only once the listener has committed the run.
+    // False when it threw, and the consumer is out of service then.
+    const auto endRun = [&]() -> bool
     {
-      if (delivered == 0)
+      if (delivered != 0)
       {
-        return;
+        delivered = 0;
+        try
+        {
+          endOfBatch(*l);
+        }
+        catch (...)
+        {
+          takeOutOfService(i, committed);
+          return false;
+        }
       }
-      delivered = 0;
-      if constexpr (requires { EventDispatcher<Event>::endOfBatch(*l); })
+      slot.seq.store(seq, std::memory_order_release);
+      if (required)
       {
-        EventDispatcher<Event>::endOfBatch(*l);
+        _gating[i].v.store(seq, std::memory_order_release);
       }
+      committed = seq;
+      return true;
     };
     for (;;)
     {
@@ -1625,8 +1741,6 @@ class EventBus : public ISubsystem
         // publishes. The slot holds an older event this consumer has already
         // been given -- it could not have reached `want` otherwise -- so there
         // is nothing here to deliver, only a number to step over.
-        slot.seq.store(want, std::memory_order_release);
-        _gating[i].v.store(required ? want : INT64_MAX, std::memory_order_release);
         seq = want;
         continue;
       }
@@ -1641,26 +1755,28 @@ class EventBus : public ISubsystem
         {
           // Same rule as the step, and it matters more here: the drain can
           // run on the thread that called stop(), and an exception escaping
-          // into a shutdown path takes the process with it.
-          slot.failed.store(true, std::memory_order_release);
-          LRVX_LOG_ERROR("EventBus consumer " << i << ": handler threw during drain");
-          break;
+          // into a shutdown path takes the process with it. The batch edge
+          // comes first: the listener is out of service only once it has
+          // nothing left to read.
+          const bool kept = delivered == 0 || commitLastBatch(i, *l);
+          takeOutOfService(i, kept ? seq : committed);
+          return;
         }
         _consumeCount.fetch_add(1, std::memory_order_relaxed);
         ++delivered;
       }
-      slot.seq.store(want, std::memory_order_release);
-      _gating[i].v.store(required ? want : INT64_MAX, std::memory_order_release);
       seq = want;
       // Bounded like the run above, so a long drain does not leave a
       // batching listener holding an unbounded backlog.
-      if (delivered == kMaxConsumeRun)
+      if (delivered == kMaxConsumeRun && !endRun())
       {
-        endBatch();
+        return;
       }
     }
-    endBatch();
-    slot.next = seq;
+    if (endRun())
+    {
+      slot.next = seq;
+    }
   }
 
   // The whole consume loop, monomorphic in the subscriber type. For
@@ -1716,13 +1832,23 @@ class EventBus : public ISubsystem
   {
     const int64_t seq = _next.fetch_add(1, std::memory_order_acq_rel) + 1;
 
-    // Check for overflow (very unlikely but safe)
+    // The sequence line is closed (or, never seen, overflowed).
     if (seq < 0)
     {
-      _next.fetch_sub(1, std::memory_order_acq_rel);
       return false;
     }
+    if (!passGates(seq))
+    {
+      return false;
+    }
+    claimed = seq;
+    return true;
+  }
 
+  // Wait until the slot of a claimed sequence is free. False when the bus
+  // stopped first, and then the claim is given up on.
+  bool passGates(int64_t seq)
+  {
     const int64_t wrap = seq - static_cast<int64_t>(CapacityPow2);
 
     BusyBackoff bo;
@@ -1767,8 +1893,6 @@ class EventBus : public ISubsystem
       }
       _cachedMinConsumed.store(observed, std::memory_order_release);
     }
-
-    claimed = seq;
     return true;
   }
 
@@ -1781,8 +1905,10 @@ class EventBus : public ISubsystem
   // admit it. Losing that race to another producer costs one re-evaluation,
   // never a stamped slot.
   //
-  // Consumer progress only moves forward, so a gate that admitted the
-  // candidate sequence before the exchange still admits it after.
+  // Consumer progress only moves forward within a run, so a gate that admitted
+  // the candidate sequence before the exchange still admits it after. A new run
+  // starts from an empty ring, and the exchange cannot tell the two apart when
+  // they stand at the same number. That is what _run is for.
   PublishResult claimBounded(std::chrono::microseconds timeout, int64_t& claimed)
   {
     const auto startTime = std::chrono::steady_clock::now();
@@ -1797,6 +1923,9 @@ class EventBus : public ISubsystem
         return PublishResult::STOPPED;
       }
 
+      // In this order: a number of the new run is never taken for one of the
+      // old, the other way round only costs a second look at the gates.
+      const uint64_t run = _run.load(std::memory_order_acquire);
       const int64_t cur = _next.load(std::memory_order_acquire);
       const int64_t seq = cur + 1;
       if (seq < 0)
@@ -1805,12 +1934,13 @@ class EventBus : public ISubsystem
       }
 
       const int64_t wrap = seq - static_cast<int64_t>(CapacityPow2);
+      std::optional<int64_t> gating;
+      std::optional<int64_t> consumed;
 
       if (wrap > _cachedMin.load(std::memory_order_acquire))
       {
-        const int64_t cachedMin = minGating();
-        _cachedMin.store(cachedMin, std::memory_order_release);
-        if (wrap > cachedMin)
+        gating = minGating();
+        if (wrap > *gating)
         {
           if (expired())
           {
@@ -1823,8 +1953,8 @@ class EventBus : public ISubsystem
 
       if (wrap >= 0 && _cachedMinConsumed.load(std::memory_order_acquire) < wrap)
       {
-        const int64_t observed = minConsumed();
-        if (observed < wrap)
+        consumed = minConsumed();
+        if (*consumed < wrap)
         {
           if (expired())
           {
@@ -1833,14 +1963,35 @@ class EventBus : public ISubsystem
           bo.pause();
           continue;
         }
-        _cachedMinConsumed.store(observed, std::memory_order_release);
       }
+
+      PublishSeam::beforeBoundedClaim();
 
       int64_t expectedNext = cur;
       if (_next.compare_exchange_weak(expectedNext, seq, std::memory_order_acq_rel,
                                       std::memory_order_relaxed))
       {
         claimed = seq;
+        if (_run.load(std::memory_order_relaxed) != run)
+        {
+          // The bus was stopped and started since the gates were read, and they
+          // say nothing about the ring of this run. The sequence is taken and
+          // cannot be given back, so wait for it as publish() does, past the
+          // timeout if need be.
+          return passGates(seq) ? PublishResult::SUCCESS : PublishResult::STOPPED;
+        }
+        // Remembered only under a claim. stop() waits for claims and not for
+        // a publisher still at the gates, so a bound stored any earlier could
+        // land after a stop() and a start() and describe the previous run's
+        // ring to the new one.
+        if (gating)
+        {
+          _cachedMin.store(*gating, std::memory_order_release);
+        }
+        if (consumed)
+        {
+          _cachedMinConsumed.store(*consumed, std::memory_order_release);
+        }
         return PublishResult::SUCCESS;
       }
 
@@ -1936,26 +2087,34 @@ class EventBus : public ISubsystem
 
   // Returns minimum sequence consumed by ALL consumers (including optional)
   // Used for safe reclaim - events can only be destroyed after ALL consumers processed them
-  // If no consumers, returns INT64_MAX to indicate all events are "consumed"
+  // If nobody is left to read the ring, returns INT64_MAX: everything is "consumed"
+  //
+  // An optional consumer whose listener threw does not count. Its progress
+  // never moves again, so waiting for it would hold every publisher for good,
+  // and it reads no slot again either: the flag is raised after its last read,
+  // and the acquire here orders that read before the reclaim.
   int64_t minConsumed() const
   {
     const uint32_t n = _consumerCount.load(std::memory_order_acquire);
-    if (n == 0)
-    {
-      return INT64_MAX;  // No consumers = everything is consumed
-    }
     int64_t mn = INT64_MAX;
     for (uint32_t i = 0; i < n; ++i)
     {
-      const int64_t s = _consumers[i].seq.load(std::memory_order_acquire);
-      mn = s < mn ? s : mn;
+      const ConsumerSlot& slot = _consumers[i];
+      const int64_t s = slot.seq.load(std::memory_order_acquire);
+      if (s < mn && (!slot.failed.load(std::memory_order_acquire) || slot.required))
+      {
+        mn = s;
+      }
     }
     return mn;
   }
 
  private:
   alignas(64) std::atomic<bool> _running{false};
-  alignas(64) std::atomic<int64_t> _next{-1};
+  std::atomic<uint64_t> _run{0};  // start() calls so far, see claimBounded()
+  // Closed until start(): a publisher that loops over the first start() sees
+  // _running before the run is set up, and must not claim ahead of it.
+  alignas(64) std::atomic<int64_t> _next{kSequenceLineClosed};
   alignas(64) std::atomic<int64_t> _cachedMin{-1};
 
   struct alignas(alignof(Event)) Storage

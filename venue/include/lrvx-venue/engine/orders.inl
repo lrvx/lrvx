@@ -90,6 +90,7 @@ bool MatchingEngine<Book>::onStop(const NewOrder& o)
     initTrig = o.triggerPrice;
   }
   stops_.add(o, initTrig, trailing);
+  sessions_.tie(o.id, o.session);
   // GTD binds a conditional order as much as a resting one: a stop whose
   // deadline passes before it ever triggers has to expire, not wait forever
   // for a price that may never come.
@@ -140,7 +141,12 @@ void MatchingEngine<Book>::processTriggers()
   const auto nextStop = [&]
   {
     processOco();
-    return stops_.popTriggered(*ref);
+    auto stop = stops_.popTriggered(*ref);
+    if (stop)
+    {
+      stop->session = sessionOf(stop->id);  // the connection may have let go of it
+    }
+    return stop;
   };
   while (auto agg = nextStop())
   {
@@ -150,11 +156,13 @@ void MatchingEngine<Book>::processTriggers()
       if (!pub_.tracked(agg->id))
       {
         // It came to nothing or traded in full. What is held out of it by last
-        // look carries its own deadline and is still a member of its group.
+        // look carries its own deadline and is still a member of its group and
+        // goes with its connection.
         expiry_.erase(agg->id);
         if (!hasHoldsFor(agg->id))
         {
           oco_.unlink(agg->id);
+          sessions_.forget(agg->id);
         }
       }
       ref = triggerReference();
@@ -179,6 +187,7 @@ void MatchingEngine<Book>::processTriggers()
       }
       continue;
     }
+    settlePeak(*agg);
     // Reserve buying power now that the stop is a live aggressor -- else an
     // underfunded triggered stop would settle via unchecked debit and create
     // value (buyer receives base it can't pay for).
@@ -202,15 +211,7 @@ void MatchingEngine<Book>::processTriggers()
     }
     else if (out.residualRests)
     {
-      RestingOrder rro{agg->id, agg->accountId, agg->price, out.leaves, agg->side};
-      rro.clientOrderId = agg->clientOrderId;
-      rro.reduceOnly = agg->reduceOnly;
-      // The triggered stop crossed as an aggressor before its residual
-      // rests -- out.filled is what it filled of itself. Stamped onto the
-      // RestingOrder for the same reason as validate.inl's residualRests
-      // branch: a later report on this order must not start its cumQty over
-      // at 0.
-      rro.cumQty = out.filled;
+      RestingOrder rro = asResting(*agg, agg->price, out.leaves, out.filled);
       // The open-order cap is about what rests, so it holds back the residual
       // and not the stop: that has traded what it could already.
       if (const RejectReason why = atOpenOrderCap(agg->accountId) ? RejectReason::TooManyOpenOrders
@@ -236,8 +237,10 @@ void MatchingEngine<Book>::processTriggers()
       }
       else
       {
-        trackResting(agg->id, agg->accountId, agg->stp);
-        sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price, out.leaves, true, Quantity{},
+        trackResting(agg->id, agg->accountId, agg->stp, agg->session);
+        releaseAboveRestingPrice(agg->id);
+        sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price,
+                            out.leaves + lastLook_.heldQtyFor(agg->id), true, rro.leaves,
                             agg->accountId, agg->clientOrderId, out.filled});
       }
     }
@@ -257,7 +260,8 @@ void MatchingEngine<Book>::processTriggers()
 
 // The book's own record leaves out what open last-look holds took from it, and
 // counts a held slice of a resting maker as executed until the maker answers.
-// Nothing if the order neither rests nor would rest again if its hold is refused.
+// Nothing if the order neither rests nor would rest again if its hold is refused:
+// a taker by its own terms, a maker unless it ended while it was held.
 template <class Book>
 std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::openOrder(OrderId id) const
 {
@@ -268,11 +272,19 @@ std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::op
     open = OpenOrder{ro->accountId, ro->side, ro->price, ro->leaves + ro->hidden,
                      ro->cumQty, ro->reduceOnly, ro->clientOrderId};
   }
+  if (!hasHoldsFor(id))
+  {
+    return open;
+  }
   lastLook_.forEach(
       [&](const auto& h)
       {
         const bool maker = h.maker == id;
-        if (!maker && (h.taker != id || (ro == nullptr && !h.takerCanRest())))
+        if (!maker && h.taker != id)
+        {
+          return;
+        }
+        if (ro == nullptr && !(maker ? pub_.tracked(id) : h.takerCanRest()))
         {
           return;
         }
@@ -539,6 +551,7 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   // touch. The iceberg peak is the one that costs secrecy: without it the
   // whole remaining size re-rests as displayed.
   re.stp = stpOf(m.id);
+  re.session = sessionOf(m.id);
   re.postOnly = cur->postOnly;
   re.lastLook = cur->lastLook;
   re.visibleQuantity = cur->peak;
@@ -673,16 +686,7 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
   Quantity shown{};  // nothing, unless a part of it stands in the book
   if (out.residualRests)
   {
-    RestingOrder ro{re.id, re.accountId, re.price, out.leaves, re.side};
-    ro.clientOrderId = re.clientOrderId;
-    ro.reduceOnly = re.reduceOnly;
-    ro.postOnly = re.postOnly;
-    ro.cumQty = filled;
-    ro.lastLook = re.lastLook && cfg_.lastLookWindowNs.count() > 0;
-    if (re.visibleQuantity.raw() > 0)
-    {
-      showPeak(ro, re.visibleQuantity);
-    }
+    RestingOrder ro = asResting(re, re.price, out.leaves, filled);
     shown = ro.leaves;
     if (restOnBook(re.side, ro) != RejectReason::None)
     {
@@ -696,7 +700,8 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
                           re.clientOrderId, out.leaves, filled});
       return;
     }
-    trackResting(re.id, re.accountId, re.stp);
+    trackResting(re.id, re.accountId, re.stp, re.session);
+    releaseAboveRestingPrice(re.id);
   }
   // What the re-cross left in a last-look hold has not traded and is still the
   // owner's, like on every other report (engine::LastLook::onFill).
@@ -804,7 +809,7 @@ std::optional<uint64_t> MatchingEngine<Book>::liveOwner(OrderId id) const
   {
     return stops_.accountOf(id);
   }
-  return heldTakerAccount(id);
+  return heldAccount(id);
 }
 
 }  // namespace lrvx::venue

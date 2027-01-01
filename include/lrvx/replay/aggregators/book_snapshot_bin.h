@@ -31,6 +31,12 @@ namespace lrvx::replay
 // worker that starts mid-stream applies deltas to a ladder it never
 // saw the snapshot for. The aggregator therefore refuses parallel
 // runs — cloneEmpty()/merge() throw; use DataReader.run(..., n_threads=1).
+//
+// The same holds for a read with a start time: its first deltas change a
+// book whose snapshot came before the start. Such a run has no book for a
+// symbol, and gives no rows, until the symbol's first snapshot in the range.
+// The reader says so through beginRun(). Without a start time a tape that
+// has only deltas is rebuilt from them.
 class BookSnapshotBinAggregator final : public IAggregator
 {
  public:
@@ -58,6 +64,7 @@ class BookSnapshotBinAggregator final : public IAggregator
       std::vector<uint32_t> symbol_filter = {});
 
   void reset() override;
+  void beginRun(bool has_start) override { _needs_snapshot = has_start; }
   void onEvent(const ReplayEvent& ev) override;
   void finalize() override;
   std::unique_ptr<IAggregator> cloneEmpty() const override;
@@ -84,6 +91,9 @@ class BookSnapshotBinAggregator final : public IAggregator
   uint16_t _levels;
   AggregatorEventFilter _event_filter;
   std::vector<uint32_t> _symbol_filter;
+
+  // True while the run was given a start time: a delta does not open a book.
+  bool _needs_snapshot{false};
 
   std::map<uint32_t, SymState> _states;
   std::vector<Row> _rows;

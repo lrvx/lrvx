@@ -36,6 +36,7 @@
 #include "lrvx-venue/matching_book.h"
 #include "lrvx-venue/matching_engine.h"
 #include "lrvx-venue/sbe_order_entry_codec.h"
+#include "support/ladder_quotes.h"
 #include "support/tmp_path.h"
 
 #include <gtest/gtest.h>
@@ -48,6 +49,7 @@
 
 using namespace lrvx;
 using namespace lrvx::venue;
+using lrvx::venue::test::asQuotes;
 using lrvx::venue::test::tmpPath;
 
 namespace
@@ -124,39 +126,6 @@ QuoteLadder ladder(uint8_t levels)
     l.level[i].askQty = qty(2.0 + i);
   }
   return l;
-}
-
-// The Quotes a ladder stands for, built the way a submitter would have built
-// them before the command existed: one per slot of the id block, the live
-// ones carrying the rung and the rest carrying nothing on either side.
-std::vector<Quote> asQuotes(const QuoteLadder& l, uint8_t slots = kQuoteLadderLevels)
-{
-  std::vector<Quote> v;
-  for (uint8_t i = 0; i < slots; ++i)
-  {
-    Quote q;
-    q.bidId = l.bidIdBase + i;
-    q.askId = l.askIdBase + i;
-    q.symbol = l.symbol;
-    if (i < quoteLadderLiveLevels(l))
-    {
-      q.bidPrice = l.level[i].bidPrice;
-      q.bidQty = l.level[i].bidQty;
-      q.askPrice = l.level[i].askPrice;
-      q.askQty = l.level[i].askQty;
-    }
-    q.accountId = l.accountId;
-    q.stp = l.stp;
-    q.lastLook = l.lastLook;
-    q.postOnly = l.postOnly;
-    q.reduceOnly = l.reduceOnly;
-    q.tif = l.tif;
-    q.visibleQuantity = l.visibleQuantity;
-    q.expiryNs = l.expiryNs;
-    q.clientOrderId = l.clientOrderId;
-    v.push_back(q);
-  }
-  return v;
 }
 
 void expectSameStream(const Venue& a, const Venue& b)

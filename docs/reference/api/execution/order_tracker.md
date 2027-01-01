@@ -127,6 +127,8 @@ An order is considered terminal when status is one of:
 - `REJECTED` — rejected by exchange
 - `EXPIRED` — time-in-force expired
 - `REPLACED` — superseded by an amendment; `onReplaced()` writes it on the old order
+- `REJECTED_RATE_LIMIT` — refused before it was sent, over the order rate limit
+- `REVERTED` — an on-chain transaction that failed
 
 Terminal orders cannot be modified. Methods return `false` when attempting to modify terminal orders. Only `onVenueEvent()` still changes an order that was closed by the answer to a cancel or a replace: see [Events after the answer](#events-after-the-answer).
 
@@ -163,6 +165,8 @@ The result says what the listeners of the order should hear:
 | `Hold` | Nothing yet. The order ended while a request to replace it is on its way: it was replaced or cancelled, and the answer will tell. |
 
 If `replaced` is set, the event is the first sign that the venue has carried out a replace: `REPLACED` with these two orders goes out first.
+
+If `isOfEarlierOrder` is set, the order had the id before and another order has it now. Its fill goes out with [`OrderEvent::isOfEarlierOrder`](events/order_event.md) set, so that nobody counts it as a fill of the other one.
 
 ### Events before the answer
 

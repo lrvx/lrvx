@@ -652,7 +652,7 @@ void BitgetOrderExecutorT<Policies>::publishCancelRejected(const Order& order,
     OrderEvent ev;
     ev.status = OrderEventStatus::REJECTED;
     ev.order = order;
-    ev.rejectReason = "cancel rejected: " + reason;
+    ev.rejectReason = std::string(kCancelRejectedPrefix) + reason;
     _orderBus->publish(std::move(ev));
   }
 }
