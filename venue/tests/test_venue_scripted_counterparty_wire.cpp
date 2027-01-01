@@ -92,7 +92,7 @@ struct ScriptedVenue
   std::mutex m;
   ScriptedMaker maker;
   MatchingEngine<MatchingBook> eng;
-  FixSessionHost fixHost;
+  FixSessionHost fixHost{SymbolScales{}};
   int64_t ts{0};
 
   explicit ScriptedVenue(MakerPolicy policy)
@@ -104,7 +104,7 @@ struct ScriptedVenue
               maker.observe(e);
               registry.route(e);
             }),
-        fixHost(fixCfg())
+        fixHost(SymbolScales{}, fixCfg())
   {
     maker.setSymbol(SYM);
   }
@@ -122,7 +122,7 @@ struct ScriptedVenue
     return [fc](const OutboundEvent& e, uint64_t seq, int64_t tsNs, std::vector<uint8_t>& out)
     {
       const std::string msg =
-          FixCodec::encode(e, seq, fc.senderCompId, fc.targetCompId, FixSession::sendingTime(tsNs));
+          FixCodec::encode(SymbolScales{}, e, seq, fc.senderCompId, fc.targetCompId, FixSession::sendingTime(tsNs));
       if (msg.empty())
       {
         return false;
@@ -136,7 +136,7 @@ struct ScriptedVenue
   {
     auto gw = std::make_unique<TcpGateway>(
         [](const uint8_t* p, size_t n)
-        { return FixCodec::decode(std::string(reinterpret_cast<const char*>(p), n)); },
+        { return FixCodec::decode(SymbolScales{}, std::string(reinterpret_cast<const char*>(p), n)); },
         kClient);
     gw->setDelivery(&registry, encoder(fixHost.config()));
     gw->setFixSession(&fixHost);

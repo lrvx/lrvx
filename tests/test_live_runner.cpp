@@ -22,6 +22,7 @@
 #include <functional>
 #include <memory>
 #include <memory_resource>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -550,6 +551,76 @@ TEST(LiveEngine, TheTimeInForceAndReduceOnlyOfAnOrderReachEverybody)
         engine->addStrategy(strategy, std::move(onSignal));
         return engine;
       });
+}
+
+// Writes down the status its order has inside each of its hooks.
+class StatusStrategy : public Strategy
+{
+ public:
+  StatusStrategy(SubscriberId id, SymbolId symbol, const SymbolRegistry& registry)
+      : Strategy(id, symbol, registry)
+  {
+  }
+
+  OrderId buy() { return emitLimitBuy(symbol(), price(90.0), kOne); }
+  using Strategy::getOrderStatus;
+
+  std::vector<std::optional<OrderEventStatus>> read;
+
+ protected:
+  void onSymbolFill(SymbolContext&, const OrderEvent& event) override
+  {
+    read.push_back(getOrderStatus(event.order.id));
+  }
+  void onSymbolOrderUpdate(SymbolContext&, const OrderEvent& event) override
+  {
+    read.push_back(getOrderStatus(event.order.id));
+  }
+};
+
+template <typename Host, typename Report>
+void expectAStrategyToKnowItsOwnOrders(const Report& report)
+{
+  using enum OrderEventStatus;
+  SymbolRegistry registry;
+  const SymbolId symbol = registry.registerSymbol("TEST", "BTCUSDT");
+  StatusStrategy strategy(1, symbol, registry);
+  StatusStrategy other(2, symbol, registry);
+  Host host;
+  host.addStrategy(strategy);
+  host.addStrategy(other);
+  host.start();
+  const OrderId id = strategy.buy();
+  EXPECT_EQ(strategy.getOrderStatus(id), std::nullopt);
+
+  OrderEvent event = fillOf(id, symbol, Side::BUY, 1.0, 90.0);
+  event.fillQty = quantity(0.0);
+  event.status = ACCEPTED;
+  report(host, event);
+  event.fillQty = quantity(0.5);
+  event.status = PARTIALLY_FILLED;
+  report(host, event);
+  event.status = FILLED;
+  report(host, event);
+  host.stop();
+
+  EXPECT_EQ(strategy.read,
+            (std::vector<std::optional<OrderEventStatus>>{ACCEPTED, PARTIALLY_FILLED, FILLED}));
+  EXPECT_EQ(strategy.getOrderStatus(id), FILLED);
+  EXPECT_TRUE(other.read.empty());
+  EXPECT_EQ(other.getOrderStatus(id), std::nullopt);
+}
+
+TEST(Runner, AStrategyKnowsTheStatusOfItsOwnOrders)
+{
+  expectAStrategyToKnowItsOwnOrders<Runner>([](Runner& runner, const OrderEvent& event)
+                                            { runner.onOrderEvent(event); });
+}
+
+TEST(LiveEngine, AStrategyKnowsTheStatusOfItsOwnOrders)
+{
+  expectAStrategyToKnowItsOwnOrders<LiveEngine>([](LiveEngine& engine, const OrderEvent& event)
+                                                { engine.reportOrderEvent(event); });
 }
 
 TEST(Runner, TheRecorderSeesTheSameEventAfterEveryStrategy)

@@ -585,6 +585,11 @@ class CrossMarginManager
   // Liquidate an account's non-quote collateral to cover a quote `deficit`:
   // move coin from the account to the venue (which will offload it externally)
   // and credit the account the haircut value in quote. Balanced per asset.
+  //
+  // The coins sold are rounded up. One raw unit of a coin counted at a coarse
+  // qtyScale is real money -- ten dollars of a $100'000 coin at 1e4 -- and
+  // rounding down would pay the account for a unit it kept. What the last unit
+  // is worth above the deficit comes back to the account in quote.
   void convertCollateral(uint64_t acct, Amount deficit)
   {
     Amount remaining = deficit;
@@ -605,13 +610,14 @@ class CrossMarginManager
           {
             return;
           }
-          const Amount take = remaining < val ? remaining : val;
-          const Amount units = static_cast<Amount>(static_cast<__int128>(bal) * take / val);
+          const Amount take = std::min(remaining, val);
+          const Amount units = collat_->unitsWorth(asset, take);
+          const Amount proceeds = collat_->value(asset, units);
           led_.debit(acct, asset, units);  // sell coin to the venue
           led_.credit(venue_, asset, units);
-          led_.credit(acct, collateral_, take);  // proceeds in quote
-          led_.credit(venue_, collateral_, -take);
-          remaining -= take;
+          led_.credit(acct, collateral_, proceeds);
+          led_.credit(venue_, collateral_, -proceeds);
+          remaining -= proceeds;
         });
   }
 

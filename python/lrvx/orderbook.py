@@ -77,12 +77,13 @@ def _read_events(tape_path: PathLike,
                  t_to: Optional[int],
                  reorder_window_ns: Optional[int] = None,
                  reader_kwargs: ReaderKwargs = None
-                 ) -> Tuple[np.ndarray, np.ndarray]:
+                 ) -> Tuple[np.ndarray, np.ndarray, bool]:
     """Wrapper around ``DataReader.read_book_updates`` that returns
     the structured (headers, levels) arrays, scoped by optional time
-    bounds (half-open ``[t_from, t_to)``). Extra ``reader_kwargs``
-    are forwarded to the ``DataReader`` constructor; the explicit
-    ``reorder_window_ns`` knob wins over a value in ``reader_kwargs``."""
+    bounds (half-open ``[t_from, t_to)``), and whether the read had a
+    start time. Extra ``reader_kwargs`` are forwarded to the
+    ``DataReader`` constructor; the explicit ``reorder_window_ns`` knob
+    wins over a value in ``reader_kwargs``."""
     import lrvx
 
     kwargs = dict(reader_kwargs) if reader_kwargs else {}
@@ -94,6 +95,9 @@ def _read_events(tape_path: PathLike,
         kwargs["reorder_window_ns"] = int(reorder_window_ns)
     reader = lrvx.DataReader(str(tape_path), **kwargs)
     headers, levels = reader.read_book_updates()
+    # The reader's own range includes ``to_ns``; ``t_to`` is not included.
+    if t_to is not None and headers.size:
+        headers = headers[headers["exchange_ts_ns"] < int(t_to)]
     # The bulk read surfaces events in tape/arrival order, which on
     # live-recorded tapes is not timestamp order. Snapshot/delta
     # application is order-sensitive, so re-sort by exchange ts
@@ -103,7 +107,17 @@ def _read_events(tape_path: PathLike,
         ts = headers["exchange_ts_ns"]
         if np.any(ts[1:] < ts[:-1]):
             headers = headers[np.argsort(ts, kind="stable")]
-    return headers, levels
+    return headers, levels, kwargs.get("from_ns") is not None
+
+
+def _opens_book(event_type: int, has_start: bool) -> bool:
+    """Whether an event can be the first one of a symbol's book.
+
+    A read with a start time can begin between two snapshots. The changes
+    it meets first belong to a book it has not seen, so only a snapshot
+    opens one. A read from the start of the tape opens it with anything.
+    """
+    return event_type == 0 or not has_start
 
 
 def _apply_touch(side: dict, *, more_aggressive, count: int, off: int,
@@ -184,7 +198,10 @@ class OrderBookIterator:
         Maximum levels per side surfaced in each ``BookSnapshot``.
         Pass 0 to surface the full reconstructed ladder.
     t_from / t_to
-        Optional half-open time bounds in nanoseconds.
+        Optional half-open time bounds in nanoseconds: an event at
+        ``t_to`` is not included. With ``t_from`` the book of a symbol
+        begins with its first snapshot in the range, and nothing is
+        yielded for the symbol before that.
     symbol_id
         Optional filter — yield snapshots only for this symbol id.
         Omit to yield one snapshot per (bucket, symbol) for every
@@ -224,7 +241,7 @@ class OrderBookIterator:
         self._reader_kwargs = reader_kwargs
 
     def __iter__(self) -> Iterator[BookSnapshot]:
-        headers, levels_arr = _read_events(
+        headers, levels_arr, has_start = _read_events(
             self._tape_path, t_from=self._t_from, t_to=self._t_to,
             reorder_window_ns=self._reorder_window_ns,
             reader_kwargs=self._reader_kwargs)
@@ -261,6 +278,8 @@ class OrderBookIterator:
             n_ask = int(h["ask_count"])
 
             if sym not in running:
+                if not _opens_book(event_type, has_start):
+                    continue
                 running[sym] = ({}, {})
             new_bucket = _bucket_floor(ts, self._bucket_ns)
             prev_bucket = cur_bucket.get(sym)
@@ -304,13 +323,17 @@ def book_at(tape_path: PathLike,
     Walks the tape from the optional ``t_from`` (or the tape start)
     up to ``ts_ns`` inclusive, applying snapshot / delta events to
     build the ladder. Returns ``None`` when the symbol has no book
-    events in that range. When ``symbol_id`` is not set and the tape
-    contains multiple symbols, returns the snapshot for whichever
-    symbol carried the most recent book event before ``ts_ns``.
+    events in that range. With ``t_from`` the book of a symbol begins
+    with its first snapshot at or after ``t_from``; when there is none
+    up to ``ts_ns`` the result is ``None`` too. When ``symbol_id`` is
+    not set and the tape contains multiple symbols, returns the
+    snapshot for whichever symbol carried the most recent book event
+    before ``ts_ns``.
     """
-    headers, levels_arr = _read_events(tape_path, t_from=t_from, t_to=ts_ns + 1,
-                                       reorder_window_ns=reorder_window_ns,
-                                       reader_kwargs=reader_kwargs)
+    headers, levels_arr, has_start = _read_events(
+        tape_path, t_from=t_from, t_to=ts_ns + 1,
+        reorder_window_ns=reorder_window_ns,
+        reader_kwargs=reader_kwargs)
     if headers.size == 0:
         return None
     running: dict = {}
@@ -322,11 +345,14 @@ def book_at(tape_path: PathLike,
         ts = int(h["exchange_ts_ns"])
         if ts > ts_ns:
             break
+        event_type = int(h["event_type"])
         if sym not in running:
+            if not _opens_book(event_type, has_start):
+                continue
             running[sym] = ({}, {})
         bids_dict, asks_dict = running[sym]
         _apply_event(bids_dict, asks_dict,
-                     event_type=int(h["event_type"]),
+                     event_type=event_type,
                      n_bid=int(h["bid_count"]),
                      n_ask=int(h["ask_count"]),
                      off=int(h["level_offset"]),

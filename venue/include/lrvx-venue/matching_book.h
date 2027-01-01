@@ -366,6 +366,34 @@ class MatchingBook
     return side == Side::BUY ? bestWithout(bids_, id) : bestWithout(asks_, id);
   }
 
+  // The resting orders a taker of `takerSide` meets, in the order it meets them,
+  // until fn returns false.
+  template <class Fn>
+  void walkAgainst(Side takerSide, Fn&& fn) const
+  {
+    const auto walk = [&fn](const auto& levels)
+    {
+      for (const auto& [px, lst] : levels)
+      {
+        for (const auto& o : lst)
+        {
+          if (!fn(o))
+          {
+            return;
+          }
+        }
+      }
+    };
+    if (takerSide == Side::BUY)
+    {
+      walk(asks_);
+    }
+    else
+    {
+      walk(bids_);
+    }
+  }
+
   // Total resting quantity a taker of `takerSide` could sweep at prices that
   // cross `limit` (or the whole opposite side when `isMarket`). It decides an
   // all-or-none order that no limit and no self-trade prevention applies to.

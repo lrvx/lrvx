@@ -465,7 +465,7 @@ void test_subscribe_midstream()
   std::printf("test_subscribe_midstream\n");
   MdCounters counters;
   ConsumerBook refBook;
-  MdDistributionServer dist(&counters, testConfig());
+  MdDistributionServer dist(SymbolScales{}, &counters, testConfig());
 
   auto mdHolder = std::make_unique<MarketDataPublisher<>>([&](const MdMessage& m)
                                                           {
@@ -539,7 +539,7 @@ void test_slow_consumer_disconnected()
   dcfg.queueCapacity = 512;
   dcfg.pendingCapacity = 512;
   dcfg.sendBufferBytes = 4096;  // do not let the kernel hide the backlog
-  MdDistributionServer dist(&counters, dcfg);
+  MdDistributionServer dist(SymbolScales{}, &counters, dcfg);
 
   auto mdHolder = std::make_unique<MarketDataPublisher<>>([&](const MdMessage& m)
                                                           {
@@ -659,7 +659,7 @@ void test_resend_and_snapshot_required()
   std::printf("test_resend_and_snapshot_required\n");
   MdCounters counters;
   ConsumerBook refBook;
-  MdDistributionServer dist(&counters, testConfig());
+  MdDistributionServer dist(SymbolScales{}, &counters, testConfig());
 
   auto mdHolder = std::make_unique<MarketDataPublisher<>>([&](const MdMessage& m)
                                                           {
@@ -778,7 +778,7 @@ void test_publisher_restart_epoch()
 {
   std::printf("test_publisher_restart_epoch\n");
   MdCounters counters;
-  MdDistributionServer dist(&counters, testConfig());
+  MdDistributionServer dist(SymbolScales{}, &counters, testConfig());
   CHECK(dist.start(0) > 0);
 
   ConsumerBook refBook;
@@ -866,7 +866,7 @@ void test_fix_market_data()
 {
   std::printf("test_fix_market_data\n");
   MdCounters counters;
-  MdDistributionServer dist(&counters, testConfig());
+  MdDistributionServer dist(SymbolScales{}, &counters, testConfig());
 
   auto mdHolder = std::make_unique<MarketDataPublisher<>>([&](const MdMessage& m)
                                                           { dist.publish(m); }, px(0.01), SYM);
@@ -974,7 +974,7 @@ void test_both_encodings_one_server()
 {
   std::printf("test_both_encodings_one_server\n");
   MdCounters counters;
-  MdDistributionServer dist(&counters, testConfig());
+  MdDistributionServer dist(SymbolScales{}, &counters, testConfig());
 
   auto mdHolder = std::make_unique<MarketDataPublisher<>>([&](const MdMessage& m)
                                                           { dist.publish(m); }, px(0.01), SYM);
@@ -1036,7 +1036,7 @@ void test_idle_subscriber_dropped()
   MdDistributionConfig dcfg = testConfig();
   dcfg.idleTimeoutMs = 200;
   dcfg.heartbeatMs = 60000;
-  MdDistributionServer dist(&counters, dcfg);
+  MdDistributionServer dist(SymbolScales{}, &counters, dcfg);
 
   auto mdHolder = std::make_unique<MarketDataPublisher<>>([&](const MdMessage& m)
                                                           { dist.publish(m); }, px(0.01), SYM);
@@ -1067,7 +1067,7 @@ void test_idle_subscriber_dropped()
 void test_status_and_derivatives_over_unicast()
 {
   std::printf("test_status_and_derivatives_over_unicast\n");
-  MdDistributionServer dist(nullptr, testConfig());
+  MdDistributionServer dist(SymbolScales{}, nullptr, testConfig());
 
   auto mdHolder = std::make_unique<MarketDataPublisher<>>([&](const MdMessage& m)
                                                           { dist.publish(m); }, px(0.01), SYM);

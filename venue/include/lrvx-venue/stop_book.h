@@ -367,7 +367,6 @@ class StopBook
   {
     NewOrder o = s.order;
     o.type = isLimitStop(s.order.type) ? OrderType::LIMIT : OrderType::MARKET;
-    o.visibleQuantity = Quantity{};  // a triggered stop aggresses in full
     return o;
   }
 

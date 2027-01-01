@@ -238,7 +238,7 @@ MUTATIONS: list[Mutation] = [
         old='      if (req.present("entry"))\n'
             "      {\n"
             "        Price entry{};\n"
-            '        if (!req.nonNegativeField("entry", entry))\n'
+            '        if (!req.nonNegativeField("entry", entry, req.scaleOf(sym).price))\n'
             "        {\n"
             '          return err("bad_field");\n'
             "        }\n"
@@ -246,7 +246,7 @@ MUTATIONS: list[Mutation] = [
             "      }",
         new="      {\n"
             "        Price entry{};\n"
-            '        (void)req.decimalField("entry", entry);\n'
+            '        (void)req.decimalField("entry", entry, req.scaleOf(sym).price);\n'
             "        if (entry.raw() < 0)\n"
             "        {\n"
             '          return err("bad_field");\n'
@@ -266,11 +266,11 @@ MUTATIONS: list[Mutation] = [
             "name one that contradicts [the position]'), but the negative-value guard is the "
             "only thing enforcing that -- and no acceptance test ever sends a negative qty",
         file=CONTROL_API,
-        old='        if (!req.nonNegativeField("qty", q))\n'
+        old='        if (!req.nonNegativeField("qty", q, req.scaleOf(sym).qty))\n'
             "        {\n"
             '          return err("bad_field");\n'
             "        }",
-        new='        if (!req.decimalField("qty", q))\n'
+        new='        if (!req.decimalField("qty", q, req.scaleOf(sym).qty))\n'
             "        {\n"
             '          return err("bad_field");\n'
             "        }",

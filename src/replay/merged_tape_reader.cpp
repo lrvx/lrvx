@@ -836,6 +836,7 @@ bool MergedTapeReader::run(std::span<IAggregator* const> aggregators)
     if (agg != nullptr)
     {
       agg->reset();
+      agg->beginRun(_config.from_ns.has_value());
     }
   }
 

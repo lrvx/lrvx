@@ -248,7 +248,7 @@ SymbolConfig listed(SymbolId id)
 // believed was in place.
 TEST(VenueAdminSurface, MissingBandBoundIsRefusedRatherThanGuessed)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   reg.listInstrument(listed(1));
   ControlApi api(reg);
 
@@ -271,7 +271,7 @@ TEST(VenueAdminSurface, MissingBandBoundIsRefusedRatherThanGuessed)
 
 TEST(VenueAdminSurface, OutOfRangeNumberIsRefused)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   reg.listInstrument(listed(1));
   ControlApi api(reg);
 
@@ -289,7 +289,7 @@ TEST(VenueAdminSurface, OutOfRangeNumberIsRefused)
 
 TEST(VenueAdminSurface, InvertedBandIsRefused)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   reg.listInstrument(listed(1));
   ControlApi api(reg);
 
@@ -301,7 +301,7 @@ TEST(VenueAdminSurface, InvertedBandIsRefused)
 
 TEST(VenueAdminSurface, PairedRiskLimitsMustBothBeNamed)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   reg.listInstrument(listed(1));
   std::vector<InboundCommand> forwarded;
   ControlApi api(reg, [&forwarded](const InboundCommand& c)
@@ -328,7 +328,7 @@ TEST(VenueAdminSurface, PairedRiskLimitsMustBothBeNamed)
 // the process died.
 TEST(VenueAdminSurface, AdminRequestLineIsBounded)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   reg.listInstrument(listed(1));
   ControlApi api(reg);
   TcpControlServer srv(api);
@@ -377,7 +377,7 @@ TEST(VenueAdminSurface, AdminRequestLineIsBounded)
 
 TEST(VenueAdminSurface, BoundedLineStillServesOrdinaryRequests)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   reg.listInstrument(listed(1));
   ControlApi api(reg);
   TcpControlServer srv(api);

@@ -141,7 +141,7 @@ QuoteLadder expectedLadder(uint64_t account, uint64_t quoteId, SymbolId symbol, 
 
 TEST(FixMassQuote, DecodesToTheDirectlyBuiltQuoteLadder)
 {
-  const auto cmd = FixCodec::decode(massQuoteMsg(ACCT, 555, SYM, 5));
+  const auto cmd = FixCodec::decode(SymbolScales{}, massQuoteMsg(ACCT, 555, SYM, 5));
   ASSERT_TRUE(cmd.has_value());
   const auto* l = std::get_if<QuoteLadder>(&*cmd);
   ASSERT_NE(l, nullptr);
@@ -172,7 +172,7 @@ TEST(FixMassQuote, MissingAccountRejected)
   b += field(133, "100.01");
   b += field(134, "1");
   b += field(135, "1");
-  EXPECT_FALSE(FixCodec::decode(b).has_value());
+  EXPECT_FALSE(FixCodec::decode(SymbolScales{}, b).has_value());
 }
 
 TEST(FixMassQuote, MissingQuoteIdRejected)
@@ -185,35 +185,35 @@ TEST(FixMassQuote, MissingQuoteIdRejected)
   b += field(133, "100.01");
   b += field(134, "1");
   b += field(135, "1");
-  EXPECT_FALSE(FixCodec::decode(b).has_value());
+  EXPECT_FALSE(FixCodec::decode(SymbolScales{}, b).has_value());
 }
 
 TEST(FixMassQuote, MoreThanKQuoteLadderLevelsRejected)
 {
-  EXPECT_FALSE(FixCodec::decode(massQuoteMsg(ACCT, 1, SYM, kQuoteLadderLevels + 1)).has_value());
+  EXPECT_FALSE(FixCodec::decode(SymbolScales{}, massQuoteMsg(ACCT, 1, SYM, kQuoteLadderLevels + 1)).has_value());
 }
 
 TEST(FixMassQuote, ExactlyKQuoteLadderLevelsAccepted)
 {
-  EXPECT_TRUE(FixCodec::decode(massQuoteMsg(ACCT, 1, SYM, kQuoteLadderLevels)).has_value());
+  EXPECT_TRUE(FixCodec::decode(SymbolScales{}, massQuoteMsg(ACCT, 1, SYM, kQuoteLadderLevels)).has_value());
 }
 
 TEST(FixMassQuote, BidNotDescendingRejected)
 {
   EXPECT_FALSE(
-      FixCodec::decode(massQuoteMsg(ACCT, 1, SYM, 3, /*invertBid*/ true)).has_value());
+      FixCodec::decode(SymbolScales{}, massQuoteMsg(ACCT, 1, SYM, 3, /*invertBid*/ true)).has_value());
 }
 
 TEST(FixMassQuote, AskNotAscendingRejected)
 {
   EXPECT_FALSE(
-      FixCodec::decode(massQuoteMsg(ACCT, 1, SYM, 3, false, /*invertAsk*/ true)).has_value());
+      FixCodec::decode(SymbolScales{}, massQuoteMsg(ACCT, 1, SYM, 3, false, /*invertAsk*/ true)).has_value());
 }
 
 TEST(FixMassQuote, MixedSymbolRejected)
 {
-  EXPECT_FALSE(FixCodec::decode(massQuoteMsg(ACCT, 1, SYM, 3, false, false,
-                                             /*secondSymbolMismatch*/ true))
+  EXPECT_FALSE(FixCodec::decode(SymbolScales{}, massQuoteMsg(ACCT, 1, SYM, 3, false, false,
+                                                             /*secondSymbolMismatch*/ true))
                    .has_value());
 }
 
@@ -228,7 +228,7 @@ TEST(FixMassQuote, MalformedPriceRejected)
   b += field(133, "100.01");
   b += field(134, "1");
   b += field(135, "1");
-  EXPECT_FALSE(FixCodec::decode(b).has_value());
+  EXPECT_FALSE(FixCodec::decode(SymbolScales{}, b).has_value());
 }
 
 TEST(FixMassQuote, ZeroEntriesRejected)
@@ -236,19 +236,19 @@ TEST(FixMassQuote, ZeroEntriesRejected)
   std::string b = field(35, "i");
   b += field(1, std::to_string(ACCT));
   b += field(117, "1");
-  EXPECT_FALSE(FixCodec::decode(b).has_value());
+  EXPECT_FALSE(FixCodec::decode(SymbolScales{}, b).has_value());
 }
 
 // ---- codec: QuoteCancel ----
 
 TEST(FixQuoteCancel, DecodesToZeroLevelLadderOnTheSameIdBlock)
 {
-  const auto massQuote = FixCodec::decode(massQuoteMsg(ACCT, 42, SYM, 5));
+  const auto massQuote = FixCodec::decode(SymbolScales{}, massQuoteMsg(ACCT, 42, SYM, 5));
   ASSERT_TRUE(massQuote.has_value());
   const auto* placed = std::get_if<QuoteLadder>(&*massQuote);
   ASSERT_NE(placed, nullptr);
 
-  const auto cancel = FixCodec::decode(quoteCancelMsg(ACCT, SYM));
+  const auto cancel = FixCodec::decode(SymbolScales{}, quoteCancelMsg(ACCT, SYM));
   ASSERT_TRUE(cancel.has_value());
   const auto* c = std::get_if<QuoteLadder>(&*cancel);
   ASSERT_NE(c, nullptr);
@@ -263,14 +263,14 @@ TEST(FixQuoteCancel, MissingSymbolRejected)
 {
   std::string b = field(35, "Z");
   b += field(1, std::to_string(ACCT));
-  EXPECT_FALSE(FixCodec::decode(b).has_value());
+  EXPECT_FALSE(FixCodec::decode(SymbolScales{}, b).has_value());
 }
 
 TEST(FixQuoteCancel, MissingAccountRejected)
 {
   std::string b = field(35, "Z");
   b += field(55, std::to_string(SYM));
-  EXPECT_FALSE(FixCodec::decode(b).has_value());
+  EXPECT_FALSE(FixCodec::decode(SymbolScales{}, b).has_value());
 }
 
 // ---- codec: encode() ----
@@ -279,7 +279,7 @@ TEST(FixQuoteStatusEncode, QuoteNotPermittedEncodesAsQuoteStatusReport)
 {
   const OutboundEvent ev =
       OrderRejected{1000, SYM, RejectReason::QuoteNotPermitted, ACCT, 99, {}};
-  const std::string msg = FixCodec::encode(ev);
+  const std::string msg = FixCodec::encode(SymbolScales{}, ev);
   ASSERT_FALSE(msg.empty());
   auto f = FixCodec::parseFields(msg);
   EXPECT_EQ(f[35], "AI");
@@ -293,7 +293,7 @@ TEST(FixQuoteStatusEncode, OtherOrderRejectedStaysAnExecutionReport)
 {
   const OutboundEvent ev =
       OrderRejected{1000, SYM, RejectReason::RestingNotPermitted, ACCT, 99, {}};
-  const std::string msg = FixCodec::encode(ev);
+  const std::string msg = FixCodec::encode(SymbolScales{}, ev);
   ASSERT_FALSE(msg.empty());
   auto f = FixCodec::parseFields(msg);
   EXPECT_EQ(f[35], "8");
@@ -339,7 +339,7 @@ void expectSameStream(const Venue& a, const Venue& b)
 
 TEST(FixMassQuote, EventStreamMatchesTheDirectlyBuiltQuoteLadder)
 {
-  const auto cmd = FixCodec::decode(massQuoteMsg(ACCT, 555, SYM, 5));
+  const auto cmd = FixCodec::decode(SymbolScales{}, massQuoteMsg(ACCT, 555, SYM, 5));
   ASSERT_TRUE(cmd.has_value());
 
   Venue viaFix;
@@ -355,8 +355,8 @@ TEST(FixMassQuote, EventStreamMatchesTheDirectlyBuiltQuoteLadder)
 TEST(FixQuoteCancel, EventStreamMatchesTheDirectlyBuiltZeroLevelQuoteLadder)
 {
   Venue viaFix;
-  viaFix.push(*FixCodec::decode(massQuoteMsg(ACCT, 555, SYM, 5)));
-  const auto cancel = FixCodec::decode(quoteCancelMsg(ACCT, SYM));
+  viaFix.push(*FixCodec::decode(SymbolScales{}, massQuoteMsg(ACCT, 555, SYM, 5)));
+  const auto cancel = FixCodec::decode(SymbolScales{}, quoteCancelMsg(ACCT, SYM));
   ASSERT_TRUE(cancel.has_value());
   viaFix.push(*cancel);
 
@@ -381,13 +381,13 @@ struct FixVenue
   SessionRegistry registry;
   std::mutex m;
   MatchingEngine<MatchingBook> eng;
-  FixSessionHost fixHost;
+  FixSessionHost fixHost{SymbolScales{}};
 
   explicit FixVenue()
       : registry(DeliveryConfig{}, &counters),
         eng(cfg(), [this](const OutboundEvent& e)
             { registry.route(e); }),
-        fixHost(fixCfg())
+        fixHost(SymbolScales{}, fixCfg())
   {
   }
 
@@ -404,7 +404,7 @@ struct FixVenue
     return [fc](const OutboundEvent& e, uint64_t seq, int64_t tsNs, std::vector<uint8_t>& out)
     {
       const std::string msg =
-          FixCodec::encode(e, seq, fc.senderCompId, fc.targetCompId, FixSession::sendingTime(tsNs));
+          FixCodec::encode(SymbolScales{}, e, seq, fc.senderCompId, fc.targetCompId, FixSession::sendingTime(tsNs));
       if (msg.empty())
       {
         return false;
@@ -418,7 +418,7 @@ struct FixVenue
   {
     auto gw = std::make_unique<TcpGateway>(
         [](const uint8_t* p, size_t n)
-        { return FixCodec::decode(std::string(reinterpret_cast<const char*>(p), n)); },
+        { return FixCodec::decode(SymbolScales{}, std::string(reinterpret_cast<const char*>(p), n)); },
         account);
     gw->setDelivery(&registry, encoder(fixHost.config()));
     gw->setFixSession(&fixHost);

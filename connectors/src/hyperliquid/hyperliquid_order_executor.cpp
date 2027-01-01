@@ -1908,7 +1908,7 @@ void HyperliquidOrderExecutorT<Policies>::publishCancelRejected(const Hyperliqui
   OrderEvent ev;
   ev.status = OrderEventStatus::REJECTED;
   ev.order = order;
-  ev.rejectReason = "cancel rejected: " + reason;
+  ev.rejectReason = std::string(kCancelRejectedPrefix) + reason;
   ev.publishNs = nowMonoNanos();
   _orderBus->publish(std::move(ev));
 }
@@ -2026,6 +2026,7 @@ void HyperliquidOrderExecutorT<Policies>::publishFill(const HyperliquidLedgerOrd
   ev.order.filledQuantity = cumulative;
   ev.fillQty = fillQty;
   ev.fillPrice = fillPrice;
+  ev.isOfEarlierOrder = _ledger->isIdPassedOn(order);
   ev.publishNs = nowMonoNanos();
   _orderBus->publish(std::move(ev));
 }
@@ -2107,8 +2108,7 @@ bool HyperliquidOrderExecutorT<Policies>::registerOrder(HyperliquidLedgerOrder& 
   const std::optional<OrderId> key = _ledger->registerOrder(cloid, order);
   if (!key)
   {
-    publishRejection(order, "order id " + std::to_string(order.id) +
-                                " is already registered in the order ledger");
+    publishRejection(order, kRejectDuplicateOrderId);
     return false;
   }
   order.key = *key;

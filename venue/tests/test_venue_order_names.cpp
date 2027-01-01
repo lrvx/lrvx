@@ -253,7 +253,7 @@ std::string noCancel(const Order& o, uint64_t orig, RejectReason why)
 // that makes none.
 std::string line(const OutboundEvent& e)
 {
-  const std::string msg = FixCodec::encode(e);
+  const std::string msg = FixCodec::encode(SymbolScales{}, e);
   if (msg.empty())
   {
     return {};
@@ -396,7 +396,7 @@ struct Desk
   Reports fix(const std::string& msg)
   {
     std::string reason;
-    const std::optional<InboundCommand> c = FixCodec::decode(msg, &reason);
+    const std::optional<InboundCommand> c = FixCodec::decode(SymbolScales{}, msg, &reason);
     if (!c)
     {
       return {"not decoded: " + reason};
@@ -1284,12 +1284,12 @@ TEST(VenueOrderNamesOnTheWire, ANameThatIsNoNumberIsRefusedNamingTheField)
     SCOPED_TRACE(name);
     std::string reason;
     EXPECT_FALSE(
-        FixCodec::decode(replaceRequest(A, name, 100, 9, OWNER), &reason)
+        FixCodec::decode(SymbolScales{}, replaceRequest(A, name, 100, 9, OWNER), &reason)
             .has_value());
     EXPECT_EQ(reason.rfind("ClOrdID(11): ", 0), 0u) << reason;
   }
-  const auto largest = FixCodec::decode(
-      replaceRequest(A, "18446744073709551615", 100, 9, OWNER));
+  const auto largest = FixCodec::decode(SymbolScales{},
+                                        replaceRequest(A, "18446744073709551615", 100, 9, OWNER));
   ASSERT_TRUE(largest.has_value());
   EXPECT_EQ(std::get<ModifyOrder>(*largest).newClientOrderId, UINT64_MAX);
 }
@@ -1493,14 +1493,14 @@ InboundCommand sbeCancel(OrderId id)
 
 InboundCommand jsonModify(OrderId id, double price, double open)
 {
-  return *RestJson::decode(R"({"action":"modify","id":)" + std::to_string(id) +
-                           R"(,"symbol":1,"account":7,"qty":)" + num(open) +
-                           R"(,"price":)" + num(price) + "}");
+  return *RestJson::decode(SymbolScales{}, R"({"action":"modify","id":)" + std::to_string(id) +
+                                               R"(,"symbol":1,"account":7,"qty":)" + num(open) +
+                                               R"(,"price":)" + num(price) + "}");
 }
 InboundCommand jsonCancel(OrderId id)
 {
-  return *RestJson::decode(R"({"action":"cancel","id":)" + std::to_string(id) +
-                           R"(,"symbol":1,"account":7})");
+  return *RestJson::decode(SymbolScales{}, R"({"action":"cancel","id":)" + std::to_string(id) +
+                                               R"(,"symbol":1,"account":7})");
 }
 
 TYPED_TEST(VenueOrderNames, SbeAndJsonNameOrdersByTheVenueIdAndDoNotRename)

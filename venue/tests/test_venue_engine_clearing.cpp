@@ -70,7 +70,7 @@ struct Host
         clearing(cfg, sink,
                  engine::Clearing::Hooks{
                      this,
-                     [](void* ctx, OrderId id, int64_t q)
+                     [](void* ctx, OrderId id, int64_t q, int64_t)
                      { return static_cast<Host*>(ctx)->consumeOrderIM(id, q); },
                      [](void* ctx, OrderId id, int64_t q, uint64_t acct)
                      { static_cast<Host*>(ctx)->releaseOrderIM(id, q, acct); },
