@@ -15,10 +15,145 @@
 #include <cmath>
 #include <fstream>
 #include <locale>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace lrvx
 {
+
+namespace
+{
+// The largest number taken, a little under what 64 bits hold: a double that
+// passes this check fits whatever it was rounded to, and a number clamped to
+// the end of the range on its way here is told from one that is right.
+constexpr int64_t kLargest = 92'233'720'368;
+constexpr int64_t kLargestRaw = kLargest * Volume::Scale;
+static_assert(Price::Scale == Volume::Scale && Quantity::Scale == Volume::Scale);
+// The same for a product of two raw numbers before it is divided by the scale,
+// so that a fill does not pay for the division.
+constexpr double kLargestProduct =
+    static_cast<double>(kLargestRaw) * static_cast<double>(Volume::Scale);
+constexpr const char* kPositionValue = "the value of a position";
+constexpr const char* kPositionSize = "the size of a position";
+constexpr const char* kFillValue = "the value of a fill";
+constexpr const char* kFee = "a fee";
+constexpr const char* kMarkPrice = "a mark price";
+
+// Past the bound a number would be clamped or change its sign, and the result
+// of the run would be wrong with nothing to show it.
+[[noreturn]] void doesNotFit(const char* what)
+{
+  throw std::overflow_error(std::string("backtest: ") + what +
+                            " does not fit: the largest number is 92233720368. Count money or "
+                            "quantity in a larger unit, such as thousands");
+}
+
+[[noreturn]] void isNoNumber(const char* what)
+{
+  throw std::invalid_argument(std::string("backtest: ") + what + " is not a number");
+}
+
+void requireFits(double number, const char* what)
+{
+  // A NaN compares false with everything, and fixed point would make it a zero.
+  if (!(std::abs(number) <= static_cast<double>(kLargest)))
+  {
+    if (std::isnan(number))
+    {
+      isNoNumber(what);
+    }
+    doesNotFit(what);
+  }
+}
+
+Volume toAmount(double amount, const char* what)
+{
+  requireFits(amount, what);
+  return Volume::fromDouble(amount);
+}
+
+void requireFits(int64_t raw, const char* what)
+{
+  // Both ends in one comparison.
+  if (static_cast<uint64_t>(raw) + kLargestRaw > 2 * static_cast<uint64_t>(kLargestRaw))
+  {
+    doesNotFit(what);
+  }
+}
+
+// Of two raw numbers that fit. Their sum is below 2^64, so a sum of the other
+// sign is one that wrapped.
+int64_t addRaw(int64_t a, int64_t b, const char* what)
+{
+  const int64_t sum = static_cast<int64_t>(static_cast<uint64_t>(a) + static_cast<uint64_t>(b));
+  if (((a ^ sum) & (b ^ sum)) < 0)
+  {
+    doesNotFit(what);
+  }
+  requireFits(sum, what);
+  return sum;
+}
+
+Volume plus(Volume a, Volume b, const char* what)
+{
+  return Volume::fromRaw(addRaw(a.raw(), b.raw(), what));
+}
+
+Quantity plus(Quantity a, Quantity b, const char* what)
+{
+  return Quantity::fromRaw(addRaw(a.raw(), b.raw(), what));
+}
+
+Volume minus(Volume a, Volume b, const char* what)
+{
+  return Volume::fromRaw(addRaw(a.raw(), -b.raw(), what));
+}
+
+Volume times(Price price, Quantity qty, const char* what)
+{
+  if (std::abs(static_cast<double>(price.raw()) * static_cast<double>(qty.raw())) >
+      kLargestProduct)
+  {
+    doesNotFit(what);
+  }
+  return price * qty;
+}
+
+// A sum that is checked once, at its end: on the way it may pass the range and
+// come back. The raw units are added modulo 2^64, so the sum is exact whenever
+// it fits.
+class Sum
+{
+ public:
+  Sum& add(Volume amount)
+  {
+    _raw += static_cast<uint64_t>(amount.raw());
+    _number += static_cast<double>(amount.raw());
+    return *this;
+  }
+
+  Sum& subtract(Volume amount)
+  {
+    _raw -= static_cast<uint64_t>(amount.raw());
+    _number -= static_cast<double>(amount.raw());
+    return *this;
+  }
+
+  Volume total(const char* what) const
+  {
+    // Past the first check the raw sum did not wrap, and it is the exact one.
+    requireFits(_number / static_cast<double>(Volume::Scale), what);
+    const int64_t raw = static_cast<int64_t>(_raw);
+    requireFits(raw, what);
+    return Volume::fromRaw(raw);
+  }
+
+ private:
+  uint64_t _raw{0};
+  double _number{0.0};
+};
+}  // namespace
 
 BacktestResult::BacktestResult(const BacktestConfig& config, size_t expectedFills) : _config(config)
 {
@@ -28,16 +163,18 @@ BacktestResult::BacktestResult(const BacktestConfig& config, size_t expectedFill
     _trades.reserve(expectedFills / 2);
     _equityCurve.reserve(expectedFills / 2);
   }
-  _currentEquity = Volume::fromDouble(_config.initialCapital);
+  _currentEquity = toAmount(_config.initialCapital, "the initial capital");
   _peakEquity = _currentEquity;
 }
 
 void BacktestResult::recordFill(const Fill& fill)
 {
+  requireFits(fill.price.raw(), "the price of a fill");
+  requireFits(fill.quantity.raw(), "the size of a fill");
   _fills.push_back(fill);
 
   const Volume fee = computeFee(fill.price, fill.quantity, fill.isMaker, fill.timestampNs);
-  _totalFees = Volume::fromRaw(_totalFees.raw() + fee.raw());
+  _totalFees = plus(_totalFees, fee, "the total of the fees");
 
   Position& pos = getPosition(fill.symbol);
   pos.lastFillPrice = fill.price;
@@ -72,8 +209,8 @@ void BacktestResult::recordFill(const Fill& fill)
           (pos.quantity.raw() != 0)
               ? mulDivI64(pos.entryFeeAcc.raw(), closeQty.raw(), -pos.quantity.raw())
               : 0;
-      const Volume tradeFee =
-          Volume::fromRaw(entryFeePortionRaw + feeFractionRaw(closeQty));
+      const Volume tradeFee = plus(Volume::fromRaw(entryFeePortionRaw),
+                                   Volume::fromRaw(feeFractionRaw(closeQty)), "the fee of a trade");
       recordTrade(fill.symbol, Side::SELL, pos.avgPrice, fill.price, closeQty,
                   pos.entryTimeNs, fill.timestampNs, pnl, tradeFee);
       pos.entryFeeAcc = Volume::fromRaw(pos.entryFeeAcc.raw() - entryFeePortionRaw);
@@ -87,7 +224,7 @@ void BacktestResult::recordFill(const Fill& fill)
     }
     else
     {
-      pos.entryFeeAcc = Volume::fromRaw(pos.entryFeeAcc.raw() + fee.raw());
+      pos.entryFeeAcc = plus(pos.entryFeeAcc, fee, "the fees of a position");
     }
     updatePositionLong(pos, fill.quantity, fill.price, fill.timestampNs);
   }
@@ -102,8 +239,8 @@ void BacktestResult::recordFill(const Fill& fill)
           (pos.quantity.raw() != 0)
               ? mulDivI64(pos.entryFeeAcc.raw(), closeQty.raw(), pos.quantity.raw())
               : 0;
-      const Volume tradeFee =
-          Volume::fromRaw(entryFeePortionRaw + feeFractionRaw(closeQty));
+      const Volume tradeFee = plus(Volume::fromRaw(entryFeePortionRaw),
+                                   Volume::fromRaw(feeFractionRaw(closeQty)), "the fee of a trade");
       recordTrade(fill.symbol, Side::BUY, pos.avgPrice, fill.price, closeQty,
                   pos.entryTimeNs, fill.timestampNs, pnl, tradeFee);
       pos.entryFeeAcc = Volume::fromRaw(pos.entryFeeAcc.raw() - entryFeePortionRaw);
@@ -117,7 +254,7 @@ void BacktestResult::recordFill(const Fill& fill)
     }
     else
     {
-      pos.entryFeeAcc = Volume::fromRaw(pos.entryFeeAcc.raw() + fee.raw());
+      pos.entryFeeAcc = plus(pos.entryFeeAcc, fee, "the fees of a position");
     }
     updatePositionShort(pos, fill.quantity, fill.price, fill.timestampNs);
   }
@@ -131,22 +268,27 @@ void BacktestResult::recordFill(const Fill& fill)
 
 void BacktestResult::recordFunding(const FundingPayment& payment)
 {
+  const Volume amount = toAmount(payment.amount, "a funding payment");
   _fundingPayments.push_back(payment);
-  const Volume amount = Volume::fromDouble(payment.amount);
-  _totalFunding += amount;
-  _currentEquity += amount;
+  _totalFunding = plus(_totalFunding, amount, "the total of the funding");
+  _currentEquity = plus(_currentEquity, amount, "the equity");
 }
 
 void BacktestResult::recordCoveredLoss(Volume amount)
 {
-  _coveredLoss += amount;
-  _currentEquity += amount;
+  _coveredLoss = plus(_coveredLoss, amount, "the covered loss");
+  _currentEquity = plus(_currentEquity, amount, "the equity");
 }
 
 Volume BacktestResult::balance() const
 {
-  return Volume::fromDouble(_config.initialCapital) + _totalPnl - _totalFees + _totalFunding +
-         _coveredLoss;
+  return Sum{}
+      .add(Volume::fromDouble(_config.initialCapital))
+      .add(_totalPnl)
+      .subtract(_totalFees)
+      .add(_totalFunding)
+      .add(_coveredLoss)
+      .total("the balance");
 }
 
 BacktestStats BacktestResult::computeStats() const
@@ -154,7 +296,11 @@ BacktestStats BacktestResult::computeStats() const
   BacktestStats stats;
   stats.totalTrades = _trades.size();
   stats.initialCapital = _config.initialCapital;
-  stats.unrealizedPnl = unrealizedPnl().toDouble();
+  const Volume unrealized = unrealizedPnl();
+  const Volume left = balance();
+  const Volume net = minus(left, Volume::fromDouble(_config.initialCapital), "the net PnL");
+  const Volume equity = plus(left, unrealized, "the final equity");
+  stats.unrealizedPnl = unrealized.toDouble();
   stats.totalPnl = _totalPnl.toDouble();
   stats.totalFees = _totalFees.toDouble();
   stats.netPnl = stats.totalPnl - stats.totalFees;
@@ -167,10 +313,9 @@ BacktestStats BacktestResult::computeStats() const
   {
     // Summed as the account holds it, so an account emptied to the last unit
     // reads zero.
-    const Volume left = balance();
-    stats.netPnl = (left - Volume::fromDouble(_config.initialCapital)).toDouble();
+    stats.netPnl = net.toDouble();
     stats.finalCapital = left.toDouble();
-    stats.finalEquity = (left + unrealizedPnl()).toDouble();
+    stats.finalEquity = equity.toDouble();
   }
   if (_config.initialCapital > 0.0)
   {
@@ -182,8 +327,8 @@ BacktestStats BacktestResult::computeStats() const
     return stats;
   }
 
-  int64_t grossProfitRaw = 0;
-  int64_t grossLossRaw = 0;
+  Volume grossProfit{};
+  Volume grossLoss{};
   size_t winStreak = 0;
   size_t lossStreak = 0;
   std::vector<double> durations;
@@ -194,7 +339,7 @@ BacktestStats BacktestResult::computeStats() const
     if (trade.pnl.raw() > 0)
     {
       stats.winningTrades++;
-      grossProfitRaw += trade.pnl.raw();
+      grossProfit = plus(grossProfit, trade.pnl, "the gross profit");
       ++winStreak;
       lossStreak = 0;
       if (winStreak > stats.maxConsecutiveWins)
@@ -205,7 +350,7 @@ BacktestStats BacktestResult::computeStats() const
     else if (trade.pnl.raw() < 0)
     {
       stats.losingTrades++;
-      grossLossRaw += -trade.pnl.raw();
+      grossLoss = minus(grossLoss, trade.pnl, "the gross loss");
       ++lossStreak;
       winStreak = 0;
       if (lossStreak > stats.maxConsecutiveLosses)
@@ -226,8 +371,8 @@ BacktestStats BacktestResult::computeStats() const
     }
   }
 
-  stats.grossProfit = Volume::fromRaw(grossProfitRaw).toDouble();
-  stats.grossLoss = Volume::fromRaw(grossLossRaw).toDouble();
+  stats.grossProfit = grossProfit.toDouble();
+  stats.grossLoss = grossLoss.toDouble();
 
   stats.winRate =
       static_cast<double>(stats.winningTrades) / static_cast<double>(stats.totalTrades);
@@ -247,9 +392,10 @@ BacktestStats BacktestResult::computeStats() const
     stats.avgWinLossRatio = stats.avgWin / stats.avgLoss;
   }
 
-  if (grossLossRaw > 0)
+  if (grossLoss.raw() > 0)
   {
-    stats.profitFactor = static_cast<double>(grossProfitRaw) / static_cast<double>(grossLossRaw);
+    stats.profitFactor =
+        static_cast<double>(grossProfit.raw()) / static_cast<double>(grossLoss.raw());
   }
 
   stats.maxDrawdown = _maxDrawdown.toDouble();
@@ -301,9 +447,16 @@ double BacktestResult::totalPnl() const
 
 void BacktestResult::markPrice(SymbolId symbol, Price price)
 {
+  requireFits(price.raw(), kMarkPrice);
   Position& pos = getPosition(symbol);
   pos.mark = price;
   pos.marked = true;
+}
+
+void BacktestResult::markPrice(SymbolId symbol, double price)
+{
+  requireFits(price, kMarkPrice);
+  markPrice(symbol, Price::fromDouble(price));
 }
 
 OpenPosition BacktestResult::valueOpen(SymbolId symbol, const Position& pos)
@@ -346,12 +499,12 @@ std::vector<OpenPosition> BacktestResult::openPositions() const
 
 Volume BacktestResult::unrealizedPnl() const
 {
-  int64_t raw = 0;
+  Sum sum;
   for (const auto& p : openPositions())
   {
-    raw += p.unrealizedPnl.raw();
+    sum.add(p.unrealizedPnl);
   }
-  return Volume::fromRaw(raw);
+  return sum.total("the unrealized PnL");
 }
 
 bool BacktestResult::writeEquityCurveCsv(const std::string& path) const
@@ -391,16 +544,11 @@ BacktestResult::Position& BacktestResult::getPosition(SymbolId symbol)
 
 Volume BacktestResult::computePnl(Price entryPrice, Price exitPrice, Quantity qty, bool isLong)
 {
-  if (isLong)
-  {
-    const Price diff = Price::fromRaw(exitPrice.raw() - entryPrice.raw());
-    return diff * qty;
-  }
-  else
-  {
-    const Price diff = Price::fromRaw(entryPrice.raw() - exitPrice.raw());
-    return diff * qty;
-  }
+  const Price from = isLong ? entryPrice : exitPrice;
+  const Price to = isLong ? exitPrice : entryPrice;
+  // Of a price below zero and one above it, both of which fit.
+  const int64_t move = addRaw(to.raw(), -from.raw(), "the price move of a position");
+  return times(Price::fromRaw(move), qty, "the PnL of a position");
 }
 
 void BacktestResult::updatePositionLong(Position& pos, Quantity qty, Price price,
@@ -409,12 +557,12 @@ void BacktestResult::updatePositionLong(Position& pos, Quantity qty, Price price
   if (pos.quantity.raw() >= 0)
   {
     const bool wasFlat = (pos.quantity.raw() == 0);
-    const Volume existingValue = pos.avgPrice * pos.quantity;
-    const Volume addedValue = price * qty;
-    pos.quantity = Quantity::fromRaw(pos.quantity.raw() + qty.raw());
+    const Volume existingValue = times(pos.avgPrice, pos.quantity, kPositionValue);
+    const Volume addedValue = times(price, qty, kPositionValue);
+    pos.quantity = plus(pos.quantity, qty, kPositionSize);
     if (pos.quantity.raw() != 0)
     {
-      const Volume totalValue = Volume::fromRaw(existingValue.raw() + addedValue.raw());
+      const Volume totalValue = plus(existingValue, addedValue, kPositionValue);
       pos.avgPrice = totalValue / pos.quantity;
     }
     if (wasFlat)
@@ -444,13 +592,13 @@ void BacktestResult::updatePositionShort(Position& pos, Quantity qty, Price pric
   {
     const bool wasFlat = (pos.quantity.raw() == 0);
     const Quantity absPos = Quantity::fromRaw(-pos.quantity.raw());
-    const Volume existingValue = pos.avgPrice * absPos;
-    const Volume addedValue = price * qty;
-    pos.quantity = Quantity::fromRaw(pos.quantity.raw() - qty.raw());
+    const Volume existingValue = times(pos.avgPrice, absPos, kPositionValue);
+    const Volume addedValue = times(price, qty, kPositionValue);
+    const Quantity newAbsPos = plus(absPos, qty, kPositionSize);
+    pos.quantity = Quantity::fromRaw(-newAbsPos.raw());
     if (pos.quantity.raw() != 0)
     {
-      const Quantity newAbsPos = Quantity::fromRaw(-pos.quantity.raw());
-      const Volume totalValue = Volume::fromRaw(existingValue.raw() + addedValue.raw());
+      const Volume totalValue = plus(existingValue, addedValue, kPositionValue);
       pos.avgPrice = totalValue / newAbsPos;
     }
     if (wasFlat)
@@ -489,26 +637,25 @@ void BacktestResult::recordTrade(SymbolId symbol, Side side, Price entryPrice, P
   trade.fee = fee;
   _trades.push_back(trade);
 
-  const int64_t netPnlRaw = pnl.raw() - fee.raw();
-  _totalPnl = Volume::fromRaw(_totalPnl.raw() + pnl.raw());
-  _currentEquity = Volume::fromRaw(_currentEquity.raw() + netPnlRaw);
+  _totalPnl = plus(_totalPnl, pnl, "the total PnL");
+  _currentEquity = Sum{}.add(_currentEquity).add(pnl).subtract(fee).total("the equity");
 
   if (_currentEquity.raw() > _peakEquity.raw())
   {
     _peakEquity = _currentEquity;
   }
 
-  const int64_t drawdownRaw = _peakEquity.raw() - _currentEquity.raw();
-  if (drawdownRaw > _maxDrawdown.raw())
+  const Volume drawdown = minus(_peakEquity, _currentEquity, "the drawdown");
+  if (drawdown > _maxDrawdown)
   {
-    _maxDrawdown = Volume::fromRaw(drawdownRaw);
+    _maxDrawdown = drawdown;
   }
 
   EquityPoint pt;
   pt.timestampNs = exitTimeNs;
   pt.equity = _currentEquity.toDouble();
   const double peak = _peakEquity.toDouble();
-  pt.drawdownPct = (peak > 0.0) ? (drawdownRaw / static_cast<double>(_peakEquity.raw())) * 100.0 : 0.0;
+  pt.drawdownPct = (peak > 0.0) ? (drawdown.raw() / static_cast<double>(_peakEquity.raw())) * 100.0 : 0.0;
   if (pt.drawdownPct > _maxDrawdownPct)
   {
     _maxDrawdownPct = pt.drawdownPct;
@@ -548,7 +695,7 @@ Volume BacktestResult::computeFee(Price price, Quantity qty, bool isMaker, UnixN
   const Volume fee = feeOf(price, qty, isMaker, tsNs);
   if (ladder)
   {
-    _fees->recordFill(tsNs.raw(), (price * qty).toDouble());
+    _fees->recordFill(tsNs.raw(), times(price, qty, kFillValue).toDouble());
   }
   return fee;
 }
@@ -557,14 +704,13 @@ Volume BacktestResult::feeOf(Price price, Quantity qty, bool isMaker, UnixNanos 
 {
   if (!_config.usePercentageFee)
   {
-    return Volume::fromDouble(_config.fixedFeePerTrade);
+    return toAmount(_config.fixedFeePerTrade, kFee);
   }
-
-  const Volume notional = price * qty;
 
   if (_fees.has_value() && _fees->tierCount() > 0)
   {
-    return Volume::fromDouble(_fees->feeFor(tsNs.raw(), notional.toDouble(), isMaker));
+    const double notional = times(price, qty, kFillValue).toDouble();
+    return toAmount(_fees->feeFor(tsNs.raw(), notional, isMaker), kFee);
   }
 
   const std::optional<double>& sideRate =
@@ -573,8 +719,15 @@ Volume BacktestResult::feeOf(Price price, Quantity qty, bool isMaker, UnixNanos 
   // so results do not move. A rate that is set is used as given, sign and
   // all: a negative one is a rebate the venue pays.
   const double rate = sideRate.value_or(_config.feeRate);
-  return Volume::fromRaw(static_cast<int64_t>(notional.toDouble() * rate *
-                                              static_cast<double>(Volume::Scale)));
+  if (rate == 0.0)
+  {
+    // The value of a fill that only closes may be past the range while its PnL
+    // is not.
+    return Volume{};
+  }
+  const double fee = times(price, qty, kFillValue).toDouble() * rate;
+  requireFits(fee, kFee);
+  return Volume::fromRaw(static_cast<int64_t>(fee * static_cast<double>(Volume::Scale)));
 }
 
 namespace

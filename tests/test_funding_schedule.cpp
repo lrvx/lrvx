@@ -13,6 +13,11 @@
 #include <gtest/gtest.h>
 
 #include <fstream>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 using namespace lrvx;
 
@@ -264,4 +269,145 @@ TEST(FundingSchedule, LegacyTapeStillWorksAsWildcard)
   EXPECT_NEAR(p[1].rate, 0.0001, 1e-12);
   EXPECT_NEAR(p[2].rate, 0.0002, 1e-12);
   EXPECT_NEAR(p[3].rate, 0.0002, 1e-12);
+}
+
+// === Lists of different length ===
+
+namespace
+{
+struct Lengths
+{
+  size_t symbols;
+  size_t positions;
+  size_t marks;
+};
+
+std::vector<FundingPayment> tickWith(FundingSchedule& sched, int64_t nowNs, const Lengths& n)
+{
+  std::vector<SymbolId> symbols;
+  for (size_t i = 0; i < n.symbols; ++i)
+  {
+    symbols.push_back(static_cast<SymbolId>(i + 1));
+  }
+  return sched.tick(nowNs, symbols, std::vector<double>(n.positions, 2.0),
+                    std::vector<double>(n.marks, 1000.0));
+}
+
+using PaymentFields = std::tuple<int64_t, SymbolId, double, double, double, double>;
+
+std::vector<PaymentFields> fieldsOf(const std::vector<FundingPayment>& payments)
+{
+  std::vector<PaymentFields> out;
+  for (const auto& p : payments)
+  {
+    out.emplace_back(p.timestampNs.raw(), p.symbol, p.rate, p.markPrice, p.positionSigned,
+                     p.amount);
+  }
+  return out;
+}
+
+struct NamedSchedule
+{
+  const char* name;
+  FundingSchedule schedule;
+};
+
+// Each settles at 8h, 16h and 24h.
+std::vector<NamedSchedule> everyKindOfSchedule()
+{
+  std::vector<FundingTapeEntry> rows;
+  for (const int64_t hour : {8, 16, 24})
+  {
+    rows.push_back({UnixNanos::fromRaw(hour * HOUR), BTC, 0.0001 * static_cast<double>(hour)});
+    rows.push_back({UnixNanos::fromRaw(hour * HOUR), ETH, -0.0002});
+  }
+  return {
+      {"constant", FundingSchedule::constant(8 * HOUR, 0.0001)},
+      {"tape", FundingSchedule::tape({{8 * HOUR, 0.0001}, {16 * HOUR, -0.0002}, {24 * HOUR, 0.0003}})},
+      {"per-symbol tape", FundingSchedule::tapeBySymbol(rows)},
+  };
+}
+
+constexpr Lengths kDifferent[] = {
+    {0, 0, 1},
+    {0, 1, 0},
+    {1, 0, 0},
+    {0, 1, 1},
+    {1, 0, 1},
+    {1, 1, 0},
+    {2, 1, 2},
+    {2, 2, 1},
+    {2, 1, 1},
+    {1, 2, 1},
+    {1, 1, 2},
+    {1, 2, 2},
+    {1, 2, 3},
+    {3, 2, 1},
+    {64, 63, 64},
+    {64, 64, 63},
+};
+}  // namespace
+
+TEST(FundingSchedule, ListsOfDifferentLengthAreRefusedAndChangeNothing)
+{
+  // The refused call comes before any tick or after one, and at an hour when
+  // nothing, one or two settlements are due.
+  for (const auto& [name, fresh] : everyKindOfSchedule())
+  {
+    for (const int64_t ticked : {0, 1, 9})
+    {
+      for (const int64_t hour : {10, 15, 17, 25})
+      {
+        for (const auto& n : kDifferent)
+        {
+          SCOPED_TRACE(std::string(name) + ", ticked at " + std::to_string(ticked) + "h, now " +
+                       std::to_string(hour) + "h, lengths " + std::to_string(n.symbols) + " " +
+                       std::to_string(n.positions) + " " + std::to_string(n.marks));
+          FundingSchedule sched = fresh;
+          FundingSchedule untouched = fresh;
+          if (ticked > 0)
+          {
+            tickWith(sched, ticked * HOUR, {2, 2, 2});
+            tickWith(untouched, ticked * HOUR, {2, 2, 2});
+          }
+
+          try
+          {
+            tickWith(sched, hour * HOUR, n);
+            ADD_FAILURE() << "not refused";
+          }
+          catch (const std::invalid_argument& e)
+          {
+            const std::pair<size_t, const char*> got[] = {
+                {n.symbols, " symbols"}, {n.positions, " positions"}, {n.marks, " mark prices"}};
+            for (const auto& [length, list] : got)
+            {
+              const std::string said = " " + std::to_string(length) + list;
+              EXPECT_NE(std::string(e.what()).find(said), std::string::npos)
+                  << said << " in: " << e.what();
+            }
+          }
+          EXPECT_EQ(sched.lastTickNs(), untouched.lastTickNs());
+
+          // 26h settles what is due since the last good tick.
+          const auto got = fieldsOf(tickWith(sched, 26 * HOUR, {2, 2, 2}));
+          EXPECT_EQ(got, fieldsOf(tickWith(untouched, 26 * HOUR, {2, 2, 2})));
+          EXPECT_FALSE(got.empty());
+        }
+      }
+    }
+  }
+}
+
+TEST(FundingSchedule, ThreeEmptyListsSettleNothingAndMoveOn)
+{
+  for (auto& [name, sched] : everyKindOfSchedule())
+  {
+    SCOPED_TRACE(name);
+    EXPECT_TRUE(tickWith(sched, 9 * HOUR, {0, 0, 0}).empty());
+    EXPECT_EQ(sched.lastTickNs(), 9 * HOUR);
+    const auto next = tickWith(sched, 17 * HOUR, {1, 1, 1});
+    ASSERT_EQ(next.size(), 1u);
+    EXPECT_EQ(next[0].timestampNs.raw(), 16 * HOUR);
+  }
 }
