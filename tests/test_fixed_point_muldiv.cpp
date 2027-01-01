@@ -30,6 +30,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -275,6 +276,186 @@ TEST(FixedPointMulDiv, TheHighWordGuardTripsWhenItReachesTheDivisor)
 }
 #endif
 
+// Numbers that may be past the range without anything being wrong. These stop at
+// the end of it in checked builds too.
+
+TEST(FixedPointSaturation, AQuotientFitsBelowTwoToThe63)
+{
+  constexpr int64_t k2To62 = int64_t{1} << 62;
+
+  EXPECT_TRUE(mulDivFitsI64(kMax, 1, 1));
+  EXPECT_TRUE(mulDivFitsI64(kMax, -1, 1));
+  EXPECT_TRUE(mulDivFitsI64(kMax, 1, -1));
+  EXPECT_TRUE(mulDivFitsI64(kMax, kMax, kMax));
+  EXPECT_FALSE(mulDivFitsI64(k2To62, 2, 1));
+  EXPECT_FALSE(mulDivFitsI64(k2To62, -2, 1));
+  EXPECT_FALSE(mulDivFitsI64(k2To62, 2, -1));
+  EXPECT_FALSE(mulDivFitsI64(kMax, kMax, 1));
+
+  EXPECT_TRUE(mulDivFitsI64(kMax, 7, 7));
+  EXPECT_FALSE(mulDivFitsI64(k2To62, 14, 7));
+  // With n for 2^63 - 1, n x n / (n - 1) is a little over n + 1.
+  EXPECT_FALSE(mulDivFitsI64(kMax, kMax, kMax - 1));
+
+  // (2^32 - 1)(2^32 + 1) is 2^64 - 1, half of which is 0.5 below 2^63.
+  EXPECT_TRUE(mulDivFitsI64((int64_t{1} << 32) - 1, (int64_t{1} << 32) + 1, 2));
+  EXPECT_FALSE(mulDivFitsI64(int64_t{1} << 32, int64_t{1} << 32, 2));
+}
+
+TEST(FixedPointSaturation, AQuotientFitsWithTheLowestNumberOrZero)
+{
+  EXPECT_FALSE(mulDivFitsI64(kMin, -1, 1));
+  EXPECT_FALSE(mulDivFitsI64(kMin, 1, -1));
+  EXPECT_FALSE(mulDivFitsI64(kMin, kMin, 1));
+  EXPECT_FALSE(mulDivFitsI64(kMin, kMin, kMin));
+  EXPECT_TRUE(mulDivFitsI64(kMin, 1, 2));
+  EXPECT_TRUE(mulDivFitsI64(kMin, kMax, kMin));
+  EXPECT_TRUE(mulDivFitsI64(kMax, kMax, kMin));
+  EXPECT_TRUE(mulDivFitsI64(1, 1, kMin));
+
+  for (const int64_t d : {int64_t{1}, int64_t{-1}, kMax, kMin})
+  {
+    EXPECT_TRUE(mulDivFitsI64(0, kMin, d));
+    EXPECT_TRUE(mulDivFitsI64(kMax, 0, d));
+    EXPECT_EQ(mulDivSaturatedI64(0, kMin, d), 0);
+    EXPECT_EQ(mulDivSaturatedI64(kMax, 0, d), 0);
+  }
+}
+
+TEST(FixedPointSaturation, AQuotientStopsAtTheEndOfItsSign)
+{
+  constexpr int64_t k2To62 = int64_t{1} << 62;
+
+  EXPECT_EQ(mulDivSaturatedI64(kMax, 1, 1), kMax);
+  EXPECT_EQ(mulDivSaturatedI64(kMax, -1, 1), kMin + 1);
+  EXPECT_EQ(mulDivSaturatedI64(kMax, 1, -1), kMin + 1);
+  EXPECT_EQ(mulDivSaturatedI64(k2To62, 2, 1), kMax);
+  EXPECT_EQ(mulDivSaturatedI64(-k2To62, -2, 1), kMax);
+  EXPECT_EQ(mulDivSaturatedI64(-k2To62, 2, -1), kMax);
+  EXPECT_EQ(mulDivSaturatedI64(k2To62, -2, -1), kMax);
+  // -2^63 is a number of its own, and what is below it becomes it.
+  EXPECT_EQ(mulDivSaturatedI64(k2To62, -2, 1), kMin);
+  EXPECT_EQ(mulDivSaturatedI64(k2To62, 2, -1), kMin);
+  EXPECT_EQ(mulDivSaturatedI64(-k2To62, -2, -1), kMin);
+  EXPECT_EQ(mulDivSaturatedI64(k2To62, -3, 1), kMin);
+
+  EXPECT_EQ(mulDivSaturatedI64(kMin, 1, 1), kMin);
+  EXPECT_EQ(mulDivSaturatedI64(kMin, -1, 1), kMax);
+  EXPECT_EQ(mulDivSaturatedI64(kMin, 1, -1), kMax);
+  EXPECT_EQ(mulDivSaturatedI64(kMin, kMin, 1), kMax);
+  EXPECT_EQ(mulDivSaturatedI64(kMin, kMin, -1), kMin);
+  EXPECT_EQ(mulDivSaturatedI64(kMin, kMin, kMin), kMin);
+  EXPECT_EQ(mulDivSaturatedI64(kMin, kMax, kMin), kMax);
+  EXPECT_EQ(mulDivSaturatedI64(kMin, 1, 2), -k2To62);
+}
+
+TEST(FixedPointSaturation, ASumFitsUpToBothEnds)
+{
+  EXPECT_TRUE(addFitsI64(kMax - 1, 1));
+  EXPECT_TRUE(addFitsI64(1, kMax - 1));
+  EXPECT_FALSE(addFitsI64(kMax, 1));
+  EXPECT_FALSE(addFitsI64(1, kMax));
+  EXPECT_FALSE(addFitsI64(kMax - 1, 2));
+  EXPECT_FALSE(addFitsI64(kMax, kMax));
+
+  EXPECT_TRUE(addFitsI64(kMin + 1, -1));
+  EXPECT_TRUE(addFitsI64(-1, kMin + 1));
+  EXPECT_FALSE(addFitsI64(kMin, -1));
+  EXPECT_FALSE(addFitsI64(-1, kMin));
+  EXPECT_FALSE(addFitsI64(kMin + 1, -2));
+  EXPECT_FALSE(addFitsI64(kMin, kMin));
+
+  for (const int64_t end : {kMax, kMin})
+  {
+    EXPECT_TRUE(addFitsI64(end, 0));
+    EXPECT_TRUE(addFitsI64(0, end));
+  }
+  EXPECT_TRUE(addFitsI64(0, 0));
+  EXPECT_TRUE(addFitsI64(kMax, -1));
+  EXPECT_TRUE(addFitsI64(kMin, 1));
+  EXPECT_TRUE(addFitsI64(kMax, kMin));
+  EXPECT_TRUE(addFitsI64(kMin, kMax));
+}
+
+TEST(FixedPointSaturation, ADifferenceFitsUpToBothEnds)
+{
+  EXPECT_TRUE(subFitsI64(kMax - 1, -1));
+  EXPECT_TRUE(subFitsI64(0, -kMax));
+  EXPECT_FALSE(subFitsI64(kMax, -1));
+  EXPECT_FALSE(subFitsI64(1, -kMax));
+  EXPECT_FALSE(subFitsI64(kMax - 1, -2));
+
+  EXPECT_TRUE(subFitsI64(kMin + 1, 1));
+  EXPECT_TRUE(subFitsI64(-1, kMax));
+  EXPECT_FALSE(subFitsI64(kMin, 1));
+  EXPECT_FALSE(subFitsI64(-2, kMax));
+  EXPECT_FALSE(subFitsI64(kMin + 1, 2));
+  EXPECT_FALSE(subFitsI64(kMin, kMax));
+
+  // The lowest number has no opposite: -1 is the largest one it can be taken from.
+  EXPECT_TRUE(subFitsI64(-1, kMin));
+  EXPECT_FALSE(subFitsI64(0, kMin));
+  EXPECT_FALSE(subFitsI64(kMax, kMin));
+
+  for (const int64_t end : {kMax, kMin})
+  {
+    EXPECT_TRUE(subFitsI64(end, 0));
+    EXPECT_TRUE(subFitsI64(end, end));
+  }
+  EXPECT_TRUE(subFitsI64(0, 0));
+  EXPECT_TRUE(subFitsI64(0, kMax));
+  EXPECT_TRUE(subFitsI64(kMax, 1));
+  EXPECT_TRUE(subFitsI64(kMin, -1));
+}
+
+TEST(FixedPointSaturation, TheLastSumAndDifferenceThatFitAreNextToTheFirstThatDoNot)
+{
+  std::mt19937_64 rng(1);
+  for (int step = 0; step < 10'000; ++step)
+  {
+    const auto b = static_cast<int64_t>((rng() >> (1 + rng() % 63)) | 1);
+    ASSERT_TRUE(addFitsI64(kMax - b, b)) << b;
+    ASSERT_FALSE(addFitsI64(kMax - b + 1, b)) << b;
+    ASSERT_TRUE(addFitsI64(kMin + b, -b)) << b;
+    ASSERT_FALSE(addFitsI64(kMin + b - 1, -b)) << b;
+    ASSERT_TRUE(subFitsI64(kMax - b, -b)) << b;
+    ASSERT_FALSE(subFitsI64(kMax - b + 1, -b)) << b;
+    ASSERT_TRUE(subFitsI64(kMin + b, b)) << b;
+    ASSERT_FALSE(subFitsI64(kMin + b - 1, b)) << b;
+  }
+}
+
+// A zero divisor is a mistake here as well, and is answered as mulDivI64 does.
+#if LRVX_SCALE_CHECKS
+TEST(FixedPointSaturationDeathTest, AZeroDivisorTrapsWhenChecksAreOn)
+{
+  ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+  EXPECT_DEATH({ (void)mulDivSaturatedI64(5, 7, 0); }, "division by zero");
+  EXPECT_DEATH({ (void)mulDivSaturatedI64(-5, 7, 0); }, "division by zero");
+  EXPECT_DEATH({ (void)mulDivSaturatedI64(0, 7, 0); }, "division by zero");
+}
+#else
+TEST(FixedPointSaturation, AZeroDivisorIsCountedAndAnsweredWithTheSignOfTheProduct)
+{
+  struct Case
+  {
+    int64_t a;
+    int64_t b;
+    int64_t answer;
+  };
+  const Case cases[] = {{5, 7, kMax}, {-5, -7, kMax}, {-5, 7, kMin}, {5, -7, kMin}, {0, 7, 0}, {5, 0, 0}, {0, -7, 0}, {0, 0, 0}};
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(::testing::Message() << c.a << " * " << c.b);
+    resetFixedPointDivisionsByZero();
+    EXPECT_EQ(mulDivSaturatedI64(c.a, c.b, 0), c.answer);
+    EXPECT_EQ(fixedPointDivisionsByZero(), 1u);
+    EXPECT_EQ(mulDivI64(c.a, c.b, 0), c.answer);
+  }
+  resetFixedPointDivisionsByZero();
+}
+#endif
+
 static_assert(mulDivI64(50'000'000, 6'000'000'000'000, 100'000'000) == 3'000'000'000'000);
 static_assert(mulDivI64(-199'999'999, 1, 100'000'000) == -1);
 static_assert(mulDivI64(-7, 1, 2) == -3);
@@ -489,3 +670,68 @@ TEST(FixedPointMulDivQuickWays, EveryTripleOfTheOutermostValues)
 }
 
 #endif  // __SIZEOF_INT128__
+
+#if LRVX_HAS_NATIVE_INT128
+
+TEST(FixedPointSaturation, RandomNumbersOfEveryMagnitudeAgreeWithAWideDivision)
+{
+  int past = 0;
+  for (uint64_t seed = 1; seed <= 4; ++seed)
+  {
+    std::mt19937_64 rng(seed);
+    for (int step = 0; step < 200'000; ++step)
+    {
+      const int64_t a = ofAnyMagnitude(rng);
+      const int64_t b = ofAnyMagnitude(rng);
+      const int64_t d = step % 2 == 0 ? kScale : ofAnyMagnitude(rng);
+      const __int128_t sum = static_cast<__int128_t>(a) + b;
+      ASSERT_EQ(addFitsI64(a, b), sum >= kMin && sum <= kMax) << a << " + " << b;
+      const __int128_t difference = static_cast<__int128_t>(a) - b;
+      ASSERT_EQ(subFitsI64(a, b), difference >= kMin && difference <= kMax) << a << " - " << b;
+      if (d == 0)
+      {
+        continue;
+      }
+      const __int128_t quotient = static_cast<__int128_t>(a) * b / d;
+      // -2^63 counts as past the end, which it is saturated to anyway.
+      const bool fits = quotient > kMin && quotient <= kMax;
+      past += fits ? 0 : 1;
+      ASSERT_EQ(mulDivFitsI64(a, b, d), fits) << a << " * " << b << " / " << d;
+      ASSERT_EQ(mulDivSaturatedI64(a, b, d),
+                static_cast<int64_t>(std::clamp<__int128_t>(quotient, kMin, kMax)))
+          << a << " * " << b << " / " << d;
+      if (fits)
+      {
+        ASSERT_EQ(mulDivSaturatedI64(a, b, d), mulDivI64(a, b, d))
+            << a << " * " << b << " / " << d;
+      }
+    }
+  }
+  EXPECT_GT(past, 100'000);
+}
+
+// The two products on either side of 2^63 x d, which a random one never hits.
+TEST(FixedPointSaturation, ProductsNextToTheEndOfTheRangeAgreeWithAWideDivision)
+{
+  std::mt19937_64 rng(1);
+  for (int step = 0; step < 100'000; ++step)
+  {
+    const auto d = static_cast<int64_t>((rng() >> (1 + rng() % 62)) | 1);
+    const __int128_t limit = static_cast<__int128_t>(d) << 63;
+    // At least d + 1, so that the other factor is an int64.
+    const int64_t a = d + 1 + static_cast<int64_t>(rng() % static_cast<uint64_t>(kMax - d));
+    const auto below = static_cast<int64_t>((limit - 1) / a);
+    for (const int64_t sign : {1, -1})
+    {
+      ASSERT_TRUE(mulDivFitsI64(a, sign * below, d)) << a << " * " << below << " / " << d;
+      ASSERT_EQ(mulDivSaturatedI64(a, sign * below, d),
+                static_cast<int64_t>(static_cast<__int128_t>(a) * sign * below / d));
+      ASSERT_FALSE(mulDivFitsI64(a, sign * (below + 1), d))
+          << a << " * " << below + 1 << " / " << d;
+      ASSERT_EQ(mulDivSaturatedI64(a, sign * (below + 1), d), sign > 0 ? kMax : kMin);
+      ASSERT_EQ(mulDivSaturatedI64(a, sign * (below + 1), -d), sign > 0 ? kMin : kMax);
+    }
+  }
+}
+
+#endif  // LRVX_HAS_NATIVE_INT128

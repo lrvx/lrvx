@@ -537,6 +537,72 @@ TEST(AggregatedPositionTrackerTest, AReductionTakesItsShareOfTheCost)
   }
 }
 
+// One coin on one venue against 0.99999999 on the other leaves 0.00000001 that
+// has cost about 40000 either way, which is 4e12 for a whole coin.
+TEST(AggregatedPositionTrackerTest, AnAverageOfAnAlmostClosedHedgeStopsAtTheLargestPrice)
+{
+  constexpr int64_t coin = Quantity::Scale;
+  constexpr int64_t largest = std::numeric_limits<int64_t>::max();
+  constexpr int64_t lowest = std::numeric_limits<int64_t>::min();
+  struct Case
+  {
+    const char* name;
+    int64_t first;   // on venue 0
+    int64_t second;  // on venue 1
+    double firstPrice;
+    double secondPrice;
+    int64_t cost;
+    int64_t average;
+    int64_t unrealized;  // at 60000, where what is left is worth 0.0006
+  };
+  const Case cases[] = {
+      {"long, paid for", coin, 1 - coin, 90000, 50000, 4'000'000'050'000, largest,
+       -3'999'999'990'000},
+      {"long, paid to hold", coin, 1 - coin, 50000, 90000, -3'999'999'910'000, lowest,
+       3'999'999'970'000},
+      {"short, paid for", -coin, coin - 1, 90000, 50000, -4'000'000'050'000, largest,
+       3'999'999'990'000},
+      {"short, paid to hold", -coin, coin - 1, 50000, 90000, 3'999'999'910'000, lowest,
+       -3'999'999'970'000},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    AggregatedPositionTracker<4> tracker;
+    tracker.onFill(0, 1, Quantity::fromRaw(c.first), Price::fromDouble(c.firstPrice));
+    tracker.onFill(1, 1, Quantity::fromRaw(c.second), Price::fromDouble(c.secondPrice));
+
+    const auto total = tracker.totalPosition(1);
+    EXPECT_EQ(total.quantity.raw(), c.first + c.second);
+    EXPECT_EQ(total.costBasis.raw(), c.cost);
+    EXPECT_EQ(total.avgEntryPrice.raw(), c.average);
+    EXPECT_EQ(tracker.unrealizedPnl(1, Price::fromDouble(60000)).raw(), c.unrealized);
+  }
+}
+
+// 0.00000001 is left of the hedge. A cost of 922.33720368 is the last one whose
+// average is a price: 92233720368 raws of it times 1e8 are below 2^63.
+TEST(AggregatedPositionTrackerTest, TheLargestAverageThatFitsIsExact)
+{
+  constexpr int64_t coin = Quantity::Scale;
+  // 0.99999999 at a price of 1.
+  constexpr int64_t otherLeg = 99'999'999;
+  for (const int64_t sign : {1, -1})
+  {
+    SCOPED_TRACE(sign > 0 ? "long" : "short");
+    const auto averageOf = [&](int64_t cost)
+    {
+      AggregatedPositionTracker<4> tracker;
+      tracker.onFill(0, 1, Quantity::fromRaw(sign * coin), Price::fromRaw(cost + otherLeg));
+      tracker.onFill(1, 1, Quantity::fromRaw(sign * (1 - coin)), Price::fromDouble(1));
+      EXPECT_EQ(tracker.totalPosition(1).costBasis.raw(), sign * cost);
+      return tracker.totalPosition(1).avgEntryPrice.raw();
+    };
+    EXPECT_EQ(averageOf(92'233'720'368), 9'223'372'036'800'000'000);
+    EXPECT_EQ(averageOf(92'233'720'369), std::numeric_limits<int64_t>::max());
+  }
+}
+
 #if LRVX_HAS_NATIVE_INT128
 
 // Two venues and random fills on each. The cost is kept in raws of money: a

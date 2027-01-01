@@ -471,6 +471,45 @@ constexpr int64_t mulDivI64Portable(int64_t a, int64_t b, int64_t d) noexcept
                                  negative);
 }
 
+// Whether the magnitude of a * b / d is below 2^63. The product is compared with
+// 2^63 * d, both at full width.
+constexpr bool mulDivFitsI64(int64_t a, int64_t b, int64_t d) noexcept
+{
+  const uint64_t divisor = detail::absToU64(d);
+  uint64_t hi = 0;
+  uint64_t lo = 0;
+  detail::umul64(detail::absToU64(a), detail::absToU64(b), hi, lo);
+  const uint64_t limitHi = divisor >> 1;
+  const uint64_t limitLo = divisor << 63;
+  return hi < limitHi || (hi == limitHi && lo < limitLo);
+}
+
+// Whether a + b and a - b are within int64.
+constexpr bool addFitsI64(int64_t a, int64_t b) noexcept
+{
+  return b > 0 ? a <= (std::numeric_limits<int64_t>::max)() - b
+               : a >= (std::numeric_limits<int64_t>::min)() - b;
+}
+
+constexpr bool subFitsI64(int64_t a, int64_t b) noexcept
+{
+  return b < 0 ? a <= (std::numeric_limits<int64_t>::max)() + b
+               : a >= (std::numeric_limits<int64_t>::min)() + b;
+}
+
+// mulDivI64 for a quotient that may be past the range without anything being
+// wrong, such as the average price of a hedge that is almost closed. What does
+// not fit becomes the nearest number that does, in checked builds too.
+constexpr int64_t mulDivSaturatedI64(int64_t a, int64_t b, int64_t d) noexcept
+{
+  if (d == 0 || mulDivFitsI64(a, b, d)) [[likely]]
+  {
+    return mulDivI64(a, b, d);
+  }
+  const bool negative = ((a < 0) != (b < 0)) != (d < 0);
+  return negative ? (std::numeric_limits<int64_t>::min)() : (std::numeric_limits<int64_t>::max)();
+}
+
 // Checked int64 multiplication, used by Decimal::operator*(int64_t) -- the
 // scalar multiply, which unlike the fixed-point one has no Scale to divide
 // the product back down. A quantity raw scaled by a lot count is one

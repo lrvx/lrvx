@@ -80,7 +80,10 @@ class AggregatedPositionTracker : public ISubsystem
     total.costBasis = Volume::fromRaw(totalCostRaw);
     if (totalQtyRaw != 0)
     {
-      total.avgEntryPrice = total.costBasis / total.quantity;
+      // Of a hedge that is almost closed the cost is large and the quantity is
+      // not, so their quotient may be past the range of a price.
+      total.avgEntryPrice =
+          Price::fromRaw(mulDivSaturatedI64(totalCostRaw, Price::Scale, totalQtyRaw));
     }
     return total;
   }

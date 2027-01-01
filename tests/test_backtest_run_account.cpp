@@ -3845,6 +3845,71 @@ TEST(BacktestRunAccount, ALimitOrderOnTheWayIsCheckedAtTheMakerRate)
   EXPECT_EQ(rig.account().equity().toDouble(), 23'555'000'000.0);
 }
 
+// A short of 1.8e6 is worth more than the largest Volume, 92233720368.54775807,
+// above 51240.96. 1.5e10 + 9e10 - 1.8e6 x P < 1.8e6 x P x 0.1 above 53030.3030.
+// With the margin of the largest Volume it would be above 53209.2377. From a
+// high of 100000 on the headroom there is past the range too, and from 103000 on
+// the loss is.
+TEST(BacktestRunAccount, AShortWorthMoreThanTheRangeIsLiquidatedByItsWholeValue)
+{
+  const auto runUpTo = [](Rig& rig, double high)
+  {
+    rig.stack.fees() = FeeSchedule{};
+    onOneBar(rig, sells(1.8e6), {50000, high, 50000, 52000});
+  };
+  const RigSetup noFees{.equity = 1.5e10, .makerFeeRate = 0.0, .takerFeeRate = 0.0};
+  for (const double high : {53030.31, 53100.0, 55000.0, 90000.0, 100000.0, 101000.0, 103000.0, 120000.0})
+  {
+    SCOPED_TRACE(num(high));
+    Rig rig(noFees);
+    runUpTo(rig, high);
+    EXPECT_EQ(rig.fills, (Trail{"2: 1 sell 1800000@50000", "2: close buy 1800000@53030.31"}));
+    EXPECT_EQ(rig.stats.liquidations, 1u);
+    // 1.5e10 - 3030.31 x 1.8e6
+    EXPECT_EQ(rig.account().equity().toDouble(), 9'545'442'000.0);
+  }
+
+  Rig missed(noFees);
+  runUpTo(missed, 53030.30);
+  EXPECT_EQ(missed.stats.liquidations, 0u);
+  EXPECT_EQ(missed.legs(), "A -1800000@50000");
+}
+
+// The value of a long is past the range above 51240.96 and its profit above
+// 101240.96, neither of which is under water.
+// 1.5e10 - 9e10 + 1.8e6 x P < 1.8e6 x P x 0.1 below 46296.2963.
+TEST(BacktestRunAccount, ALongThatWasWorthMoreThanTheRangeIsLiquidatedOnTheWayBack)
+{
+  for (const double high : {90000.0, 100000.0, 101000.0, 103000.0, 120000.0})
+  {
+    SCOPED_TRACE(num(high));
+    Rig rig({.equity = 1.5e10, .makerFeeRate = 0.0, .takerFeeRate = 0.0});
+    rig.stack.fees() = FeeSchedule{};
+    rig.at(1, buys(1.8e6));
+
+    rig.runBars({bar(0, 1, flat(50000)), bar(1, 2, {50000, high, 50000, high}),
+                 bar(2, 3, {high, high, 46000, 48000})});
+
+    EXPECT_EQ(rig.fills, (Trail{"2: 1 buy 1800000@50000", "3: close sell 1800000@46296.29"}));
+    EXPECT_EQ(rig.stats.liquidations, 1u);
+    // 1.5e10 - 3703.71 x 1.8e6
+    EXPECT_EQ(rig.account().equity().toDouble(), 8'333'322'000.0);
+  }
+}
+
+TEST(BacktestRunAccount, AShortWorthMoreThanTheRangeIsLiquidatedOnATrade)
+{
+  Rig rig({.equity = 1.5e10, .makerFeeRate = 0.0, .takerFeeRate = 0.0});
+  rig.stack.fees() = FeeSchedule{};
+  rig.at(1, sells(1.8e6));
+
+  rig.run(trades({50000, 53030.30, 53030.31, 53000}));
+
+  EXPECT_EQ(rig.fills, (Trail{"1: 1 sell 1800000@50000", "3: close buy 1800000@53030.31"}));
+  EXPECT_EQ(rig.stats.liquidations, 1u);
+  EXPECT_EQ(rig.account().equity().toDouble(), 9'545'442'000.0);
+}
+
 TEST(BacktestRunAccount, LimitOrdersBehindTheLiquidationPriceAreCanceled)
 {
   // The first one moves the liquidation price to 45577.62. For 2 it is behind
