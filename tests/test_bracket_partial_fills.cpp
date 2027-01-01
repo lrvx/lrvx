@@ -944,6 +944,31 @@ TEST(BracketPartialFills, ExitsAreFollowedUnderTheirNewIds)
               });
 }
 
+TEST(BracketPartialFills, AReplacementOfAReplacementOnItsWayIsCutToWhatIsLeft)
+{
+  inBothModes(kWholeTrades,
+              [](Desk& desk, ArmMode mode)
+              {
+                desk.at(90).enter(mode);
+                desk.exec.setReplaceAckLatency(50, 0);
+                desk.at(100).exec.replaceOrder(
+                    STOP, desk.exitOn(21, OrderType::STOP_MARKET, 8.0, 92.0));
+                desk.at(110).exec.replaceOrder(
+                    21, desk.exitOn(22, OrderType::STOP_MARKET, 9.0, 93.0));
+                desk.at(120).sellAtTarget(4.0);
+                desk.take();
+                desk.at(150).quietBook();
+                EXPECT_EQ(desk.leftOf(21), 6.0);
+                desk.at(160).quietBook();
+                EXPECT_EQ(desk.take(), (Trail{"REPLACE_ACCEPTED 11->21", "REPLACED 11->21",
+                                              "REPLACE_ACCEPTED 21->22", "REPLACED 21->22"}));
+                EXPECT_EQ(desk.leftOf(22), 6.0);
+                desk.print(92.0, 1.0);
+                EXPECT_EQ(desk.take(),
+                          (Trail{"TRIGGERED 22", "FILLED 22 6@93 taker", "CANCELED 10"}));
+              });
+}
+
 TEST(BracketPartialFills, AReplacementOnItsWayIsCutToWhatIsLeft)
 {
   inBothModes(kWholeTrades,
@@ -970,9 +995,11 @@ TEST(BracketPartialFills, AReplacementOnItsWayIsCutToWhatIsLeft)
 
 TEST(BracketPartialFills, AReplacementHeldByAnOutageIsCutToWhatIsLeft)
 {
-  for (const bool twice : {false, true})
+  // The second one names the exit by the id it gets, or by the one it has.
+  for (const OrderId second : {OrderId{0}, OrderId{21}, STOP})
   {
-    SCOPED_TRACE(twice ? "replaced twice" : "replaced once");
+    const bool twice = second != 0;
+    SCOPED_TRACE("replaced again as " + std::to_string(second));
     inBothModes(kWholeTrades,
                 [&](Desk& desk, ArmMode mode)
                 {
@@ -983,7 +1010,8 @@ TEST(BracketPartialFills, AReplacementHeldByAnOutageIsCutToWhatIsLeft)
                       STOP, desk.exitOn(21, OrderType::STOP_MARKET, 10.0, 92.0));
                   if (twice)
                   {
-                    desk.exec.replaceOrder(21, desk.exitOn(22, OrderType::STOP_MARKET, 10.0, 93.0));
+                    desk.exec.replaceOrder(second,
+                                           desk.exitOn(22, OrderType::STOP_MARKET, 10.0, 93.0));
                   }
                   EXPECT_EQ(desk.take(), kNothing);
 
