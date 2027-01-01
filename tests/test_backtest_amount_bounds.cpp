@@ -1156,6 +1156,38 @@ TEST(BacktestAmountBounds, AtARateOfZeroAnOpeningFillIsThePosition)
   }
 }
 
+// Each of the two values has to fit, also when one is below zero and the sum of
+// both is small.
+TEST(BacktestAmountBounds, AValueBelowZeroDoesNotMakeUpForOnePastTheRange)
+{
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    SCOPED_TRACE(side == Side::BUY ? "a long" : "a short");
+    const auto add = [side](double quantity)
+    {
+      Books b(fixedFee(0.0));
+      b.fill(side, 40.0, -BN);
+      b.fill(side, quantity, BN);
+      return b.result.openPositions().at(0).entryPrice;
+    };
+    EXPECT_EQ(add(60.0), Price::fromDouble(0.2 * BN));  // (6e10 - 4e10) / 100
+    expectNamed(overflowOf([&]
+                           { add(100.0); }),
+                {"the value of a position"});
+
+    // A turn leaves 100 at a billion.
+    expectNamed(overflowOf(
+                    [side]
+                    {
+                      Books b(fixedFee(0.0));
+                      b.fill(side == Side::BUY ? Side::SELL : Side::BUY, 1.0, BN);
+                      b.fill(side, 101.0, BN);
+                      b.fill(side, 40.0, -BN);
+                    }),
+                {"the value of a position"});
+  }
+}
+
 // From a price below zero to one above it: both fit, the way between them may
 // not. The size is a half, so the PnL of the longest way is half the range.
 TEST(BacktestAmountBounds, ThePriceMoveOfAPosition)
@@ -1414,7 +1446,37 @@ TEST(BacktestAmountBounds, ATotalIsExactToTheLastUnit)
          b.make(Side::BUY, 90.0, BN, SOL);
        },
        {.fees = 1e-8, .finalCapital = -1e-8, .finalEquity = -1e-8}},
+      {"the covered loss", fixedFee(-90 * BN), [](Books& b)
+       {
+         b.cover(90 * BN);
+         b.cover(1e-8);
+       },
+       {.finalCapital = 1e-8, .finalEquity = 1e-8, .covered = 90 * BN}},
   });
+}
+
+// An amount is rounded to the nearest unit, a fee from a rate is cut to it.
+TEST(BacktestAmountBounds, APartOfAUnit)
+{
+  constexpr double part = 1.75e-8;
+  for (const double sign : {1.0, -1.0})
+  {
+    SCOPED_TRACE(sign);
+    const auto feeOf = [](const BacktestConfig& config, const FeeSchedule& fees)
+    {
+      Books b(config);
+      b.result.setFeeSchedule(fees);
+      b.buy(1.0, 1.0);
+      return b.result.computeStats().totalFees;
+    };
+    EXPECT_EQ(feeOf(fixedFee(0.0, sign * part), {}), sign * 2e-8);
+    EXPECT_EQ(feeOf(rateFee(0.0, 0.0), ladder(sign * part * 1e4)), sign * 2e-8);
+    EXPECT_EQ(feeOf(rateFee(0.0, sign * part), {}), sign * 1e-8);
+
+    Books b(fixedFee(0.0));
+    b.funding(sign * part);
+    EXPECT_EQ(b.result.computeStats().totalFunding, sign * 2e-8);
+  }
 }
 
 TEST(BacktestAmountBounds, AGridSearchHandsTheErrorOver)
