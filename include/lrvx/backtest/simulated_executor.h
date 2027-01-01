@@ -789,12 +789,13 @@ class SimulatedExecutor : public IOrderExecutor
   // Takes the held request at `i` out and sends it, with the parts of the same
   // cancel-all behind it that need not wait.
   void sendHeld(size_t i);
-  // A cancel or a replace the strategy asks for. It has its place behind the
-  // held ones before the simulator is brought up to it: an event on the way can
-  // move its order, or already be about what it asks for.
-  void request(BufferedRequest&& request);
+  // Whether nothing can come before a request that is being made.
+  bool isNoneAhead() const;
+  // A cancel or a replace that does not go out at once. It has its place behind
+  // the held ones before the simulator is brought up to it: an event on the way
+  // can move its order, or already be about what it asks for.
+  void hold(BufferedRequest&& request);
   void standInLine(BufferedRequest request);
-  void send(const BufferedRequest& request);
   // What `id` names with none of the held requests carried out: the order which
   // has it, or else the one that is the first to come with it.
   Target namedNow(OrderId id) const;
@@ -806,13 +807,13 @@ class SimulatedExecutor : public IOrderExecutor
   // Whether the order `of` is about is there under its id.
   bool isThere(const Target& of) const;
   const BufferedRequest* findHeld(uint64_t seq) const;
-  // The held request `sent` goes out. The ones behind it that name the id it asks
+  // The held request `seq` goes out. The ones behind it that name the `id` it asks
   // for are about `order(without)` from here on, or about what the id names
   // without it. To be called before anybody hears of it.
-  void settleBehind(const BufferedRequest& sent, const auto& order);
-  void refuseBehind(const BufferedRequest& sent);
-  // Same, for a replace that is carried out at once if its id is free.
-  void settleBehindChange(const BufferedRequest& replace);
+  void settleBehind(uint64_t seq, OrderId id, const auto& order);
+  void refuseBehind(uint64_t seq, OrderId id);
+  // Same, for a replace of `of` that is carried out at once if its id is free.
+  void settleBehindChange(uint64_t seq, OrderId id, const Target& of);
   // The held requests with this `seq`. They are in the order of it.
   auto heldAs(uint64_t seq)
   {
@@ -855,6 +856,7 @@ class SimulatedExecutor : public IOrderExecutor
   // Whether an event of the order with this id is being delivered and nothing
   // asked for so far ends the order.
   bool goesOn(OrderId id) const;
+  // `of` has the number of the order only while it is there, see isThere().
   void sendCancel(const Target& of, bool counted);
   void sendCancelAll(const std::vector<Target>& orders, std::vector<Order> cancelled = {});
   // Ends the other legs of an OCO or a bracket. The venue does it by itself,
@@ -868,9 +870,7 @@ class SimulatedExecutor : public IOrderExecutor
   void dropUnsent(OrderId orderId);
   void cancelUnsent(OrderId orderId);
   void replaceUnsent(OrderId oldOrderId, const Order& newOrder, uint64_t seq);
-  // Carries it out and returns true if the order it is about is one of those.
   bool isUnsent(const Target& of);
-  bool meetsUnsent(const BufferedRequest& request);
   // Sends the first of two legs while `next` waits for its turn. Returns `next`
   // as it is after that, or nothing when it has ended meanwhile.
   std::optional<Order> sendAhead(const Order& first, const Order& next);
@@ -898,7 +898,8 @@ class SimulatedExecutor : public IOrderExecutor
   }
   // Why the venue would not take it: off the tick, off the lot.
   const char* replacementRefusal(const Order& newOrder) const;
-  void sendReplace(const BufferedRequest& request);
+  void sendReplace(const Target& of, const Order& newOrder, uint64_t seq,
+                   std::optional<int64_t> sentOnBarNs);
   // `ackAtNs`: when the venue took the order; empty when it is now.
   void finishSubmission(Order& order, std::optional<int64_t> ackAtNs);
   void applyReplace(PendingReplace& replace, bool acknowledged);
@@ -1389,10 +1390,9 @@ class SimulatedExecutor : public IOrderExecutor
   };
   std::deque<Change> _whileHeld;
   void noteForHeldReplaces(OrderId orderId, Change change);
-  // The new order of a replace that goes out for the order `serial`, and the
-  // fills of that order since the request was made.
-  std::pair<Order, Quantity> broughtUpToDate(const BufferedRequest& replace,
-                                             uint64_t serial) const;
+  // `order` of the held replace `seq`, which goes out for the order `serial`.
+  // Returns the fills of that order since the request was made.
+  Quantity bringUpToDate(Order& order, uint64_t seq, uint64_t serial) const;
   // An order with `filled` of it done grows by what the entry of its bracket
   // bought, and has no more left than the bracket has open.
   static void fitToBracket(Order& order, Quantity filled, int64_t boughtRaw, int64_t openRaw);

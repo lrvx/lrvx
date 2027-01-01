@@ -787,20 +787,19 @@ void SimulatedExecutor::prepareRequest()
   followVenue(/*marketEvent=*/false, _clock.nowNs().raw());
 }
 
-void SimulatedExecutor::request(BufferedRequest&& request)
+bool SimulatedExecutor::isNoneAhead() const
 {
-  const uint64_t seq = ++_requestSeq;
-  request.seq = seq;
-  request.without = namedNow(request.of.id);
+  return _venue == nullptr && _outageBuffer.empty() && _waitingRecords.empty();
+}
+
+void SimulatedExecutor::hold(BufferedRequest&& request)
+{
+  request.seq = ++_requestSeq;
+  request.without = request.of;
   request.of = namedAfter(_outageBuffer.size(), request.of.id, request.without);
-  if (_venue == nullptr && _outageBuffer.empty() && _waitingRecords.empty())
+  if (isNoneAhead())
   {
-    if (mustWait(request, 0))
-    {
-      _outageBuffer.push_back(std::move(request));
-      return;
-    }
-    send(request);
+    _outageBuffer.push_back(std::move(request));
     return;
   }
   standInLine(std::move(request));
@@ -821,7 +820,7 @@ void SimulatedExecutor::standInLine(BufferedRequest request)
     {
       const BufferedRequest refused = std::move(*it);
       _outageBuffer.erase(it);
-      refuseBehind(refused);
+      refuseBehind(seq, refused.order.id);
       emitRefused(OrderEventStatus::REJECTED, refused.order, kRejectDuplicateOrderId);
     }
     else if (isFree(it->of.id, seq) && takeId(it->of.id))
@@ -830,7 +829,7 @@ void SimulatedExecutor::standInLine(BufferedRequest request)
       HeldId& taken = _heldIds[it->of.id];
       taken.asked = seq;
       it->of.order = taken.order;
-      settleBehind(*it, [&](const Target&)
+      settleBehind(seq, it->order.id, [&](const Target&)
                    { return it->of; });
     }
   }
@@ -912,29 +911,29 @@ const SimulatedExecutor::BufferedRequest* SimulatedExecutor::findHeld(uint64_t s
   return it != _outageBuffer.end() && it->seq == seq ? &*it : nullptr;
 }
 
-void SimulatedExecutor::settleBehind(const BufferedRequest& sent, const auto& order)
+void SimulatedExecutor::settleBehind(uint64_t seq, OrderId id, const auto& order)
 {
   for (BufferedRequest& held : _outageBuffer)
   {
-    if (held.of.comesWith == sent.seq)
+    if (held.of.comesWith == seq)
     {
       held.of = order(held.without);
     }
-    else if (held.without.asked < sent.seq && sent.seq < held.seq &&
-             held.of.id == sent.order.id && findHeld(held.of.comesWith) != nullptr)
+    else if (held.without.asked < seq && seq < held.seq && held.of.id == id &&
+             findHeld(held.of.comesWith) != nullptr)
     {
       held.without = order(held.without);
-      held.without.asked = sent.seq;
+      held.without.asked = seq;
     }
   }
 }
 
-void SimulatedExecutor::refuseBehind(const BufferedRequest& sent)
+void SimulatedExecutor::refuseBehind(uint64_t seq, OrderId id)
 {
   for (size_t i = 0; i < _outageBuffer.size(); ++i)
   {
     BufferedRequest& held = _outageBuffer[i];
-    if (held.of.comesWith != sent.seq)
+    if (held.of.comesWith != seq)
     {
       continue;
     }
@@ -944,56 +943,28 @@ void SimulatedExecutor::refuseBehind(const BufferedRequest& sent)
       held.of.comesWith = 0;
       continue;
     }
-    held.of = namedAfter(i, sent.order.id, held.without);
+    held.of = namedAfter(i, id, held.without);
   }
 }
 
-void SimulatedExecutor::settleBehindChange(const BufferedRequest& replace)
+void SimulatedExecutor::settleBehindChange(uint64_t seq, OrderId id, const Target& of)
 {
-  if (replace.order.id == replace.of.id || !isTaken(replace.order.id))
+  if (_outageBuffer.empty())
   {
-    settleBehind(replace, [&](const Target&)
-                 { return replace.of; });
     return;
   }
-  refuseBehind(replace);
+  if (id == of.id || !isTaken(id))
+  {
+    settleBehind(seq, id, [&](const Target&)
+                 { return of; });
+    return;
+  }
+  refuseBehind(seq, id);
 }
 
 bool SimulatedExecutor::isUnsent(const Target& of)
 {
   return findUnsent(of.id) != nullptr && isThere(of);
-}
-
-bool SimulatedExecutor::meetsUnsent(const BufferedRequest& request)
-{
-  if (!isUnsent(request.of))
-  {
-    return false;
-  }
-  if (request.action == BufferedAction::CANCEL)
-  {
-    cancelUnsent(request.of.id);
-  }
-  else
-  {
-    settleBehindChange(request);
-    replaceUnsent(request.of.id, request.order, request.seq);
-  }
-  return true;
-}
-
-void SimulatedExecutor::send(const BufferedRequest& request)
-{
-  if (meetsUnsent(request))
-  {
-    return;
-  }
-  if (request.action == BufferedAction::CANCEL)
-  {
-    sendCancel(request.of, /*counted=*/true);
-    return;
-  }
-  sendReplace(request);
 }
 
 bool SimulatedExecutor::mustWait(BufferedAction action, const Target& of, size_t before)
@@ -1125,9 +1096,18 @@ void SimulatedExecutor::sendHeld(size_t i)
     sendSubmit(request.order, request.holdsId, request.holdsId ? nullptr : &request);
     return;
   }
+  if (!request.cancelAll && !isThere(request.of))
+  {
+    request.of.order = 0;
+  }
+  if (request.action == BufferedAction::REPLACE)
+  {
+    sendReplace(request.of, request.order, request.seq, request.sentOnBarNs);
+    return;
+  }
   if (!request.cancelAll)
   {
-    send(request);
+    sendCancel(request.of, /*counted=*/true);
     return;
   }
   std::vector<Target> together{request.of};
@@ -1160,7 +1140,7 @@ void SimulatedExecutor::sendSubmit(Order order, bool holdsId, const BufferedRequ
     }
     if (held != nullptr)
     {
-      refuseBehind(*held);
+      refuseBehind(held->seq, held->order.id);
     }
     emitRefused(OrderEventStatus::REJECTED_RATE_LIMIT, order, "");
     return;
@@ -1170,7 +1150,7 @@ void SimulatedExecutor::sendSubmit(Order order, bool holdsId, const BufferedRequ
   {
     if (held != nullptr)
     {
-      refuseBehind(*held);
+      refuseBehind(held->seq, held->order.id);
     }
     emitRefused(OrderEventStatus::REJECTED, order, kRejectDuplicateOrderId);
     return;
@@ -1178,7 +1158,7 @@ void SimulatedExecutor::sendSubmit(Order order, bool holdsId, const BufferedRequ
   if (held != nullptr)
   {
     _heldIds[order.id].asked = held->seq;
-    settleBehind(*held, [&](const Target&)
+    settleBehind(held->seq, held->order.id, [&](const Target&)
                  { return namedNow(order.id); });
   }
   // A venue refuses a price that is not a whole number of ticks.
@@ -1568,7 +1548,14 @@ void SimulatedExecutor::cancelOrder(OrderId orderId)
 
 void SimulatedExecutor::requestCancel(OrderId orderId)
 {
-  request({.action = BufferedAction::CANCEL, .of = {.id = orderId}});
+  const Target of = namedNow(orderId);
+  if (isNoneAhead() && !mustWait(BufferedAction::CANCEL, of, 0))
+  {
+    ++_requestSeq;
+    sendCancel(of, /*counted=*/true);
+    return;
+  }
+  hold({.action = BufferedAction::CANCEL, .of = of});
 }
 
 void SimulatedExecutor::cancelUnsent(OrderId orderId)
@@ -1728,7 +1715,12 @@ bool SimulatedExecutor::takeEndedLeg(OrderId orderId)
 
 void SimulatedExecutor::sendCancel(const Target& of, bool counted)
 {
-  const bool there = isThere(of);
+  if (isUnsent(of))
+  {
+    cancelUnsent(of.id);
+    return;
+  }
+  const bool there = of.order != 0;
   const PendingSubmission* inFlight = there ? findInFlight(of.id) : nullptr;
   const Order* live = there ? findWorkingOrder(of.id) : nullptr;
   if (live == nullptr && inFlight != nullptr)
@@ -1943,13 +1935,18 @@ void SimulatedExecutor::requestReplace(OrderId oldOrderId, const Order& newOrder
     releaseHeldRequests();
     return;
   }
-  BufferedRequest replace{
-      .action = BufferedAction::REPLACE, .order = newOrder, .of = {.id = oldOrderId}};
-  if (_barCallbackDepth > 0)
+  const std::optional<int64_t> sentOnBarNs =
+      _barCallbackDepth > 0 ? std::optional(_clock.nowNs().raw()) : std::nullopt;
+  const Target of = namedNow(oldOrderId);
+  if (isNoneAhead() && !mustWait(BufferedAction::REPLACE, of, 0))
   {
-    replace.sentOnBarNs = _clock.nowNs().raw();
+    sendReplace(of, newOrder, ++_requestSeq, sentOnBarNs);
+    return;
   }
-  request(std::move(replace));
+  hold({.action = BufferedAction::REPLACE,
+        .order = newOrder,
+        .of = of,
+        .sentOnBarNs = sentOnBarNs});
 }
 
 void SimulatedExecutor::replaceUnsent(OrderId oldOrderId, const Order& newOrder, uint64_t seq)
@@ -1991,14 +1988,20 @@ const char* SimulatedExecutor::replacementRefusal(const Order& newOrder) const
   return postOnlyMarketReason(newOrder);
 }
 
-void SimulatedExecutor::sendReplace(const BufferedRequest& request)
+void SimulatedExecutor::sendReplace(const Target& of, const Order& newOrder, uint64_t seq,
+                                    std::optional<int64_t> sentOnBarNs)
 {
+  if (isUnsent(of))
+  {
+    settleBehindChange(seq, newOrder.id, of);
+    replaceUnsent(of.id, newOrder, seq);
+    return;
+  }
   // The order rests in the book, still waits on its trigger, or is on its way
   // to the venue, by itself or with a replacement. Anything else -- an id never
   // seen, an order already filled or cancelled -- is refused, so the caller
   // hears that nothing changed.
-  const Target& of = request.of;
-  const bool there = isThere(of);
+  const bool there = of.order != 0;
   const PendingSubmission* inFlight = there ? findInFlight(of.id) : nullptr;
   const Order* live = there ? findWorkingOrder(of.id) : nullptr;
   if (live == nullptr && inFlight != nullptr)
@@ -2012,11 +2015,18 @@ void SimulatedExecutor::sendReplace(const BufferedRequest& request)
   }
   if (live == nullptr)
   {
-    refuseBehind(request);
-    emitReplaceRejected(underId(of.id, request.order), request.order, kRejectUnknownOrder);
+    refuseBehind(seq, newOrder.id);
+    emitReplaceRejected(underId(of.id, newOrder), newOrder, kRejectUnknownOrder);
     return;
   }
-  const auto [newOrder, filledSince] = broughtUpToDate(request, orderBehind(of));
+  PendingReplace replace{.orderId = of.id,
+                         .newOrder = newOrder,
+                         .asked = seq,
+                         .sentOnBarNs = sentOnBarNs};
+  if (!_whileHeld.empty())
+  {
+    replace.filledSince = bringUpToDate(replace.newOrder, seq, orderBehind(of));
+  }
   const bool untriggered =
       coming != nullptr
           ? coming->bringsUntriggered
@@ -2024,8 +2034,8 @@ void SimulatedExecutor::sendReplace(const BufferedRequest& request)
   // A stop stays a stop: its trigger bookkeeping follows its type.
   if (untriggered && newOrder.type != live->type)
   {
-    refuseBehind(request);
-    emitReplaceRejected(*live, newOrder, kRejectReplaceChangesType);
+    refuseBehind(seq, newOrder.id);
+    emitReplaceRejected(*live, replace.newOrder, kRejectReplaceChangesType);
     return;
   }
 
@@ -2033,7 +2043,7 @@ void SimulatedExecutor::sendReplace(const BufferedRequest& request)
       !_rateLimit.tryConsume(RateLimitPolicy::ActionKind::Replace,
                              _clock.nowNs().raw()))
   {
-    refuseBehind(request);
+    refuseBehind(seq, newOrder.id);
     if (coming != nullptr)
     {
       emitRefused(OrderEventStatus::REJECTED_RATE_LIMIT, *live, "");
@@ -2045,20 +2055,15 @@ void SimulatedExecutor::sendReplace(const BufferedRequest& request)
 
   const bool becomesConditional =
       isConditionalOrder(newOrder.type) && newOrder.type != live->type;
-  PendingReplace replace{.orderId = of.id,
-                         .newOrder = newOrder,
-                         .asked = request.seq,
-                         .untriggered = untriggered,
-                         .bringsUntriggered = untriggered || becomesConditional,
-                         .filledSince = filledSince,
-                         .sentOnBarNs = request.sentOnBarNs};
+  replace.untriggered = untriggered;
+  replace.bringsUntriggered = untriggered || becomesConditional;
   const int64_t ackNs = sampleAck(_replaceAckDist);
   // Inside a next-event window the change of an order in the book waits like a
   // submit does. One that waits on its trigger meets no price before that event.
   const bool waitsForEvent = _nextEventDepth > 0 && !untriggered;
   if (ackNs <= 0 && inFlight == nullptr && coming == nullptr && !waitsForEvent)
   {
-    settleBehindChange(request);
+    settleBehindChange(seq, newOrder.id, of);
     applyReplace(replace, /*acknowledged=*/false);
     return;
   }
@@ -2084,7 +2089,7 @@ void SimulatedExecutor::sendReplace(const BufferedRequest& request)
   _pendingReplaces.push_back(replace);
   _firstDueNs = std::min(_firstDueNs, replace.ackAtNs);
   // The order that has the id goes first, then the one that is the first to come.
-  settleBehind(request, [&](const Target& without)
+  settleBehind(seq, newOrder.id, [&](const Target& without)
                {
                  const PendingReplace* earlier = findReplace(without.comesWith);
                  const bool isBeforeIt =
@@ -2094,10 +2099,10 @@ void SimulatedExecutor::sendReplace(const BufferedRequest& request)
                                    : Target{.id = newOrder.id, .comesWith = replace.seq}; });
   if (coming != nullptr)
   {
-    emitAhead(OrderEventStatus::REPLACE_SUBMITTED, *coming, newOrder);
+    emitAhead(OrderEventStatus::REPLACE_SUBMITTED, *coming, replace.newOrder);
     return;
   }
-  emitReplacement(OrderEventStatus::REPLACE_SUBMITTED, *live, newOrder);
+  emitReplacement(OrderEventStatus::REPLACE_SUBMITTED, *live, replace.newOrder);
 }
 
 void SimulatedExecutor::applyReplace(PendingReplace& replace, bool acknowledged)
@@ -2339,8 +2344,9 @@ void SimulatedExecutor::renameOrder(OrderId from, OrderId to, uint64_t asked)
     }
   };
   _heldIds.rename(from, to);
-  _heldIds[to].asked = asked;
-  renewId(to);
+  HeldId& taken = _heldIds[to];
+  taken.asked = asked;
+  taken.since = ++_idSerial;
   move(_iceberg);
   move(_lastEmittedMarketPosition);
   _queueTracker.renameOrder(from, to);
@@ -2358,9 +2364,8 @@ void SimulatedExecutor::renameOrder(OrderId from, OrderId to, uint64_t asked)
   };
   renameIn(_pendingCancels);
   renameIn(_pendingReplaces);
-  const uint64_t order = _heldIds.find(to)->order;
   const auto renameOf = [&](Target& of)
-  { of.id = of.order == order ? to : of.id; };
+  { of.id = of.order == taken.order ? to : of.id; };
   for (BufferedRequest& held : _outageBuffer)
   {
     renameOf(held.of);
@@ -3188,20 +3193,18 @@ void SimulatedExecutor::noteForHeldReplaces(OrderId orderId, Change change)
   _whileHeld.push_back(change);
 }
 
-std::pair<Order, Quantity> SimulatedExecutor::broughtUpToDate(const BufferedRequest& replace,
-                                                              uint64_t serial) const
+Quantity SimulatedExecutor::bringUpToDate(Order& order, uint64_t seq, uint64_t serial) const
 {
-  Order order = replace.order;
   Quantity filled{};
   for (const Change& change : _whileHeld)
   {
-    if (change.order == serial && change.at >= replace.seq)
+    if (change.order == serial && change.at >= seq)
     {
       filled += change.fill;
       fitToBracket(order, filled, change.boughtRaw, change.openRaw);
     }
   }
-  return {order, filled};
+  return filled;
 }
 
 void SimulatedExecutor::fitToBracket(Order& order, Quantity filled, int64_t boughtRaw,
@@ -4139,15 +4142,15 @@ std::optional<Order> SimulatedExecutor::orderAsRequested(OrderId orderId) const
       filled = pending.filledSince;
     }
   }
-  std::pair<Order, Quantity> held;
+  Order held;
   for (const BufferedRequest& request : _outageBuffer)
   {
     if (request.action == BufferedAction::REPLACE && request.order.id == orderId &&
         request.of.order == of.order && request.of.comesWith == of.comesWith)
     {
-      held = broughtUpToDate(request, of.order);
-      latest = &held.first;
-      filled = held.second;
+      held = request.order;
+      filled = bringUpToDate(held, request.seq, of.order);
+      latest = &held;
     }
   }
   Order order = *latest;
