@@ -15,6 +15,7 @@
 // NaN sprinkled in, so the NaN contracts (SMA's poisoned window, EMA/RMA/RSI/
 // ATR holding through NaN, ...) are held to the same exactness.
 
+#include "lrvx/indicator/aroon.h"
 #include "lrvx/indicator/atr.h"
 #include "lrvx/indicator/autocorrelation.h"
 #include "lrvx/indicator/bollinger.h"
@@ -266,6 +267,25 @@ TEST(StreamingParity, Stochastic)
 
 // ---- High/Low only -------------------------------------------------------
 
+// Aroon (multi-output high/low)
+TEST(StreamingParity, Aroon)
+{
+  for (const auto& bars : {randomHlc(kLen, 42), withNaNs(randomHlc(kLen, 42), 9)})
+  {
+    Aroon a(25);
+    auto r = a.compute(std::span<const double>(bars.high), std::span<const double>(bars.low));
+    Aroon stream(25);
+    feedTwice(stream, bars.high.size(), [&](size_t i)
+              {
+              stream.update(bars.high[i], bars.low[i]);
+              expectSame(stream.value(), r.oscillator[i], "Aroon.value", i);
+              expectSame(stream.upValue(), r.up[i], "Aroon.up", i);
+              expectSame(stream.downValue(), r.down[i], "Aroon.down", i);
+              expectSame(stream.oscillatorValue(), r.oscillator[i], "Aroon.oscillator", i);
+              EXPECT_EQ(stream.ready(), std::isfinite(r.oscillator[i])); });
+  }
+}
+
 TEST(StreamingParity, ParkinsonVol)
 {
   for (const auto& bars : {randomHlc(kLen, 42), withNaNs(randomHlc(kLen, 42), 9)})
@@ -371,7 +391,7 @@ TEST(StreamingParity, CoversEveryRegistryRow)
       "EMA", "SMA", "RMA", "RSI", "KAMA",
       "DEMA", "TEMA", "WMA", "HMA", "Slope", "Skewness", "Kurtosis", "ROC",
       "RollingZScore", "ShannonEntropy", "AutoCorrelation",
-      "ATR", "CCI", "CHOP", "Stochastic", "ParkinsonVol", "RogersSatchellVol",
+      "ATR", "CCI", "CHOP", "Stochastic", "Aroon", "ParkinsonVol", "RogersSatchellVol",
       "Correlation", "MACD", "Bollinger", "Highest", "Lowest"};
   std::vector<std::string> registry;
 #define LRVX_INDICATOR(Cls, name, Kind, Args) registry.emplace_back(#Cls);

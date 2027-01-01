@@ -64,6 +64,7 @@ const Named kNamed[] = {
     {"kMmpFills", tags::kMmpFills},
     {"kRenamedOrder", tags::kRenamedOrder},
     {"kAuctionMarket", tags::kAuctionMarket},
+    {"kOrderSession", tags::kOrderSession},
 };
 
 }  // namespace

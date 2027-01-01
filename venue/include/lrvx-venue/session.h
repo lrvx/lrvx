@@ -15,6 +15,7 @@
 #include "lrvx/execution/rate_limit_policy.h"
 
 #include <algorithm>
+#include <atomic>
 #include <concepts>
 #include <cstdint>
 #include <functional>
@@ -172,6 +173,12 @@ inline const char* toString(SessionReject r) noexcept
   return "?";
 }
 
+enum class RequestKind : uint8_t
+{
+  Cancel,
+  Replace,
+};
+
 // Identifying fields of a command refused before it reached the engine (a
 // session-level admission reject: rate limit, an unauthenticated frame, a
 // frame that did not decode). The engine's own OrderRejected always carries
@@ -184,7 +191,15 @@ struct RejectEcho
 {
   OrderId id{0};
   SymbolId symbol{0};
+  // What the client calls the refused request (FIX 11). For an order or a replace
+  // it is the name the request would have given the order.
   uint64_t clientOrderId{0};
+  // The name a cancel or a replace used for the order it meant; 0 = it gave the
+  // venue's number.
+  uint64_t origClientOrderId{0};
+  // Set by a cancel or a replace: the order it names is alive, so the refusal
+  // must not read as that order's own (see refusalOf).
+  std::optional<RequestKind> actsOn{};
 };
 
 // The subset of InboundCommand a client submits that a rate limit can catch
@@ -199,11 +214,13 @@ inline RejectEcho rejectEchoOf(const InboundCommand& c) noexcept
   }
   if (const auto* x = std::get_if<CancelOrder>(&c))
   {
-    return RejectEcho{x->id, x->symbol, 0};
+    return RejectEcho{x->id, x->symbol, x->clientOrderId, x->idIs == OrderRef::ClientName ? x->id : 0,
+                      RequestKind::Cancel};
   }
   if (const auto* m = std::get_if<ModifyOrder>(&c))
   {
-    return RejectEcho{m->id, m->symbol, 0};
+    return RejectEcho{m->id, m->symbol, m->newClientOrderId,
+                      m->idIs == OrderRef::ClientName ? m->id : 0, RequestKind::Replace};
   }
   if (const auto* q = std::get_if<Quote>(&c))
   {
@@ -218,6 +235,19 @@ inline RejectEcho rejectEchoOf(const InboundCommand& c) noexcept
     return RejectEcho{l->bidIdBase, l->symbol, l->clientOrderId};
   }
   return RejectEcho{};
+}
+
+// The report a session-level refusal goes out as. A refused cancel or replace
+// says that the REQUEST failed: OrderRejected under the order's own id would
+// tell the client that a resting order is dead.
+inline OutboundEvent refusalOf(const RejectEcho& e, SessionReject r, uint64_t account)
+{
+  if (e.actsOn)
+  {
+    return CancelRejected{e.id, e.symbol, toRejectReason(r), account,
+                          *e.actsOn == RequestKind::Replace, e.clientOrderId, e.origClientOrderId};
+  }
+  return OrderRejected{e.id, e.symbol, toRejectReason(r), account, e.clientOrderId};
 }
 
 // ClOrdID (FIX tag 11) read straight out of a frame that did NOT decode.
@@ -331,10 +361,17 @@ class GatewaySession
     return std::find(accounts_.begin(), accounts_.end(), a) != accounts_.end();
   }
 
+  // The number this connection's orders carry (see kEverySession): never 0,
+  // and no two connections of one process have the same.
+  uint32_t sessionId() const noexcept { return sessionId_; }
+
   // Per-SESSION cancel-on-disconnect. The gateway-wide atomic is only the
   // default seeded into each new session; this flag is what the connection
-  // actually honours. Wire-level negotiation (a logon COD field / per-account
-  // config) is future work -- today deployments set it at accept time.
+  // actually honours, and what its client can change on the wire (FIX Logon tag
+  // 20003, SBE SetSessionConfig). An order is tied to the session by the flag
+  // at the moment it is sent. The end of the connection cancels what is tied to
+  // it, and turning the flag off unties everything sent until then (see
+  // DisconnectCanceller).
   void setCancelOnDisconnect(bool on) noexcept { cancelOnDisconnect_ = on; }
   bool cancelOnDisconnect() const noexcept { return cancelOnDisconnect_; }
   // Bind this session to an authenticated account (e.g. after logon resolves
@@ -469,6 +506,7 @@ class GatewaySession
         return std::nullopt;
       }
     }
+    stampSession(*cmd, cancelOnDisconnect_ ? sessionId_ : 0);
     if (!limits_.tryConsume(actionOf(*cmd), nowNs))
     {
       out = SessionReject::RateLimited;
@@ -510,6 +548,39 @@ class GatewaySession
       return;
     }
     echo->clientOrderId = clientOrderIdFromRaw(p, n);
+  }
+
+  static uint32_t nextSessionId() noexcept
+  {
+    static std::atomic<uint32_t> last{0};
+    uint32_t id = 0;
+    while (id == 0 || id == kEverySession)
+    {
+      id = last.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+    return id;
+  }
+
+  // Which connection an order belongs to is the gateway's to say, never the
+  // client's. Its own mass cancel is by account.
+  static void stampSession(InboundCommand& c, uint32_t id) noexcept
+  {
+    std::visit(
+        [id](auto& m)
+        {
+          using Cmd = std::remove_reference_t<decltype(m)>;
+          if constexpr (std::is_same_v<Cmd, NewOrder> || std::is_same_v<Cmd, Quote> ||
+                        std::is_same_v<Cmd, QuoteLadder>)
+          {
+            m.session = id;
+          }
+          else if constexpr (std::is_same_v<Cmd, MassCancel> ||
+                             std::is_same_v<Cmd, ReleaseSession>)
+          {
+            m.session = 0;
+          }
+        },
+        c);
   }
 
   // The account a command names, or 0 when it names none (admin and market
@@ -571,6 +642,7 @@ class GatewaySession
   }
 
   std::vector<uint64_t> accounts_;  // never empty; accounts_.front() is the identity
+  uint32_t sessionId_{nextSessionId()};
   Decoder decode_;
   lrvx::RateLimitPolicy limits_;
   std::string secret_;

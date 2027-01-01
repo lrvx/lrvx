@@ -9,26 +9,26 @@
 #pragma once
 
 #include "lrvx-venue/cancel_on_disconnect.h"
+#include "lrvx-venue/connection_end.h"
 #include "lrvx-venue/fix_session.h"
 #include "lrvx-venue/messages.h"
 #include "lrvx-venue/metrics.h"
 #include "lrvx-venue/session.h"
 #include "lrvx-venue/session_registry.h"
 #include "lrvx-venue/socket_acceptor.h"
-#include "lrvx-venue/tcp_gateway.h"  // setRecvTimeoutMs / wasRecvTimeout
+#include "lrvx-venue/tcp_gateway.h"  // setRecvTimeoutMs / setSendTimeoutMs
 #include "lrvx/util/transport.h"
 
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -164,15 +164,13 @@ inline void suppressSigpipeForOpenSsl() noexcept
 }
 
 // Delivery over TLS: OpenSSL forbids CONCURRENT SSL_read/SSL_write on one
-// SSL*, not serialized use from two threads. Each connection carries a
-// std::mutex over its SSL*: the read loop establishes readiness OUTSIDE the
-// lock (::poll on the fd / SSL_has_pending) and takes it only for the actual
-// SSL_read; the SessionWriter's write callback takes it for the SSL_write of
-// one frame -- the two interleave, never overlap, and an idle reader cannot
-// starve the writer by camping on the mutex. SSL_read keeps its own
-// partial-record state across WANT_READ, so a frame split across polls is
-// resumed, never lost. Without a registry the gateway stays in the embedded
-// per-frame responder mode, exactly like TcpGateway.
+// SSL*, not serialized use from two threads. After the handshake the socket is
+// non-blocking, and a mutex over the SSL* is held for one SSL_read or one
+// SSL_write at a time, never while waiting for the socket. So the reader and
+// the session's writer thread interleave, and a client that stops reading holds
+// up only what is sent to it: its own frames, its idle timeout and its FIX
+// timers are served as before. Without a registry the gateway stays in the
+// embedded per-frame responder mode, exactly like TcpGateway.
 class TlsGateway
 {
  public:
@@ -202,6 +200,8 @@ class TlsGateway
   // with its own account at the venue. A command naming an account outside the
   // set is refused (`Unauthenticated`); reports for any account in it reach
   // this connection, and an event naming two of them arrives once.
+  // Call it once: the delivery registry only adds the accounts it is told of,
+  // so it goes on keeping reports for those a second call leaves out.
   void setAccounts(std::vector<uint64_t> accounts)
   {
     accounts_ = std::move(accounts);
@@ -210,6 +210,7 @@ class TlsGateway
       accounts_.push_back(0);
     }
     account_ = accounts_.front();
+    announce();
   }
 
   // Client rate limit for NEW sessions. A setting, not one venue's published
@@ -222,7 +223,11 @@ class TlsGateway
   // Encoder for a refusal that travels with text (see
   // SessionRegistry::RejectEncoder). Without one a rate-limit refusal still
   // reaches the client, just without the wait it has to observe.
-  void setRejectEncoder(SessionRegistry::RejectEncoder enc) { rejectEncoder_ = std::move(enc); }
+  void setRejectEncoder(SessionRegistry::RejectEncoder enc)
+  {
+    rejectEncoder_ = std::move(enc);
+    announce();
+  }
 
   // Delivery mode (see TcpGateway::setDelivery): register every connection in
   // `registry` and deliver exec reports through per-session bounded queues.
@@ -230,6 +235,7 @@ class TlsGateway
   {
     registry_ = registry;
     encoder_ = std::move(encoder);
+    announce();
   }
 
   // Session-layer verbs (SBE resend/snapshot; see session_verbs.h). Only
@@ -242,16 +248,17 @@ class TlsGateway
 
   // FIX session layer over TLS (fix_session.h; requires delivery mode). Same
   // wire shape as TcpGateway -- one FIX message per length-prefixed frame,
-  // here inside the TLS stream: outbound goes through the existing
-  // per-connection sslMu writer path (writeFrameLocked adds the length
-  // prefix, so the FixConnection needs no wire wrap), inbound through the
-  // poll-before-lock read loop. The FIX timers run on the read loop's poll
-  // tick; FIX liveness (TestRequest death) replaces the plain idle timeout.
+  // here inside the TLS stream (writeFrame adds the length prefix, so the
+  // FixConnection needs no wire wrap). The FIX timers run on the read loop's
+  // poll tick; FIX liveness (TestRequest death) replaces the plain idle
+  // timeout.
   void setFixSession(FixSessionHost* host) noexcept { fixHost_ = host; }
 
   void setCounters(GatewayCounters* counters) noexcept { counters_ = counters; }
 
-  // Liveness: no inbound bytes for this long closes the session (COD fires).
+  // Liveness: no inbound bytes for this long closes the session (COD fires),
+  // and so does a client that takes none of the bytes sent to it for as long.
+  // 0 disables both.
   void setIdleTimeout(std::chrono::milliseconds t) noexcept { idleTimeoutMs_.store(t.count()); }
 
   int start(uint16_t port, Handler handler)
@@ -270,8 +277,18 @@ class TlsGateway
   int port() const noexcept { return acceptor_.port(); }
 
  private:
-  // Delivery mode polls SSL_read at this interval so the session writer can
-  // take the SSL mutex between polls (and the shutdown sweep is noticed).
+  // Before the first connection the registry has to know whose events to keep
+  // and how they are written (SessionRegistry::expect).
+  void announce()
+  {
+    if (registry_ != nullptr && encoder_)
+    {
+      registry_->expect(accounts_, encoder_, rejectEncoder_);
+    }
+  }
+
+  // How long one wait for the socket lasts: the granularity of the idle timeout
+  // and of the FIX timers.
   static constexpr int64_t kPollMs = 20;
 
   enum class ReadResult : uint8_t
@@ -281,21 +298,63 @@ class TlsGateway
     Closed,
   };
 
-  // One length-prefixed frame over TLS. The mutex is taken only while there is
-  // something to read: readiness is established OUTSIDE the lock (::poll on
-  // the fd, or SSL_has_pending for records already buffered inside the SSL),
-  // so an idle reader holds the mutex for microseconds per poll interval and
-  // the writer thread is never starved by an unfair unlock/relock cycle.
-  // SSL_read's internal record state and the running byte offset preserve a
-  // frame split across polls; SO_RCVTIMEO bounds the lock hold when poll
-  // reported a partial record. SSL_ERROR_ZERO_RETURN / SSL_ERROR_SYSCALL
-  // (peer close, shutdown sweep) end the session.
-  // `tick` (FIX mode): run on every idle poll interval; returning false ends
-  // the session (FIX liveness lost -- reported as IdleTimeout so the caller's
-  // counter accounting matches the plain-idle path).
-  ReadResult readFrameLocked(net::Handle fd, SSL* ssl, std::mutex& mu, std::vector<uint8_t>& out,
-                             int64_t idleMs, std::chrono::steady_clock::time_point& lastInbound,
-                             const std::function<bool()>* tick = nullptr)
+  struct Channel
+  {
+    net::Handle fd;
+    SSL* ssl;
+    std::mutex mu;  // SSL_read (reader) vs SSL_write (writer thread)
+  };
+
+  enum class Wait : uint8_t
+  {
+    Ready,   // the socket is ready, or may be: try again
+    Quiet,   // nothing happened for kPollMs
+    Closed,  // the connection is over
+  };
+
+  // For an SSL call that moved nothing, `sslError` being its SSL_get_error:
+  // waits for the direction the call needs, which is not always its own.
+  static Wait waitFor(net::Handle fd, int sslError)
+  {
+    net::PollResult pr;
+    if (sslError == SSL_ERROR_WANT_READ)
+    {
+      pr = net::pollRead(fd, static_cast<int>(kPollMs));
+    }
+    else if (sslError == SSL_ERROR_WANT_WRITE)
+    {
+      pr = net::pollWrite(fd, static_cast<int>(kPollMs));
+    }
+    else
+    {
+      return Wait::Closed;
+    }
+    if (pr.error)
+    {
+      return Wait::Closed;
+    }
+    return pr.timedOut ? Wait::Quiet : Wait::Ready;
+  }
+
+  // One SSL_read or SSL_write under the lock. The error queue belongs to the
+  // thread, and SSL_get_error goes by what is in it.
+  template <class Op>
+  static int attempt(Channel& ch, int& sslError, Op&& op)
+  {
+    std::lock_guard<std::mutex> lk(ch.mu);
+    ERR_clear_error();
+    const int n = op(ch.ssl);
+    sslError = n > 0 ? SSL_ERROR_NONE : SSL_get_error(ch.ssl, n);
+    return n;
+  }
+
+  // One length-prefixed frame over TLS. `tick` (FIX mode): run on every quiet
+  // poll interval; returning false ends the session (FIX liveness lost --
+  // reported as IdleTimeout so the caller's counter accounting matches the
+  // plain-idle path).
+  ReadResult readFrame(Channel& ch, std::vector<uint8_t>& out, int64_t idleMs,
+                       std::chrono::steady_clock::time_point& lastInbound,
+                       const std::function<bool()>* tick = nullptr)
   {
     uint8_t h[4];
     uint32_t len = 0;
@@ -304,138 +363,141 @@ class TlsGateway
     out.clear();
     while (acceptor_.running())
     {
-      bool ready;
-      {
-        std::lock_guard<std::mutex> lk(mu);
-        ready = SSL_has_pending(ssl) != 0;
-      }
-      if (!ready)
-      {
-        const net::PollResult pr = net::pollRead(fd, static_cast<int>(kPollMs));
-        if (pr.error)
-        {
-          return ReadResult::Closed;
-        }
-        // A signal cut the wait short and says nothing about the socket; an
-        // elapsed wait is the idle tick below. Neither ends the session.
-        ready = pr.readable || pr.hangup;
-      }
-      if (!ready)
-      {
-        if (tick != nullptr)
-        {
-          if (!(*tick)())
-          {
-            return ReadResult::IdleTimeout;  // FIX liveness lost (TestRequest death)
-          }
-        }
-        else if (idleMs > 0)
-        {
-          const auto idle = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now() - lastInbound)
-                                .count();
-          if (idle >= idleMs)
-          {
-            return ReadResult::IdleTimeout;
-          }
-        }
-        continue;
-      }
       uint8_t* dst = haveLen ? out.data() + got : h + got;
       const size_t want = (haveLen ? len : sizeof h) - got;
-      int r;
       int err = SSL_ERROR_NONE;
+      const int r = attempt(ch, err, [&](SSL* ssl)
+                            { return SSL_read(ssl, dst, static_cast<int>(want)); });
+      if (r <= 0)
       {
-        std::lock_guard<std::mutex> lk(mu);
-        net::clearLastError();
-        r = SSL_read(ssl, dst, static_cast<int>(want));
-        if (r <= 0)
+        switch (waitFor(ch.fd, err))
         {
-          err = SSL_get_error(ssl, r);  // before any other call touches the SSL*
-        }
-      }
-      if (r > 0)
-      {
-        lastInbound = std::chrono::steady_clock::now();
-        got += static_cast<size_t>(r);
-        if (!haveLen)
-        {
-          if (got < sizeof h)
-          {
-            continue;
-          }
-          len = (uint32_t(h[0]) << 24) | (uint32_t(h[1]) << 16) | (uint32_t(h[2]) << 8) | h[3];
-          if (len > lrvx::net::kMaxFrame)
-          {
-            return ReadResult::Closed;  // hostile length prefix (see tls::readFrame)
-          }
-          out.resize(len);
-          haveLen = true;
-          got = 0;
-        }
-        if (haveLen && got == len)
-        {
-          return ReadResult::Frame;
+          case Wait::Closed:
+            return ReadResult::Closed;
+          case Wait::Ready:
+            break;
+          case Wait::Quiet:
+            if (tick != nullptr ? !(*tick)() : idleMs > 0 && elapsedMs(lastInbound) >= idleMs)
+            {
+              return ReadResult::IdleTimeout;
+            }
+            break;
         }
         continue;
       }
-      const bool retryable = err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE ||
-                             (err == SSL_ERROR_SYSCALL && wasRecvTimeout());
-      if (!retryable)
+      lastInbound = std::chrono::steady_clock::now();
+      got += static_cast<size_t>(r);
+      if (!haveLen)
       {
-        return ReadResult::Closed;
+        if (got < sizeof h)
+        {
+          continue;
+        }
+        len = (uint32_t(h[0]) << 24) | (uint32_t(h[1]) << 16) | (uint32_t(h[2]) << 8) | h[3];
+        if (len > lrvx::net::kMaxFrame)
+        {
+          return ReadResult::Closed;  // hostile length prefix (see tls::readFrame)
+        }
+        out.resize(len);
+        haveLen = true;
+        got = 0;
+      }
+      if (got == len)
+      {
+        return ReadResult::Frame;
       }
     }
     return ReadResult::Closed;
   }
 
-  // One frame under one mutex acquisition: header and body leave as a single
-  // SSL_write so the writer holds the SSL* for a bounded, contiguous burst.
-  static bool writeFrameLocked(SSL* ssl, std::mutex& mu, const uint8_t* p, size_t n)
+  // One frame, header and body in one buffer. False when the connection is
+  // over, also when the client took nothing of it for `idleMs`.
+  bool writeFrame(Channel& ch, int64_t idleMs, const uint8_t* p, size_t n) const
   {
     std::vector<uint8_t> buf(4 + n);
     buf[0] = static_cast<uint8_t>(n >> 24);
     buf[1] = static_cast<uint8_t>(n >> 16);
     buf[2] = static_cast<uint8_t>(n >> 8);
     buf[3] = static_cast<uint8_t>(n);
-    std::memcpy(buf.data() + 4, p, n);
-    std::lock_guard<std::mutex> lk(mu);
-    return tls::writeAll(ssl, buf.data(), buf.size());
+    std::copy(p, p + n, buf.begin() + 4);
+    size_t off = 0;
+    auto lastTaken = std::chrono::steady_clock::now();
+    while (off < buf.size())
+    {
+      const int left = static_cast<int>(buf.size() - off);
+      int err = SSL_ERROR_NONE;
+      const int w = attempt(ch, err, [&](SSL* ssl)
+                            { return SSL_write(ssl, buf.data() + off, left); });
+      if (w > 0)
+      {
+        off += static_cast<size_t>(w);
+        lastTaken = std::chrono::steady_clock::now();
+        continue;
+      }
+      if (waitFor(ch.fd, err) == Wait::Closed)
+      {
+        return false;
+      }
+      if (idleMs > 0 && elapsedMs(lastTaken) >= idleMs)
+      {
+        if (counters_ != nullptr)
+        {
+          counters_->slowConsumerDisconnects.fetch_add(1, std::memory_order_relaxed);
+        }
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static int64_t elapsedMs(std::chrono::steady_clock::time_point since)
+  {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - since)
+        .count();
   }
 
   void connLoop(net::Handle fd)
   {
     const int64_t idleMs = idleTimeoutMs_.load();
     setRecvTimeoutMs(fd, idleMs);
-    SSL* ssl = SSL_new(ctx_);
-    SSL_set_fd(ssl, fd);
-    if (SSL_accept(ssl) <= 0)
+    setSendTimeoutMs(fd, idleMs);
+    const std::unique_ptr<SSL, decltype(&SSL_free)> owned(SSL_new(ctx_), &SSL_free);
+    SSL* const ssl = owned.get();
+    if (ssl == nullptr || SSL_set_fd(ssl, fd) != 1 || SSL_accept(ssl) <= 0)
     {
-      SSL_free(ssl);
       return;  // acceptor owns the fd
     }
+    net::setNonBlocking(fd, true);
+    // A long frame goes out record by record: SSL_write reports progress and the
+    // lock is released in between.
+    SSL_set_mode(ssl, SSL_MODE_ENABLE_PARTIAL_WRITE);
+    Channel ch{fd, ssl, {}};
     GatewaySession session(accounts_, decoder_, rateLimit_.policy());
     session.setName("tls/" + std::to_string(account_));
     session.authenticate(true);
     session.setCancelOnDisconnect(cancelOnDisconnect_.load());
-    DisconnectCanceller cod(session.cancelOnDisconnect());
+    // Runs when the writer thread is joined, so nothing else is in the SSL*.
+    ConnectionEnd end(session, handler_, [ssl, fd]
+                      {
+                        SSL_shutdown(ssl);
+                        net::shutdownBoth(fd); });  // acceptor owns the close
 
-    std::mutex sslMu;  // serializes SSL_read (reader) vs SSL_write (writer thread)
+    const auto write = [this, &ch, idleMs](const uint8_t* p, size_t n)
+    { return writeFrame(ch, idleMs, p, n); };
     std::shared_ptr<SessionWriter> writer;
     if (registry_ != nullptr)
     {
-      // Handshake done: switch to the short poll so a blocked SSL_read never
-      // holds the mutex longer than one poll interval.
-      setRecvTimeoutMs(fd, idleMs > 0 ? std::min<int64_t>(idleMs, kPollMs) : kPollMs);
       writer = registry_->attach(
-          session.accounts(), encoder_,
-          [ssl, &sslMu](const uint8_t* p, size_t n)
-          { return writeFrameLocked(ssl, sslMu, p, n); },
+          session.accounts(), encoder_, write,
           [fd]
           { net::shutdownBoth(fd); },
-          [&cod](const OutboundEvent& e)
-          { cod.observe(e); },
-          rejectEncoder_);
+          rejectEncoder_, fixHost_ != nullptr);
+      if (writer == nullptr)
+      {
+        return;  // another session speaks for this account
+      }
+      end.attached(*registry_, writer);
     }
     // In delivery mode the responder feeds the same per-session queue as the
     // routed events (single writer owns the SSL*'s write side).
@@ -443,8 +505,12 @@ class TlsGateway
         (writer != nullptr)
             ? Responder([w = writer.get()](const uint8_t* p, size_t n)
                         { w->enqueue(std::vector<uint8_t>(p, p + n)); })
-            : Responder([ssl](const uint8_t* p, size_t n)
-                        { tls::writeFrame(ssl, p, n); });
+            : Responder([write, fd](const uint8_t* p, size_t n)
+                        {
+                          if (!write(p, n))
+                          {
+                            net::shutdownBoth(fd);
+                          } });
 
     // FIX mode (see setFixSession): the FixConnection gates every inbound
     // frame; its timers run on the read loop's poll tick via the tick hook.
@@ -453,12 +519,10 @@ class TlsGateway
     std::function<bool()> fixTick;
     if (fixMode)
     {
-      fix = std::make_unique<FixConnection>(*fixHost_, *registry_, session.account(),
+      fix = std::make_unique<FixConnection>(*fixHost_, *registry_, session.account(), writer,
                                             wallClockNs());
-      fix->setCodListener([&session, &cod](bool on)
-                          {
-                            session.setCancelOnDisconnect(on);
-                            cod.setEnabled(on); });
+      fix->setCodListener([&session](bool on)
+                          { session.setCancelOnDisconnect(on); });
       fixTick = [&fix]
       { return fix->onTick(wallClockNs()); };
     }
@@ -467,8 +531,8 @@ class TlsGateway
     std::vector<uint8_t> frame;
     while (acceptor_.running())
     {
-      const ReadResult rr = readFrameLocked(fd, ssl, sslMu, frame, idleMs, lastInbound,
-                                            fixMode ? &fixTick : nullptr);
+      const ReadResult rr =
+          readFrame(ch, frame, idleMs, lastInbound, fixMode ? &fixTick : nullptr);
       if (rr != ReadResult::Frame)
       {
         if (rr == ReadResult::IdleTimeout && counters_ != nullptr)
@@ -483,7 +547,7 @@ class TlsGateway
             fix->onFrame(std::string(frame.begin(), frame.end()), wallClockNs());
         if (verdict == FixConnection::Verdict::Disconnect)
         {
-          break;  // Logout exchanged / fatal session error; COD sweeps below
+          break;  // Logout exchanged / fatal session error
         }
         if (verdict == FixConnection::Verdict::Handled)
         {
@@ -496,7 +560,7 @@ class TlsGateway
         if (const auto u = sessionCfg_(frame.data(), frame.size()))
         {
           session.setCancelOnDisconnect(u->cancelOnDisconnect);
-          cod.setEnabled(u->cancelOnDisconnect);
+          end.configured();
           continue;
         }
       }
@@ -516,7 +580,7 @@ class TlsGateway
       auto cmd = session.handle(frame.data(), frame.size(), nowNs, rej, &echo, &rejectText);
       if (cmd)
       {
-        cod.track(*cmd);
+        end.placing(*cmd);
         handler_(*cmd, responder, nowNs);
       }
       else if (rej != SessionReject::None && registry_ != nullptr)
@@ -526,24 +590,9 @@ class TlsGateway
         // frame it refused for every reason (GatewaySession::handle fills
         // `echo` from the decoded command, or from the ClOrdID legible in the
         // raw bytes when the frame did not decode).
-        registry_->send(session.account(),
-                        OutboundEvent{OrderRejected{echo.id, echo.symbol, toRejectReason(rej),
-                                                    session.account(), echo.clientOrderId}},
-                        rejectText);
+        registry_->send(session.account(), refusalOf(echo, rej, session.account()), rejectText);
       }
     }
-    if (writer != nullptr)
-    {
-      // Order matters: detach (no new frames are routed here), stop (drain and
-      // JOIN the writer thread -- its last SSL_write finishes) and only then
-      // SSL_shutdown/SSL_free below. The writer never sees a freed SSL*.
-      registry_->detach(session.accounts(), writer);
-      writer->stop();
-    }
-    cod.flush(handler_);
-    SSL_shutdown(ssl);
-    SSL_free(ssl);
-    net::shutdownBoth(fd);  // acceptor owns the close
   }
 
   GatewaySession::Decoder decoder_;

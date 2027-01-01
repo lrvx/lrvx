@@ -441,17 +441,13 @@ MUTATIONS: list[Mutation] = [
         file=RESULT,
         old="  if (!_config.usePercentageFee)\n"
             "  {\n"
-            "    return Volume::fromDouble(_config.fixedFeePerTrade);\n"
-            "  }\n"
-            "\n"
-            "  const Volume notional = price * qty;\n",
-        new="  const Volume notional = price * qty;\n"
-            "\n"
-            "  if (!_config.usePercentageFee && !(_fees.has_value() && _fees->tierCount() > 0))\n"
-            "  {\n"
-            "    return Volume::fromDouble(_config.fixedFeePerTrade);\n"
+            "    return toAmount(_config.fixedFeePerTrade, kFee);\n"
             "  }\n",
-        gtest_filter="BacktestEconomics.RunOnAVenueStackPaysThatStacksFeeTier",
+        new="  if (!_config.usePercentageFee && !(_fees.has_value() && _fees->tierCount() > 0))\n"
+            "  {\n"
+            "    return toAmount(_config.fixedFeePerTrade, kFee);\n"
+            "  }\n",
+        gtest_filter="BacktestEconomics.AnExplicitFixedFeeOutranksTheVenueLadder",
     ),
     Mutation(
         name="fee-per-side-rate-ignored-by-the-ladder",

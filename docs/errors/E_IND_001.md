@@ -17,7 +17,7 @@ refuse them. The rolling `vwap` window is checked the same way.
 
 | Indicator | Smallest value |
 |---|---|
-| `EMA`, `SMA`, `RMA`, `RSI`, `DEMA`, `TEMA`, `WMA`, `ATR`, `ADX`, `CCI`, `ParkinsonVol`, `RogersSatchellVol`, `Bollinger` | `period` 1 |
+| `EMA`, `SMA`, `RMA`, `RSI`, `DEMA`, `TEMA`, `WMA`, `ATR`, `ADX`, `CCI`, `ParkinsonVol`, `RogersSatchellVol`, `Bollinger`, `Aroon` | `period` 1 |
 | `KAMA` | `period`, `fast`, `slow` 1 |
 | `Slope` | `length` 1 |
 | `MACD` | `fast`, `slow`, `signal` 1 |

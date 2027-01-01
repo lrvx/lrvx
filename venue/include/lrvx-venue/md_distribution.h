@@ -230,7 +230,8 @@ class MdDistributionServer
       writer_ = std::make_shared<SessionWriter>(
           [fd](const uint8_t* p, size_t n)
           { return net::writeAll(fd, p, n); }, [fd]
-          { net::shutdownBoth(fd); }, server_.cfg_.queueCapacity, &writerCounters_);
+          { net::shutdownBoth(fd); },
+          DeliveryConfig{.queueCapacity = server_.cfg_.queueCapacity}, &writerCounters_);
     }
 
     ~Session() { writer_->stop(); }
