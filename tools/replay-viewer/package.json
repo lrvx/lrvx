@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "node --test test/lrvx.test.mjs",
+    "test": "node --test test/*.test.mjs",
     "preview": "vite preview"
   },
   "devDependencies": {

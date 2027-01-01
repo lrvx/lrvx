@@ -166,7 +166,7 @@ export async function parseLrvxrunDirectory(files: File[]): Promise<LrvxrunData>
   const data: LrvxrunData = { manifest, signals: [], orders: [], fills: [] };
   for (const segMeta of manifest.segments) {
     const file = files.find((f) => f.name === segMeta.name);
-    if (!file) continue;
+    if (!file) throw new Error(`segment ${segMeta.name} is listed in manifest.json but missing`);
     const buf = await file.arrayBuffer();
     const recs = parseRunSegment(buf, KIND_BY_NAME[segMeta.record_kind] ?? 0);
     for (const r of recs) {
