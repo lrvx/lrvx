@@ -443,6 +443,7 @@ for v in stream:
 | `Keltner` | `lrvx.Keltner(period, atr_period, multiplier)` | BarInput |
 | `Aroon` | `lrvx.Aroon(period)` | HighLowInput |
 | `Donchian` | `lrvx.Donchian(period)` | HighLowInput |
+| `Ichimoku` | `lrvx.Ichimoku(tenkan_period, kijun_period, senkou_b_period)` | HighLowInput |
 | `ParkinsonVol` | `lrvx.ParkinsonVol(period)` | HighLowInput |
 | `RogersSatchellVol` | `lrvx.RogersSatchellVol(period)` | OhlcInput |
 | `Correlation` | `lrvx.Correlation(period)` | PairInput |
