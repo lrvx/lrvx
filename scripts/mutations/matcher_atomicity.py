@@ -235,9 +235,9 @@ MUTATIONS: list[Mutation] = [
         name="modify-holds-before-existence",
         why="resolves the order's holds before even checking the order exists (openOrder)",
         file=ORDERS,
-        old="""  const std::optional<OpenOrder> was = openOrder(m.id);""",
+        old="""  const std::optional<OpenOrder> was = held             ? openOrder(m.id)""",
         new="""  rejectHoldsFor(m.id);
-  const std::optional<OpenOrder> was = openOrder(m.id);""",
+  const std::optional<OpenOrder> was = held             ? openOrder(m.id)""",
         target=ATOM_TEST,
         test=None,  # no acceptance test names an unknown-id-with-holds case; run the whole binary
     ),
@@ -284,8 +284,8 @@ MUTATIONS: list[Mutation] = [
              "motivating case). No acceptance test builds that fully-held-out state: HeldMaker "
              "only holds 3 of 5, leaving 2 resting, so book_.find still succeeds either way"),
         file=ORDERS,
-        old="""  const std::optional<OpenOrder> was = openOrder(m.id);""",
-        new="""  const std::optional<OpenOrder> was = book_.find(m.id) != nullptr ? openOrder(m.id) : std::nullopt;""",
+        old="""  const std::optional<OpenOrder> was = held             ? openOrder(m.id)""",
+        new="""  const std::optional<OpenOrder> was = held && book_.find(m.id) != nullptr ? openOrder(m.id)""",
         target=ATOM_TEST,
         test=None,  # run the whole binary; no test builds a fully-held-out maker
     ),
@@ -686,8 +686,8 @@ MUTATIONS: list[Mutation] = [
              "UnknownOrder). The later book_.find guard hides it for a well-formed amend, which "
              "is why an ill-formed one has to be the test"),
         file=ORDERS,
-        old="""  const std::optional<OpenOrder> was = openOrder(m.id);""",
-        new="""  const std::optional<OpenOrder> was = openOrder(m.id).value_or(OpenOrder{});""",
+        old="""                                                        : std::nullopt;""",
+        new="""                                                        : std::optional<OpenOrder>{OpenOrder{}};""",
         target=ATOM_TEST,
         test="RejectAtomicity.AModifyForAnUnknownOrderIsRefusedAndTouchesNothing:"
              "RejectAtomicity.AModifyForACancelledOrderIsRefusedAsUnknown",

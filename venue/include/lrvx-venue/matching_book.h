@@ -180,7 +180,7 @@ class MatchingBook
       return std::nullopt;
     }
     const Loc loc = it->second;
-    const RestingOrder copy = *loc.pos;
+    std::optional<RestingOrder> order{*loc.pos};
 
     if (loc.side == Side::BUY)
     {
@@ -201,7 +201,7 @@ class MatchingBook
       }
     }
     index_.erase(it);
-    return copy;
+    return order;
   }
 
   // Enumerate every resting order in canonical book order: bids best-first,

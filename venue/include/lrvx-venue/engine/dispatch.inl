@@ -53,10 +53,13 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
   // open last-look holds is reported whole (engine::LastLook::onFill).
   emit_ = [this](const OutboundEvent& e)
   {
-    if (const auto* x = std::get_if<OrderExecuted>(&e); x != nullptr && hasHoldsFor(x->id))
+    if (!lastLook_.empty())
     {
-      publishTracked(lastLook_.onFill(*x));
-      return;
+      if (const auto* x = std::get_if<OrderExecuted>(&e); x != nullptr && hasHoldsFor(x->id))
+      {
+        publishTracked(lastLook_.onFill(*x));
+        return;
+      }
     }
     publishTracked(e);
   };
@@ -280,6 +283,7 @@ void MatchingEngine<Book>::submit(const InboundCommand& cmd, SeqNanos tsNs)
   {
     if (al->symbol == cfg_.id)
     {
+      ++termsVersion_;
       credit_.setAccountLimits(*al);  // sequenced -> journaled -> replayed
     }
   }
@@ -410,6 +414,7 @@ const SymbolConfig& MatchingEngine<Book>::config() const noexcept
 template <class Book>
 void MatchingEngine<Book>::applyRiskLimits(const SetRiskLimits& r) noexcept
 {
+  ++termsVersion_;
   if ((r.fields & RiskLimitField::RiskLuld) != 0)
   {
     cfg_.luldBps = r.luldBps;
@@ -475,6 +480,7 @@ void MatchingEngine<Book>::setTriggerRef(TriggerRef ref) noexcept
 template <class Book>
 void MatchingEngine<Book>::setPriceBand(Price minPrice, Price maxPrice) noexcept
 {
+  ++termsVersion_;
   cfg_.minPrice = minPrice;
   cfg_.maxPrice = maxPrice;
 }
@@ -482,6 +488,7 @@ void MatchingEngine<Book>::setPriceBand(Price minPrice, Price maxPrice) noexcept
 template <class Book>
 void MatchingEngine<Book>::setFatFinger(Quantity maxOrderQty, Volume maxOrderNotional) noexcept
 {
+  ++termsVersion_;
   cfg_.maxOrderQty = maxOrderQty;
   cfg_.maxOrderNotional = maxOrderNotional;
 }
@@ -501,6 +508,7 @@ void MatchingEngine<Book>::setMaxOpenOrders(uint32_t n) noexcept
 template <class Book>
 void MatchingEngine<Book>::setMaxIcebergPeaks(uint32_t n) noexcept
 {
+  ++termsVersion_;
   cfg_.maxIcebergPeaks = n;
 }
 
