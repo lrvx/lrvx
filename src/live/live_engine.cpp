@@ -15,9 +15,12 @@
 #include "lrvx/engine/event_dispatcher.h"
 #include "lrvx/util/eventing/event_bus.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -41,6 +44,8 @@ struct QueuedOrderEvent
   std::array<int64_t, 3> marketHead{-1, -1, -1};
   // The run those are sequences of: the next one counts from the start again.
   uint64_t run{0};
+  // Not an event: the owner has refused orders to hear of.
+  bool isWakeUp{false};
 };
 
 template <>
@@ -52,6 +57,22 @@ struct EventDispatcher<QueuedOrderEvent>
     sub.onQueuedOrderEvent(event);
   }
 };
+
+namespace
+{
+
+// On a thread that is telling a strategy of its refused orders.
+thread_local bool tellingRefused = false;
+
+struct Telling
+{
+  Telling() { tellingRefused = true; }
+  ~Telling() { tellingRefused = false; }
+  Telling(const Telling&) = delete;
+  Telling& operator=(const Telling&) = delete;
+};
+
+}  // namespace
 
 struct LiveEngine::Buses
 {
@@ -65,6 +86,15 @@ struct LiveEngine::Buses
     IStrategy* strategy;
     // The strategy's consumer index on every bus of this engine.
     uint32_t index;
+    // Not on the bus: a callback that has more orders refused than the bus
+    // holds would wait there for its own end.
+    HeldEvents<QueuedOrderEvent> refused{};
+    std::atomic<bool> isWoken{false};
+
+    OrderEventConsumer(const LiveEngine* engine, IStrategy* strategy, uint32_t index)
+        : engine(engine), strategy(strategy), index(index)
+    {
+    }
 
     void onQueuedOrderEvent(const QueuedOrderEvent& queued)
     {
@@ -72,6 +102,19 @@ struct LiveEngine::Buses
       {
         return;
       }
+      if (!queued.isWakeUp)
+      {
+        hand(queued);
+        return;
+      }
+      isWoken = false;
+      const Telling scope;
+      refused.handOver([this](const QueuedOrderEvent& held)
+                       { hand(held); });
+    }
+
+    void hand(const QueuedOrderEvent& queued)
+    {
       // Reported while the run before this one was ending: the market data it
       // came after went with that run.
       if (queued.run == engine->_buses->run.load())
@@ -100,6 +143,51 @@ struct LiveEngine::Buses
   OrderEventBus orders;
 
   std::atomic<uint64_t> run{0};
+  // Some strategy has refused orders to hear of and was not woken.
+  std::atomic<bool> refusedWait{false};
+
+  QueuedOrderEvent queue(const OrderEvent& event, std::optional<SubscriberId> owner) const
+  {
+    // The run before the sequences: when the engine is started again in
+    // between, they must not pass for those of the new run.
+    const uint64_t now = run.load();
+    return {.event = event,
+            .owner = owner,
+            .marketHead = {trades.claimedThrough(), books.claimedThrough(), bars.claimedThrough()},
+            .run = now};
+  }
+
+  // Never waits for room on the bus: the next event wakes the strategy then.
+  void wake(OrderEventConsumer& consumer)
+  {
+    if (consumer.isWoken.exchange(true))
+    {
+      return;
+    }
+    QueuedOrderEvent wakeUp;
+    wakeUp.owner = consumer.strategy->id();
+    wakeUp.isWakeUp = true;
+    if (orders.tryPublish(std::move(wakeUp), std::chrono::microseconds{0}).second < 0)
+    {
+      consumer.isWoken = false;
+      refusedWait = true;
+    }
+  }
+
+  void wakeWhoWaits()
+  {
+    if (!refusedWait.load() || !refusedWait.exchange(false))
+    {
+      return;
+    }
+    for (const auto& consumer : orderConsumers)
+    {
+      if (!consumer->refused.empty())
+      {
+        wake(*consumer);
+      }
+    }
+  }
 
   // Holds an order event back until consumer `index` has been handed the
   // market data published before the event was reported. A consumer that failed
@@ -154,7 +242,7 @@ void LiveEngine::addStrategy(IStrategy& strategy, SignalPath::Observer onSignal)
   _buses->books.subscribe(&strategy);
   _buses->bars.subscribe(&strategy);
   _buses->orderConsumers.push_back(std::make_unique<Buses::OrderEventConsumer>(
-      Buses::OrderEventConsumer{this, &strategy, index}));
+      this, &strategy, index));
   // Parked: order events are rare next to market data, and a fourth spinning
   // consumer per strategy would cost more than their wake-up.
   _buses->orders.subscribeStatic(_buses->orderConsumers.back().get(), true,
@@ -172,11 +260,22 @@ void LiveEngine::startFeed()
 
 // Once the consumer threads are gone, order events run on the threads that
 // report them.
-void LiveEngine::stopFeed() { _buses->stop(); }
+void LiveEngine::stopFeed()
+{
+  _buses->stop();
+  _buses->refusedWait = false;
+  for (const auto& consumer : _buses->orderConsumers)
+  {
+    consumer->isWoken = false;
+    consumer->refused.handOver([this](const QueuedOrderEvent& held)
+                               { holdRefused(held.event); });
+  }
+}
 
 void LiveEngine::publishTrade(const TradeEvent& event)
 {
   _buses->trades.publish(event);
+  _buses->wakeWhoWaits();
   if (const auto recorder = _recorder.get())
   {
     recorder->onTrade(event);
@@ -186,6 +285,7 @@ void LiveEngine::publishTrade(const TradeEvent& event)
 void LiveEngine::publishBar(const BarEvent& event)
 {
   _buses->bars.publish(event);
+  _buses->wakeWhoWaits();
 }
 
 std::optional<pool::Handle<BookUpdateEvent>> LiveEngine::acquireBook()
@@ -222,27 +322,50 @@ void LiveEngine::publishBook(pool::Handle<BookUpdateEvent> event)
     recorder->onBookUpdate(*event);
   }
   _buses->books.publish(std::move(event));
+  _buses->wakeWhoWaits();
 }
 
 void LiveEngine::reportOrderEvent(const OrderEvent& event)
 {
   // On the calling thread, so that a Modify emitted from now on is judged
   // against what is left.
-  signals().orders().countFill(event.order.id, event.fillQty);
+  if (!event.isOfEarlierOrder)
+  {
+    signals().orders().countFill(event.order.id, event.fillQty);
+  }
 
-  // Before the sequences: when the engine is started again in between, they
-  // must not pass for those of the new run.
-  const uint64_t run = _buses->run.load();
-  QueuedOrderEvent queued{.event = event,
-                          .owner = ownerOf(event.order.id),
-                          .marketHead = {_buses->trades.claimedThrough(),
-                                         _buses->books.claimedThrough(),
-                                         _buses->bars.claimedThrough()},
-                          .run = run};
   // Not running: there is no consumer thread to hand it to.
-  if (_buses->orders.publish(std::move(queued)) < 0)
+  if (_buses->orders.publish(_buses->queue(event, ownerOf(event.order.id))) < 0)
   {
     deliver(event);
+    return;
+  }
+  _buses->wakeWhoWaits();
+}
+
+void LiveEngine::report(const OrderEvent& event)
+{
+  const std::optional<SubscriberId> owner = ownerOf(event.order.id);
+  const auto consumer =
+      std::find_if(_buses->orderConsumers.begin(), _buses->orderConsumers.end(),
+                   [&owner](const auto& each)
+                   { return each->strategy->id() == owner; });
+  if (!_buses->orders.running() || consumer == _buses->orderConsumers.end())
+  {
+    reportOrderEvent(event);
+    return;
+  }
+  (*consumer)->refused.add(_buses->queue(event, owner));
+  // What it was refused in answer to a refusal waits for the next event, as on
+  // the runner: a strategy that sends every refused order again would keep the
+  // thread busy for good.
+  if (tellingRefused)
+  {
+    _buses->refusedWait = true;
+  }
+  else
+  {
+    _buses->wake(**consumer);
   }
 }
 

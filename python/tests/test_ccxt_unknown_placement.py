@@ -296,6 +296,12 @@ def cancel_not_sent(order):
     return (BTC, f"ValueError: CANCEL: no ccxt order id tracked for lrvx order_id={order}")
 
 
+def not_looked_for(order):
+    return (BTC, f"RuntimeError: it is not known whether order {order} was placed "
+                 f"({TIMED_OUT[1]}), and the broker has stopped and does not look for it: "
+                 "it may be live")
+
+
 # ── the order is there, only the answer is lost ──────────────────────
 
 
@@ -706,10 +712,11 @@ def test_the_finished_orders_are_asked_for_in_the_best_way_there_is(has, asked):
     x = ListingExchange(BTC, lists=("fetchOpenOrders", *has))
 
     async def script(s):
-        await s.lose("the order")
+        order = await s.lose("the order")
         await s.at(1)
         assert [name for name, *_ in x.listed] == ["fetchOpenOrders", *asked]
         await s.end("stop")
+        assert s.problems() == [not_looked_for(order)]
 
     play(script, "mexc", x)
 
@@ -1447,7 +1454,10 @@ def test_a_cancel_goes_out_once_when_the_order_is_found(exchange_id, cancel):
         order = await s.lose("the answer")
         await s.at(0.5)
         await s.act(lambda s: cancel(s, order))
-        assert x.sent("cancel") == []
+        # cancel_all_orders() asks for the open orders, and there its name shows
+        # whose it is.
+        at_once = exchange_id == "binance" and cancel is not CANCELS["cancel_order"]
+        assert x.sent("cancel") == ([("100", BTC)] if at_once else [])
         await s.at(1)
         assert x.sent("cancel") == [("100", BTC)]
         assert s.news() == [(order, "ACCEPTED"), (order, "CANCELED")]
@@ -2716,13 +2726,14 @@ def test_the_search_ends_with_the_broker(exchange_id, how, busy):
     x = ListingExchange(BTC)
 
     async def script(s):
-        await s.lose("the order")
+        order = await s.lose("the order")
         if busy:
             x.hold = {"list"}
         await s.at(1.5)
         assert bool(x.held("list")) == busy
         await s.end(how)
         assert s.news() == [], "nobody has found out anything"
+        assert s.problems() == [not_looked_for(order)]
 
     play(script, exchange_id, x)
 
@@ -2737,7 +2748,7 @@ def test_a_cancel_that_waits_for_the_search_is_told_of_when_the_broker_stops(exc
         await s.act(lambda s: s.cancel_order(order))
         await s.at(2)
         await s.end(how)
-        assert s.problems() == [cancel_not_sent(order)]
+        assert s.problems() == [not_looked_for(order), cancel_not_sent(order)]
 
     play(script, exchange_id, x)
 
@@ -2750,15 +2761,15 @@ def test_an_answer_that_is_lost_after_the_stop_starts_no_search(exchange_id, how
     x.loses = "the answer"
 
     async def script(s):
-        await s.buy()
+        order = await s.buy()
         if how == "cancel run":
             s.run.cancel()
         else:
-            await getattr(s.broker, how)()
+            asyncio.ensure_future(getattr(s.broker, how)())
         await s.quiet()
         x.release("create")
         await s.quiet()
-        assert s.problems() == [TIMED_OUT]
+        assert s.problems() == [TIMED_OUT, not_looked_for(order)]
         await s.end(how)
         assert x.listed == []
 
@@ -2777,7 +2788,7 @@ def test_an_answer_that_is_lost_at_the_moment_of_the_stop_leaves_nothing_behind(
         await s.act(lambda s: s.cancel_order(order))
         x.release("create")
         await s.end(how)
-        assert s.problems() == [TIMED_OUT, cancel_not_sent(order)]
+        assert s.problems() == [TIMED_OUT, not_looked_for(order), cancel_not_sent(order)]
         assert x.listed == []
 
     play(script, exchange_id, x)
@@ -2811,7 +2822,7 @@ def test_an_answer_that_is_lost_while_the_broker_stops_leaves_nothing_behind(exc
         assert s.problems() == [TIMED_OUT]
         x.release("leave")
         await stopping
-        assert s.problems() == [cancel_not_sent(order)]
+        assert s.problems() == [not_looked_for(order), cancel_not_sent(order)]
         await s.end("stop")
         assert x.listed == []
 

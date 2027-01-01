@@ -66,6 +66,11 @@ The viewer reads:
 
 For `.lrvxrun`, the viewer reads the [v1.0 directory layout](../spec/lrvxrun.md) with `manifest.json` plus per-kind segment files (`signals-NNN.bin`, `orders-NNN.bin`, `fills-NNN.bin`).
 
+### Missing and cut-off segments
+
+- **A missing segment.** When `manifest.json` names a segment that is not in the folder, the folder is not loaded and the status line names the missing file. This goes for `.lrvx` and for `.lrvxrun`. Other folders of the same drop still load.
+- **A cut-off segment.** When a tape segment ends in the middle of a frame or of a compressed block, for example after a crash of the recorder, the viewer shows everything before the cut, the way the library reads it.
+
 ## Performance budget
 
 Target: load a one-hour BTCUSDT tape (~50K trades) in under three seconds on an M-class macbook, scrub at 60fps. The MVP uses straightforward array filtering on every cursor change; profile and add binary-search indices when a real workload exposes a slowdown.
@@ -77,7 +82,7 @@ A capture with no book frames (the default `lrvx tape record` shape today) shows
 - No backend, no auth, no live data. Open captured runs only.
 - One run at a time. Multiple tapes are merged into a single synthetic stream rather than shown side by side; the SPA has no multi-venue legend or per-venue book chart, so each merged tape's symbols appear as distinct global ids on one chart.
 - The order-book view limits to the top fifteen levels per side.
-- Equity is a simple cash + last-price-marked-position computation. Realistic backtest equity (with mark-to-market on the tape clock) belongs in the backtest reports, not here.
+- Equity is a simple cash + last-price-marked-position computation: each symbol is valued at the price of its own last fill. Realistic backtest equity (with mark-to-market on the tape clock) belongs in the backtest reports, not here.
 - Price-chart interactivity is hover-tooltip plus click-to-seek only. No zoom, no pan, no drag-select range. Add as follow-ups if a real workload demands them.
 
 ## See also

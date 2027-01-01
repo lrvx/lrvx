@@ -105,7 +105,6 @@ class PlainQueue
   {
     drop(id);
     resize(level, levelQty);
-    _shown[level] = levelQty;
     _line.push_back({.id = id,
                      .level = level,
                      .quantity = quantity,
@@ -140,10 +139,16 @@ class PlainQueue
     }
     else if (_policy == HiddenOrderPolicy::InferIfTradeExceedsVisible)
     {
-      const int64_t bid = _shown[levels[0]];
-      const int64_t ask = _shown[levels[1]];
-      const int64_t visible = bid > 0 && ask > 0 ? std::min(bid, ask) : std::max(bid, ask);
-      hidden = visible > 0 ? std::max<int64_t>(0, qty - visible) : 0;
+      const int64_t bid = shown(levels[0]);
+      const int64_t ask = shown(levels[1]);
+      const bool atBid = bid > 0 && (ask == 0 || bid <= ask);
+      const int64_t visible = atBid ? bid : ask;
+      int64_t all = visible;
+      for (const Entry& e : _line)
+      {
+        all += e.level == levels[atBid ? 0 : 1] ? e.remaining : 0;
+      }
+      hidden = visible > 0 && qty > all ? qty - visible : 0;
     }
     for (const LevelAt& level : levels)
     {
@@ -167,7 +172,6 @@ class PlainQueue
 
   void show(const LevelAt& level, int64_t levelQty, int64_t tsNs)
   {
-    _shown[level] = levelQty;
     if (levelQty < _market[level])
     {
       for (Entry& e : _line)
@@ -192,6 +196,14 @@ class PlainQueue
   }
 
  private:
+  // Only levels with an order of ours are followed.
+  int64_t shown(const LevelAt& level)
+  {
+    const bool followed = std::ranges::any_of(_line, [&](const Entry& e)
+                                              { return e.level == level; });
+    return followed ? _market[level] : 0;
+  }
+
   void takeOne(const LevelAt& level)
   {
     for (Entry& e : _line)
@@ -234,7 +246,6 @@ class PlainQueue
   double _shrinkFactor;
   std::vector<Entry> _line;
   std::map<LevelAt, int64_t> _market;
-  std::map<LevelAt, int64_t> _shown;
 };
 }  // namespace
 

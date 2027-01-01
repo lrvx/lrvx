@@ -70,6 +70,8 @@ class LiveEngine final : public LiveHost
  private:
   void startFeed() override;
   void stopFeed() override;
+  bool reportsOnItsThreads() const override { return true; }
+  void report(const OrderEvent& event) override;
 
   struct Buses;
   std::unique_ptr<Buses> _buses;

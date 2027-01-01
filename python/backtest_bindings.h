@@ -154,6 +154,14 @@ inline SlippageProfile makePyProfile(const char* where, const std::string& model
   return p;
 }
 
+inline SlippageProfile makeFinitePyProfile(const char* where, const std::string& model,
+                                           int32_t ticks, double tick_size, double bps,
+                                           double impact)
+{
+  requireFinite(where, {{"tick_size", tick_size}, {"bps", bps}, {"impact_coeff", impact}});
+  return makePyProfile(where, model, ticks, tick_size, bps, impact);
+}
+
 // Wraps SimulatedExecutor + SimulatedClock for standalone use
 class PySimulatedExecutor
 {
@@ -174,6 +182,10 @@ class PySimulatedExecutor
                    double trigger = 0.0, double trailingOffset = 0.0,
                    int32_t trailingBps = 0)
   {
+    requireFinite("submit_order", {{"price", price},
+                                   {"quantity", qty},
+                                   {"trigger", trigger},
+                                   {"trailing_offset", trailingOffset}});
     Order order;
     order.id = id;
     order.side = parseSide(sideStr);
@@ -235,6 +247,7 @@ class PySimulatedExecutor
   //               left as it was.
   std::string modifyOrder(uint64_t id, double newPrice, double newQty, uint32_t symbol)
   {
+    requireFinite("modify_order", {{"new_price", newPrice}, {"new_quantity", newQty}});
     Order order{.id = id, .symbol = symbol};
     if (const std::optional<Order> requested = _executor.orderAsRequested(id))
     {
@@ -288,6 +301,10 @@ class PySimulatedExecutor
                      const std::string& stopSide, const std::string& stopType,
                      double stopTriggerPrice)
   {
+    requireFinite("submit_bracket", {{"entry_price", entryPrice},
+                                     {"quantity", quantity},
+                                     {"tp_price", tpPrice},
+                                     {"stop_trigger_price", stopTriggerPrice}});
     const OrderType entry = parseOrderType(entryType);
     if (entry == OrderType::TRAILING_STOP)
     {
@@ -340,6 +357,9 @@ class PySimulatedExecutor
   void submitIceberg(uint64_t id, const std::string& sideStr, double price,
                      double totalQty, double visibleQty, uint32_t symbol)
   {
+    requireFinite("submit_iceberg", {{"price", price},
+                                     {"total_quantity", totalQty},
+                                     {"visible_quantity", visibleQty}});
     Order o;
     o.id = id;
     o.side = parseSide(sideStr);
@@ -357,6 +377,7 @@ class PySimulatedExecutor
   }
   void setIcebergSizeRandomisationPct(double pct)
   {
+    requireFinite("set_iceberg_size_randomisation_pct", {{"pct", pct}});
     _executor.setIcebergSizeRandomisationPct(pct);
   }
   void setIcebergPriorityMode(const std::string& mode)
@@ -375,6 +396,7 @@ class PySimulatedExecutor
 
   void onBar(uint32_t symbol, double closePrice)
   {
+    requireFinite("on_bar", {{"close_price", closePrice}});
     _executor.onBar(symbol, Price::fromDouble(closePrice));
   }
 
@@ -385,6 +407,10 @@ class PySimulatedExecutor
   void onBarOhlc(uint32_t symbol, double openPrice, double highPrice, double lowPrice,
                  double closePrice)
   {
+    requireFinite("on_bar_ohlc", {{"open", openPrice},
+                                  {"high", highPrice},
+                                  {"low", lowPrice},
+                                  {"close", closePrice}});
     _executor.onBar(symbol, Price::fromDouble(openPrice), Price::fromDouble(highPrice),
                     Price::fromDouble(lowPrice), Price::fromDouble(closePrice));
   }
@@ -399,11 +425,13 @@ class PySimulatedExecutor
 
   void onTrade(uint32_t symbol, double price, bool isBuy)
   {
+    requireFinite("on_trade", {{"price", price}});
     _executor.onTrade(symbol, Price::fromDouble(price), isBuy);
   }
 
   void onTradeQty(uint32_t symbol, double price, double qty, bool isBuy)
   {
+    requireFinite("on_trade_qty", {{"price", price}, {"quantity", qty}});
     _executor.onTrade(symbol, Price::fromDouble(price), Quantity::fromDouble(qty), isBuy);
   }
 
@@ -411,12 +439,17 @@ class PySimulatedExecutor
   void onBestLevels(uint32_t symbol, double bidPrice, double bidQty, double askPrice,
                     double askQty)
   {
+    requireFinite("on_best_levels", {{"bid_price", bidPrice},
+                                     {"bid_qty", bidQty},
+                                     {"ask_price", askPrice},
+                                     {"ask_qty", askQty}});
     onTopOfBook(symbol, std::make_pair(bidPrice, bidQty), std::make_pair(askPrice, askQty));
   }
 
   void onTopOfBook(uint32_t symbol, const std::optional<std::pair<double, double>>& bid,
                    const std::optional<std::pair<double, double>>& ask)
   {
+    requireFiniteTouch("on_top_of_book", bid, ask);
     std::pmr::monotonic_buffer_resource pool(256);
     std::pmr::vector<BookLevel> bids(&pool);
     std::pmr::vector<BookLevel> asks(&pool);
@@ -435,6 +468,7 @@ class PySimulatedExecutor
                       const std::vector<std::pair<double, double>>& bidLevels,
                       const std::vector<std::pair<double, double>>& askLevels)
   {
+    requireFiniteLevels("on_book_snapshot", bidLevels, askLevels);
     std::pmr::monotonic_buffer_resource pool(1024);
     std::pmr::vector<BookLevel> bids(&pool);
     std::pmr::vector<BookLevel> asks(&pool);
@@ -456,16 +490,16 @@ class PySimulatedExecutor
   void setDefaultSlippage(const std::string& model, int32_t ticks, double tick_size,
                           double bps, double impact)
   {
-    _executor.setDefaultSlippage(makePyProfile("SimulatedExecutor.set_default_slippage", model,
-                                               ticks, tick_size, bps, impact));
+    _executor.setDefaultSlippage(makeFinitePyProfile("SimulatedExecutor.set_default_slippage",
+                                                     model, ticks, tick_size, bps, impact));
   }
 
   void setSymbolSlippage(uint32_t symbol, const std::string& model, int32_t ticks,
                          double tick_size, double bps, double impact)
   {
     _executor.setSymbolSlippage(symbol,
-                                makePyProfile("SimulatedExecutor.set_symbol_slippage", model,
-                                              ticks, tick_size, bps, impact));
+                                makeFinitePyProfile("SimulatedExecutor.set_symbol_slippage", model,
+                                                    ticks, tick_size, bps, impact));
   }
 
   void setQueueModel(const std::string& model, uint32_t depth)

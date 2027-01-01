@@ -16,8 +16,10 @@
 #include "lrvx/execution/events/order_event.h"
 #include "lrvx/execution/order_tracker.h"
 #include "lrvx/position/abstract_position_manager.h"
+#include "lrvx/position/average_cost.h"
 #include "lrvx/strategy/abstract_signal_handler.h"
 #include "lrvx/strategy/abstract_strategy.h"
+#include "lrvx/strategy/own_orders.h"
 #include "lrvx/strategy/signal.h"
 #include "lrvx/strategy/symbol_context.h"
 #include "lrvx/strategy/symbol_state_map.h"
@@ -277,8 +279,32 @@ class Strategy : public IStrategy
     onSymbolBar(c, ev);
   }
 
+  void onPositionSet(SymbolId sym, std::optional<Price> entry) override
+  {
+    if (!isSubscribed(sym))
+    {
+      return;
+    }
+    std::lock_guard<SymbolLock> owned(lockFor(sym));
+    auto& c = contextFor(sym);
+    if (!entry)
+    {
+      entry = c.entryPrice;
+    }
+    refreshPosition(c, sym);
+    if (entry && !c.position.isZero())
+    {
+      c.entryPrice = entry;
+    }
+  }
+
   void onOrderEvent(const OrderEvent& ev) override
   {
+    if (_orderTracker == nullptr)
+    {
+      // Before the hooks, so that one reads the status its event has just set.
+      _ownOrders.note(ev);
+    }
     SymbolId sym = ev.order.symbol;
     if (!isSubscribed(sym))
     {
@@ -366,14 +392,17 @@ class Strategy : public IStrategy
 
   Quantity position() const { return position(_symbols[0]); }
 
+  // As the strategy's own order events left it, or as the attached tracker has
+  // it. nullopt before the first event of the order, and once
+  // OwnOrders::kFinishedKept other orders have ended after it.
   std::optional<OrderEventStatus> getOrderStatus(OrderId orderId) const
   {
-    return _orderTracker ? _orderTracker->getStatus(orderId) : std::nullopt;
+    return _orderTracker ? _orderTracker->getStatus(orderId) : _ownOrders.getStatus(orderId);
   }
 
   std::optional<OrderState> getOrder(OrderId orderId) const
   {
-    return _orderTracker ? _orderTracker->get(orderId) : std::nullopt;
+    return _orderTracker ? _orderTracker->get(orderId) : _ownOrders.get(orderId);
   }
 
  public:
@@ -451,10 +480,11 @@ class Strategy : public IStrategy
   }
 
   // Forgets what the strategy has seen of the market: the book, touch, last
-  // trade, entry price and bar count of every symbol, and the closed bars. The
-  // subscriptions, the attached managers and the order numbering stay. A
-  // BacktestRunner calls it before each run, so that a second run does not
-  // start with the quotes the first one ended on.
+  // trade, entry price and bar count of every symbol, and the closed bars. What
+  // it has heard of its orders goes too. The subscriptions, the attached
+  // managers and the order numbering stay. A BacktestRunner calls it before
+  // each run, so that a second run does not start with the quotes the first one
+  // ended on.
   //
   // Does not wait for a hook that is running on another thread: that hook may
   // itself be waiting for the run that begins here. Its symbol keeps its state
@@ -481,6 +511,7 @@ class Strategy : public IStrategy
     {
       resetSlot(sym, slot);
     }
+    _ownOrders.clear();
   }
 
   // Signal emission
@@ -700,6 +731,12 @@ class Strategy : public IStrategy
       return;
     }
     seen = revision;
+    takeVenueTick(c, sym);
+  }
+
+  // Out of line: it is rare, and the room for a new book would slow down every event.
+  LRVX_NO_INLINE void takeVenueTick(SymbolContext& c, SymbolId sym)
+  {
     const auto tick = _venueTicks->tickFor(sym);
     if (tick && tick->raw() > 0 && tick->raw() != c.book.tickSize().raw())
     {
@@ -741,14 +778,14 @@ class Strategy : public IStrategy
   void followEntry(SymbolContext& c, SymbolId sym, const PositionSnapshot& snap,
                    const Price* fillPrice) noexcept
   {
-    int64_t& followed = slotFor(sym).followedPositionRaw;
-    const int64_t prev = followed;
+    SymbolSlot& slot = slotFor(sym);
+    const int64_t prev = slot.followedPositionRaw;
     const int64_t now = snap.position.raw();
     if (now == prev && (now == 0 || c.entryPrice))
     {
       return;
     }
-    followed = now;
+    slot.followedPositionRaw = now;
     if (now == 0)
     {
       c.entryPrice.reset();
@@ -760,30 +797,37 @@ class Strategy : public IStrategy
     {
       c.barsInPosition = 0;
       c.entryPrice = fillPrice ? std::optional<Price>(*fillPrice) : snap.avgEntryPrice;
+      slot.entryRest = 0;
       return;
     }
-    const int64_t prevAbs = prev > 0 ? prev : -prev;
-    const int64_t nowAbs = now > 0 ? now : -now;
-    if (nowAbs > prevAbs || !c.entryPrice)
+    resizeEntry(c, slot.entryRest, Quantity::fromRaw(prev > 0 ? prev : -prev),
+                Quantity::fromRaw(now > 0 ? now : -now), snap, fillPrice);
+  }
+
+  // The part of followEntry() for a position that grew or shrank. Apart from
+  // it, so that a bar or a trade that leaves the position alone does not pay
+  // for it.
+  LRVX_NO_INLINE static void resizeEntry(SymbolContext& c, int64_t& rest, Quantity before,
+                                         Quantity after, const PositionSnapshot& snap,
+                                         const Price* fillPrice) noexcept
+  {
+    if (!c.entryPrice || (after > before && !fillPrice))
     {
-      if (fillPrice && c.entryPrice && nowAbs > prevAbs)
-      {
-#if LRVX_HAS_NATIVE_INT128
-        const __int128_t cost = static_cast<__int128_t>(c.entryPrice->raw()) * prevAbs +
-                                static_cast<__int128_t>(fillPrice->raw()) * (nowAbs - prevAbs);
-        c.entryPrice = Price::fromRaw(static_cast<int64_t>(cost / nowAbs));
-#else
-        const long double cost =
-            static_cast<long double>(c.entryPrice->raw()) * prevAbs +
-            static_cast<long double>(fillPrice->raw()) * (nowAbs - prevAbs);
-        c.entryPrice = Price::fromRaw(static_cast<int64_t>(cost / nowAbs));
-#endif
-      }
-      else
-      {
-        c.entryPrice = snap.avgEntryPrice;
-      }
+      c.entryPrice = snap.avgEntryPrice;
+      rest = 0;
+      return;
     }
+    detail::AverageCost entry{*c.entryPrice, rest};
+    if (after > before)
+    {
+      entry.add(before, after - before, *fillPrice);
+      c.entryPrice = entry.price;
+    }
+    else
+    {
+      entry.reduce(before, before - after);
+    }
+    rest = entry.rest;
   }
 
   // Caller holds the symbol lock and has refreshed the position for a bar.
@@ -867,16 +911,9 @@ class Strategy : public IStrategy
         ++_depth;
         return;
       }
-      BusyBackoff backoff(BackoffMode::ADAPTIVE);
-      for (;;)
+      if (_held.exchange(true, std::memory_order_acquire)) [[unlikely]]
       {
-        bool expected = false;
-        if (_held.compare_exchange_weak(expected, true, std::memory_order_acquire,
-                                        std::memory_order_relaxed))
-        {
-          break;
-        }
-        backoff.pause();
+        wait();
       }
       _owner.store(me, std::memory_order_relaxed);
       _depth = 1;
@@ -912,6 +949,16 @@ class Strategy : public IStrategy
     }
 
    private:
+    LRVX_NO_INLINE void wait()
+    {
+      BusyBackoff backoff(BackoffMode::ADAPTIVE);
+      do
+      {
+        backoff.pause();
+      } while (_held.load(std::memory_order_relaxed) ||
+               _held.exchange(true, std::memory_order_acquire));
+    }
+
     // A non-lock-free atomic here would take a lock inside the fast path
     // that exists to avoid one, so fail the build rather than get slower
     // in silence.
@@ -977,6 +1024,9 @@ class Strategy : public IStrategy
     // The position SymbolContext::entryPrice and barsInPosition were last
     // brought up to (followEntry). Written under the lock only.
     int64_t followedPositionRaw{0};
+    // What the rounding of SymbolContext::entryPrice leaves out
+    // (detail::AverageCost). Written under the lock only.
+    int64_t entryRest{0};
   };
   static_assert(sizeof(SymbolSlot) == 64);
 
@@ -1041,6 +1091,7 @@ class Strategy : public IStrategy
   SubscriberId _id;
   ISignalHandler* _signalHandler{nullptr};
   OrderTracker* _orderTracker{nullptr};
+  OwnOrders _ownOrders;
   IPositionManager* _positionManager{nullptr};
   std::vector<SymbolId> _symbols;
   std::vector<SymbolInfo> _symbolInfos;

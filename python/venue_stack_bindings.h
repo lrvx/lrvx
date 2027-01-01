@@ -12,6 +12,9 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <string>
+
+#include "bindings_common.h"
 #include "lrvx/backtest/simulated_clock.h"
 #include "lrvx/backtest/venue_stack.h"
 
@@ -50,16 +53,26 @@ inline void bindVenueStack(py::module_& m)
                                "SimulatedExecutor() constructor remains for unit tests of "
                                "the executor itself; for backtests of real strategies "
                                "always go through a venue factory below.")
-      .def_static("binance_um_futures", &lrvx::VenueStack::binance_um_futures,
-                  py::arg("account_id"), py::arg("equity"))
-      .def_static("bybit_linear", &lrvx::VenueStack::bybit_linear,
-                  py::arg("account_id"), py::arg("equity"))
-      .def_static("okx_swap", &lrvx::VenueStack::okx_swap, py::arg("account_id"),
-                  py::arg("equity"))
-      .def_static("deribit", &lrvx::VenueStack::deribit, py::arg("account_id"),
-                  py::arg("equity"))
-      .def_static("from_venue", &lrvx::VenueStack::fromVenue, py::arg("name"),
-                  py::arg("account_id"), py::arg("equity"),
+      .def_static("binance_um_futures", [](uint64_t account_id, double equity)
+                  {
+                    requireFinite("VenueStack.binance_um_futures", {{"equity", equity}});
+                    return lrvx::VenueStack::binance_um_futures(account_id, equity); }, py::arg("account_id"), py::arg("equity"))
+      .def_static("bybit_linear", [](uint64_t account_id, double equity)
+                  {
+                    requireFinite("VenueStack.bybit_linear", {{"equity", equity}});
+                    return lrvx::VenueStack::bybit_linear(account_id, equity); }, py::arg("account_id"), py::arg("equity"))
+      .def_static("okx_swap", [](uint64_t account_id, double equity)
+                  {
+                    requireFinite("VenueStack.okx_swap", {{"equity", equity}});
+                    return lrvx::VenueStack::okx_swap(account_id, equity); }, py::arg("account_id"), py::arg("equity"))
+      .def_static("deribit", [](uint64_t account_id, double equity)
+                  {
+                    requireFinite("VenueStack.deribit", {{"equity", equity}});
+                    return lrvx::VenueStack::deribit(account_id, equity); }, py::arg("account_id"), py::arg("equity"))
+      .def_static("from_venue", [](const std::string& name, uint64_t account_id, double equity)
+                  {
+                    requireFinite("VenueStack.from_venue", {{"equity", equity}});
+                    return lrvx::VenueStack::fromVenue(name, account_id, equity); }, py::arg("name"), py::arg("account_id"), py::arg("equity"),
                   "Dispatcher by venue name. Accepts binance_um_futures, "
                   "bybit_linear, okx_swap, deribit (case-insensitive). "
                   "Returns an empty stack on unknown name; check via "
@@ -68,19 +81,13 @@ inline void bindVenueStack(py::module_& m)
       // each returned subsystem stays tied to the parent VenueStack's
       // lifetime (the stack owns them). The schedule of venue() is shared
       // instead: given to an executor, it lives as long as that executor.
-      .def("executor", &lrvx::VenueStack::executor,
-           py::return_value_policy::reference_internal)
-      .def("account", &lrvx::VenueStack::account,
-           py::return_value_policy::reference_internal)
-      .def("liquidation", &lrvx::VenueStack::liquidation,
-           py::return_value_policy::reference_internal)
-      .def("fees", &lrvx::VenueStack::fees,
-           py::return_value_policy::reference_internal)
-      .def("funding", &lrvx::VenueStack::funding,
-           py::return_value_policy::reference_internal)
+      .def("executor", &lrvx::VenueStack::executor, py::return_value_policy::reference_internal)
+      .def("account", &lrvx::VenueStack::account, py::return_value_policy::reference_internal)
+      .def("liquidation", &lrvx::VenueStack::liquidation, py::return_value_policy::reference_internal)
+      .def("fees", &lrvx::VenueStack::fees, py::return_value_policy::reference_internal)
+      .def("funding", &lrvx::VenueStack::funding, py::return_value_policy::reference_internal)
       .def("venue", &lrvx::VenueStack::sharedVenue)
-      .def("clock", &lrvx::VenueStack::clock,
-           py::return_value_policy::reference_internal)
+      .def("clock", &lrvx::VenueStack::clock, py::return_value_policy::reference_internal)
       .def("venue_name", &lrvx::VenueStack::venueName);
 }
 

@@ -306,6 +306,40 @@ def test_backtest_result_unmarked_symbol_uses_its_last_fill():
     assert r.open_positions()["mark_price"][0] == pytest.approx(104.0)
 
 
+# ── A cheap coin: the shown entry price is rounded, the cost is not ──
+
+
+@pytest.mark.parametrize("side, closing, sign", [("buy", "sell", 1), ("sell", "buy", -1)])
+def test_backtest_result_counts_the_whole_cost_of_a_cheap_coin(side, closing, sign):
+    r = lrvx.BacktestResult(initial_capital=CAPITAL, fee_rate=0.0)
+    r.record_fill(1, 1, side, 0.00001234, 1e6, T0)
+    for i in range(1000):
+        r.record_fill(2 + i, 1, side, 0.00001300, 1e6, T0 + (i + 1) * SEC)
+    # 1234 + 1000 * 1300 = 1001 * 1299 + 935, and they have cost 13012.34.
+    open_ = r.open_positions()
+    assert open_["entry_price"][0] == pytest.approx(0.00001299, abs=1e-12)
+    assert open_["unrealized_pnl"][0] == pytest.approx(sign * 0.66, abs=1e-9)
+
+    r.record_fill(2000, 1, closing, 0.00002000, 1001e6, T0 + 2000 * SEC)
+    assert r.trades()["entry_price_raw"][0] == 1299
+    assert r.trades()["pnl_raw"][0] == sign * 700_766_000_000
+    assert r.stats()["total_pnl"] == pytest.approx(sign * 7007.66, abs=1e-9)
+
+
+def test_backtest_result_parts_of_a_position_bring_what_one_close_brings():
+    def won(parts):
+        r = lrvx.BacktestResult(initial_capital=CAPITAL, fee_rate=0.0)
+        r.record_fill(1, 1, "buy", 0.00001234, 1e6, T0)
+        r.record_fill(2, 1, "buy", 0.00001300, 3e6, T0 + SEC)
+        for i, qty in enumerate(parts):
+            r.record_fill(3 + i, 1, "sell", 0.00001300, qty, T0 + (2 + i) * SEC)
+        return list(r.trades()["pnl_raw"])
+
+    # 52.00 - 51.34
+    assert won([4e6]) == [66_000_000]
+    assert won([2e6, 1e6, 1e6]) == [33_000_000, 16_500_000, 16_500_000]
+
+
 # ── The side of a closed trade is the side of its position ───────────
 
 

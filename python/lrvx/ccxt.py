@@ -64,12 +64,12 @@ What the broker does
   ``event`` is a ``lrvx.OrderEventData``; ``event.order_id`` is the id the
   emit returned, and ``ctx.position`` inside ``on_fill`` counts the fill.
   See "Order updates" below.
-- Before streams start, the broker calls ``fetch_balance()`` and
-  ``fetch_positions()``. For each open position on a registered symbol
-  it seeds the runner (``Runner.seed_position``), so the strategy reads
-  the position from ``ctx.position`` and ``self.position()`` and later
-  fills add to it, and it dispatches
-  ``strategy.on_initial_position(ccxt_sym, qty, avg_price)`` as before.
+- Before ``on_start`` of the strategies the broker calls
+  ``fetch_balance()`` and ``fetch_positions()``. For each open position
+  on a registered symbol it seeds the runner (``Runner.seed_position``),
+  so the strategy reads the position from ``ctx.position`` and
+  ``self.position()`` and later fills add to it. After ``on_start`` it
+  dispatches ``strategy.on_initial_position(ccxt_sym, qty, avg_price)``.
   The seed is signed (a short is negative; ``qty`` in the callback is
   what the exchange reports). A runner keeps a position per strategy, so
   the seed goes to the one attached strategy that trades the symbol;
@@ -110,7 +110,8 @@ and to the ``params`` of any of them:
 Signals about an order already placed:
 
   ``CANCEL``                  → ``cancel_order(ccxt_id, ccxt_sym)``
-  ``CANCEL_ALL``              → ``cancel_order`` for every tracked id on this symbol
+  ``CANCEL_ALL``              → ``cancel_order`` for every tracked id on this symbol, and for
+                                every other open order of it with ``cancel_all="account"``
   ``MODIFY``                  → ``edit_order(ccxt_id, ccxt_sym, type, side, new_qty, new_price)``
 
 The cancel of a stop, take-profit or trailing order that has not triggered
@@ -240,6 +241,7 @@ import time
 import warnings
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping, Optional, Union
 
@@ -489,6 +491,32 @@ _LIST_METHODS = {
 # No exchange shows fewer orders than this in one answer if it has more.
 _SMALLEST_PAGE = 20
 
+# How many orders that it has not placed the broker names in one message, and
+# how many pages of them it cancels at a time.
+_OTHERS_NAMED = 10
+_MOST_PAGES = 50
+
+# With these as its default type an exchange gives the balance of the account its
+# contracts are traded from.
+_CONTRACT_TYPES = ("swap", "future", "delivery", "option")
+
+# Exchanges where fetch_positions() without a symbol leaves out contracts that are
+# not margined in USDT, or those margined in the coin.
+_POSITIONS_LEFT_OUT = frozenset({
+    "binance", "bingx", "bitget", "bybit", "bybiteu", "bybitid", "gate", "gateeu", "htx", "phemex",
+    "xt",
+})
+
+# After a stop(), run() takes the account for right if it asks this many times,
+# this many seconds apart, and always gets another position than the strategies
+# hold. An exchange may tell of a fill in the position before the order has it,
+# or the other way round.
+_POSITIONS_COMPARED_TIMES = 6
+_POSITIONS_COMPARED_EVERY = 1.0
+
+# For how long a list may show an order after its cancel was answered, in seconds.
+_LIST_IS_LATE = 1.0
+
 # How much earlier than it was sent an order may have been created, in ms: the
 # clocks of the exchange and of this machine differ.
 _CLOCK_SKEW_MS = 10_000
@@ -549,6 +577,25 @@ def _ccxt_error_class(name: str) -> Optional[type]:
     return cls if isinstance(cls, type) else None
 
 
+def _plain(size: float) -> str:
+    return f"{Decimal(str(size)).normalize():f}"
+
+
+def _total_of(balance: Mapping[str, Any], coin: Optional[str]) -> float:
+    """What the account has of the coin, with what its open orders hold."""
+    of_coin = balance.get(coin) or {}
+    total = of_coin.get("total")
+    if total is None:
+        total = (of_coin.get("free") or 0.0) + (of_coin.get("used") or 0.0)
+    return float(total)
+
+
+def _signed_size(pos: Mapping[str, Any], qty: float) -> float:
+    """ccxt reports the size of a position in ``contracts`` and its direction in
+    ``side``; some exchanges sign the size instead."""
+    return -abs(qty) if str(pos.get("side") or "").lower() == "short" else qty
+
+
 def _is_network_error(exc: BaseException) -> bool:
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
         return True
@@ -580,6 +627,21 @@ def _is_placement_refusal(exc: BaseException) -> bool:
         isinstance(exc, (_PreSendValidationError, UnsupportedOrderType, _triggers.TriggerRefused))
         or _is_exchange_error(exc)
     )
+
+
+def _name_of_signal(sig: Any) -> str:
+    order_type = (getattr(sig, "order_type", "") or "").upper()
+    if order_type == "CANCEL_ALL":
+        return order_type
+    link = "of order" if order_type in _NON_PLACEMENT_ORDER_TYPES else "order"
+    return f"{order_type} {link} {int(getattr(sig, 'order_id', 0) or 0)}"
+
+
+def _only_reduces(sig: Any) -> bool:
+    """Whether what ``sig`` asks for cannot add to a position."""
+    order_type = (getattr(sig, "order_type", "") or "").upper()
+    return (order_type in ("CANCEL", "CANCEL_ALL", "CLOSE_POSITION")
+            or bool(getattr(sig, "reduce_only", False)))
 
 
 class _SignalAsModified:
@@ -861,6 +923,10 @@ _ORDERS_STREAM_BY_MARKET_TYPE = frozenset({"gate", "gateeu", "hitbtc", "htx", "x
 # How many orders the exchange is asked about at the same time.
 _ORDERS_ASKED_AT_ONCE = 5
 
+# Seconds between the first two questions about a market order that close()
+# waits for. Each pause after it is twice as long.
+_MARKET_ORDER_ASKED_AGAIN = 0.25
+
 # Exchanges that keep conditional orders apart, on which ccxt cancels one, and
 # asks about it, only with ``trigger`` in the params: on all their markets, on
 # the contracts alone, on spot alone. The others get no such parameter: ccxt
@@ -879,6 +945,29 @@ _CONDITIONAL_APART_ON_SPOT = frozenset({
 
 # Those of them that want ``trailing`` instead for a trailing stop.
 _TRAILING_APART = frozenset({"bitget", "htx", "myokx", "okx", "okxus", "xt"})
+
+# The lists of waiting conditional orders, where there is more than the one that
+# ccxt gives with ``trigger``: the ``params`` of each, and those that cancel an
+# order of it.
+_OKX_CONDITIONAL_LISTS = (
+    *(({"trigger": True, "ordType": kind}, {"trigger": True})
+      for kind in ("trigger", "conditional", "oco")),
+    ({"trailing": True}, {"trailing": True}),
+)
+_HTX_CONDITIONAL_LISTS = tuple(
+    ({kind: True}, {kind: True}) for kind in ("trigger", "stopLossTakeProfit", "trailing"))
+_CONDITIONAL_LISTS = dict.fromkeys(("myokx", "okx", "okxus"), _OKX_CONDITIONAL_LISTS)
+_CONDITIONAL_LISTS_ON_CONTRACTS = {
+    "bitget": (
+        ({"trigger": True}, {"trigger": True}),
+        ({"trigger": True, "planType": "profit_loss"}, {"trigger": True}),
+        ({"trailing": True}, {"trailing": True}),
+    ),
+    "blofin": (({"trigger": True}, {"trigger": True}), ({"tpsl": True}, {"tpsl": True})),
+    "dydx": (({"status": "UNTRIGGERED"}, {"trigger": True}),),
+    "htx": _HTX_CONDITIONAL_LISTS,
+    "xt": _HTX_CONDITIONAL_LISTS,
+}
 
 # Exchanges that list a stop loss and a take profit with the other conditional
 # orders, or with the ordinary ones where they keep none apart.
@@ -909,6 +998,16 @@ _TRIGGERED_KEEPS_ID = frozenset({
     "bybit", "bybiteu", "bybitid", "kucoin", "kucoinfutures",
 })
 _TRIGGERED_MAY_KEEP_ID_ON_SPOT = frozenset({"kucoin"})
+
+# Exchanges that take the size of an order on a derivative in contracts of ccxt's
+# ``contractSize``. Others have the field too and take coins all the same.
+_SIZES_IN_CONTRACTS = frozenset({
+    "binance", "binancecoinm", "bingx", "bitrue", "blofin", "coinbase",
+    "coinbaseinternational", "gate", "gateeu", "hashkey", "htx", "krakenfutures", "kucoin",
+    "kucoinfutures", "mexc", "myokx", "okx", "okxus", "phemex", "poloniex", "xt",
+})
+# Those that take it in the quote currency where the margin is the coin itself.
+_INVERSE_SIZES_IN_QUOTE = frozenset({"bybit", "bybiteu", "bybitid", "deribit"})
 
 # What KuCoin says only of an ordinary order, on the stream and in an answer.
 _ORDINARY_ORDER_FIELDS = ("filledSize", "dealSize")
@@ -992,6 +1091,23 @@ class CcxtBroker:
         When a placement fails and the order may have been placed all the
         same, the broker lists the orders of the symbol to find it: once after
         each of these pauses, in seconds, one following another.
+    close_timeout
+        Seconds ``close()`` waits for the exchange to answer what the
+        strategies have sent, ``on_stop`` included, before it closes the
+        connection. What has no answer by then is named in ``on_error``.
+    cancel_all
+        Which orders ``cancel_all_orders()`` of a strategy cancels. ``"own"``:
+        those this broker has placed since it was created or last closed. If the
+        symbol has others open, left by an earlier run for example, a warning
+        names them, once for each symbol in a ``run()``. ``"account"``: every
+        open order of the symbol on the account, whoever has placed it, stops
+        included.
+    spot_position
+        What the strategy holds of a spot symbol when it starts.
+        ``"balance"``: the coins of it on the account, those that open orders
+        hold included, entered at the last price. ``"zero"``: nothing. When
+        ``None``, nothing as well, and a warning names the coins that the
+        account has.
     on_error
         Callable ``(context_str, exception) -> None`` for stream and
         order errors. ``context_str`` is the ccxt symbol or a short
@@ -1013,6 +1129,9 @@ class CcxtBroker:
     retry_multiplier: float = 2.0
     orders_check_delay: float = 5.0
     placement_search_delays: Iterable[float] = (1.0, 2.0, 4.0, 8.0, 15.0)
+    close_timeout: float = 10.0
+    cancel_all: str = "own"
+    spot_position: Optional[str] = None
 
     on_error: Optional[Callable[[str, BaseException], None]] = None
     exchange: Any = None
@@ -1072,6 +1191,8 @@ class CcxtBroker:
     _signing_in: Any = field(default_factory=asyncio.Lock, init=False, repr=False)
     _asking_account: Any = field(default_factory=asyncio.Lock, init=False, repr=False)
     _warned_no_fetch_order: bool = field(default=False, init=False, repr=False)
+    # The ccxt symbols whose other open orders have been asked for since run().
+    _others_asked: set = field(default_factory=set, init=False, repr=False)
     # Order types whose placement did not call _track_order, already warned of.
     _warned_untracked: set = field(default_factory=set, init=False, repr=False)
     _warned_post_only_lost: bool = field(default=False, init=False, repr=False)
@@ -1083,6 +1204,16 @@ class CcxtBroker:
     # Bound four-argument on_order_update methods (see "Compatibility").
     _legacy_order_updates: list = field(default_factory=list, init=False, repr=False)
     _tasks: list = field(default_factory=list, init=False, repr=False)
+    # What the run() that is going on is known by, or None.
+    _run_now: Any = field(default=None, init=False, repr=False)
+    # The tasks that send something the exchange has not answered yet. The event
+    # loop itself holds its tasks weakly.
+    _sending: set = field(default_factory=set, init=False, repr=False)
+    _closing: bool = field(default=False, init=False, repr=False)
+    _close_lock: Any = field(default_factory=asyncio.Lock, init=False, repr=False)
+    # Whether on_stop of the strategies has run since the last run().
+    _strategies_stopped: bool = field(default=False, init=False, repr=False)
+    _strategies_started: bool = field(default=False, init=False, repr=False)
     _loop: Optional[asyncio.AbstractEventLoop] = field(default=None, init=False, repr=False)
     _markets_loaded: bool = field(default=False, init=False, repr=False)
 
@@ -1096,6 +1227,13 @@ class CcxtBroker:
         self.placement_search_delays = tuple(self.placement_search_delays)
         if any(delay < 0 for delay in self.placement_search_delays):
             raise ValueError("placement_search_delays must be >= 0")
+        if not self.close_timeout >= 0:
+            raise ValueError("close_timeout must be >= 0")
+        if self.cancel_all not in ("own", "account"):
+            raise ValueError(f"cancel_all must be 'own' or 'account', got {self.cancel_all!r}")
+        if self.spot_position not in (None, "balance", "zero"):
+            raise ValueError(
+                f"spot_position must be 'balance', 'zero' or None, got {self.spot_position!r}")
         if self.retry_multiplier < 1.0:
             raise ValueError("retry_multiplier must be >= 1")
         if self.on_error is None:
@@ -1151,34 +1289,130 @@ class CcxtBroker:
                     self.on_error("sandbox", e)
 
     async def close(self) -> None:
-        """Cancel all stream tasks, stop the runner, close the exchange."""
-        await self.stop()
-        if self._runner is not None:
+        """Cancel all stream tasks, stop the strategies, and close the exchange
+        once it has answered what they have sent.
+
+        The orders and cancels of ``on_stop`` are sent like any other. They
+        and those already under way are waited for, at most ``close_timeout``
+        seconds, and their fills reach the strategy. What a strategy sends
+        after its ``on_stop``, in answer to such a fill, is sent only if it
+        cannot add to a position: a cancel, ``close_position()``, a
+        reduce-only order.
+        """
+        self._closing = True
+        self._use_running_loop()
+        async with self._close_lock:
+            try:
+                await self.stop()
+                await self._stop_strategies()
+            finally:
+                self._runner = None
+                await self._close_exchange()
+
+    async def _stop_strategies(self) -> None:
+        if self._runner is None:
+            return
+        try:
             try:
                 self._runner.stop()
             except BaseException as e:
                 if self.on_error:
                     self.on_error("runner.stop", e)
+            self._strategies_stopped = True
+            await self._finish_sending()
+        finally:
             self._runner = None
-        if self.exchange is not None:
-            close = getattr(self.exchange, "close", None)
-            if close is not None:
-                try:
-                    res = close()
-                    if asyncio.iscoroutine(res):
-                        await res
-                except BaseException as e:
-                    if self.on_error:
-                        self.on_error("exchange.close", e)
+
+    async def _close_exchange(self) -> None:
+        close = getattr(self.exchange, "close", None)
+        if close is None:
+            return
+        try:
+            res = close()
+            if asyncio.iscoroutine(res):
+                await res
+        except BaseException as e:
+            if self.on_error:
+                self.on_error("exchange.close", e)
+
+    async def _finish_sending(self) -> None:
+        """Wait for the answers of the exchange, and drop what has none when
+        ``close_timeout`` is over or ``close()`` is cancelled."""
+        try:
+            await asyncio.wait_for(self._wait_for_answers(), self.close_timeout)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            unanswered = list(self._sending)
+            for task in unanswered:
+                task.cancel()
+            await asyncio.gather(*unanswered, return_exceptions=True)
+            for ccxt_sym, ccxt_id in self._market_orders_not_ended():
+                self._tell(ccxt_sym, RuntimeError(
+                    f"market order {self._progress_of(ccxt_id).lrvx_id} (ccxt order {ccxt_id}) "
+                    "was placed, and the exchange has not told of its end before the broker "
+                    "closed: the position may differ from the account's"))
+
+    async def _wait_for_answers(self) -> None:
+        # What another thread has sent may be on its way to this one.
+        await asyncio.sleep(0)
+        pause = _MARKET_ORDER_ASKED_AGAIN
+        while True:
+            while self._sending:
+                await asyncio.wait(self._sending)
+            # The stream that would tell of the fills is closed.
+            orders = self._market_orders_not_ended()
+            fetch = self._fetch_order() if orders else None
+            if fetch is None:
+                return
+            await asyncio.gather(*(
+                self._ask(fetch, ccxt_sym, ccxt_id, early=True) for ccxt_sym, ccxt_id in orders))
+            if self._market_orders_not_ended():
+                await asyncio.sleep(pause)
+                pause *= 2
+
+    def _market_orders_not_ended(self) -> list:
+        """(ccxt symbol, ccxt id) of the market orders that are tracked."""
+        return [(ccxt_sym, ccxt_id) for ccxt_sym, ids in self._ccxt_orders_by_sym.items()
+                for ccxt_id in ids
+                if getattr(self._progress_of(ccxt_id), "order_type", None) == "market"]
 
     async def stop(self) -> None:
-        """Cancel all stream tasks. Idempotent. Does not close exchange."""
-        for t in self._tasks:
-            t.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
-        self._tasks.clear()
-        await self._close_orders_streams()
+        """Cancel all stream tasks, and ``run()`` ends. Idempotent. Does not
+        close the exchange and does not stop the strategies: their positions and
+        orders are kept, and another ``run()`` goes on with them."""
+        self._run_now = None
+        await self._end_tasks()
+
+    async def _end_tasks(self) -> None:
+        """Cancel the tasks and forget the orders streams, those included that a
+        signal has started meanwhile."""
+        run = self._run_now
+        while self._run_now is run:
+            tasks = set(self._tasks)
+            for stream in self._orders_streams:
+                tasks.update((stream.task, *stream.questions, *stream.searches))
+            if all(t.done() for t in tasks):
+                for t in tasks:
+                    # asyncio complains of an error that nobody has looked at.
+                    t.cancelled() or t.exception()
+                self._tasks.clear()
+                self._orders_streams.clear()
+                self._orders_stream_by_sym.clear()
+                return
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _use_running_loop(self) -> None:
+        """What belongs to an event loop is made anew for another one."""
+        loop = asyncio.get_running_loop()
+        if loop is not self._loop:
+            self._loop = loop
+            self._asking = asyncio.Semaphore(_ORDERS_ASKED_AT_ONCE)
+            self._signing_in = asyncio.Lock()
+            self._asking_account = asyncio.Lock()
+            self._close_lock = asyncio.Lock()
 
     # ── Symbol registration ──────────────────────────────────────────
 
@@ -1232,7 +1466,12 @@ class CcxtBroker:
         return sym
 
     def add_strategy(self, strategy: Any) -> None:
-        """Queue a strategy to attach when ``run()`` starts the runner."""
+        """Queue a strategy to attach when ``run()`` starts the runner.
+        ``RuntimeError`` once it has, until ``close()``."""
+        if self._runner is not None:
+            raise RuntimeError(
+                f"{type(strategy).__name__} was added after run() has started the strategies. Add "
+                "every strategy before run(), or call close() first")
         self._strategies.append(strategy)
         if _takes_legacy_order_update(strategy):
             warnings.warn(
@@ -1276,6 +1515,8 @@ class CcxtBroker:
         directory it records to would mix the two.
         """
         self._market_data_recorder = recorder
+        if recorder is None and self._runner is not None:
+            self._runner.set_market_data_recorder(None)
         # Skip if the hook lacks an `add_symbol`
         # method (e.g. a user-defined `MarketDataRecorderHook`
         # subclass that doesn't speak the BinaryLogRecorderHook
@@ -1302,7 +1543,7 @@ class CcxtBroker:
         book_depth: int | None = None,
         reconcile: bool = True,
     ) -> None:
-        """Start the runner, dispatch positions, spawn streams, await.
+        """Fetch positions, start the runner, spawn streams, await.
 
         ``streams`` may include ``"trades"``, ``"book"``, ``"bbo"``,
         and ``"orders"``. ``"bbo"`` runs ``watch_bids_asks`` next to
@@ -1312,8 +1553,15 @@ class CcxtBroker:
         ``"orders"`` starts the ``watch_orders`` tasks that hear of every
         registered symbol: a single one where ccxt aggregates updates
         across symbols, else one per symbol or per market type.
-        Returns when every task is cancelled (typically via ``Ctrl+C``
-        or an outer ``async with`` exit).
+        Goes on until it is cancelled (typically via ``Ctrl+C``), ``stop()``
+        or ``close()`` is called, or a task fails; the other tasks end with it.
+
+        After a ``stop()`` or a ``run()`` that has ended, another ``run()`` goes
+        on with the same runner: the strategies keep their positions and orders,
+        and neither ``on_start`` nor ``on_initial_position`` is called again.
+        With ``reconcile`` it first asks the exchange about the orders and the
+        positions, and the account is right where a strategy holds something
+        else. After ``close()`` everything starts anew.
         """
         await self._ensure_exchange()
         valid = {"trades", "book", "bbo", "orders"}
@@ -1327,26 +1575,90 @@ class CcxtBroker:
                 "no symbols registered — call await broker.add_symbol(...) first"
             )
 
+        if self._run_now is not None or self._close_lock.locked():
+            raise RuntimeError(
+                "run() was called before the last run() or close() has ended. After cancelling the "
+                "task of a run(), await it, or call stop()")
+
         if book_depth is None:
             book_depth = _BOOK_DEPTH_OVERRIDE.get(self._table_name)
 
+        if self._strategies:
+            self._warn_quantity_units()
+
+        self._use_running_loop()
+        run = self._run_now = object()
+        try:
+            await self._end_tasks()
+            self._go_on_with(run)
+            await self._start_runner(reconcile, run)
+            self._start_streams(streams, book_depth)
+            await asyncio.gather(*self._tasks)
+        except BaseException:
+            if self._run_now is run:
+                await self.stop()
+            raise
+        finally:
+            if self._run_now is run:
+                self._run_now = None
+
+    def _go_on_with(self, run: object) -> None:
+        """End a ``run()`` that ``stop()`` or ``close()`` has ended meanwhile."""
+        if self._run_now is not run:
+            raise asyncio.CancelledError
+
+    async def _start_runner(self, reconcile: bool, run: object) -> None:
+        """Start the strategies with the positions of the account, or let those
+        that have been started go on."""
+        if self._runner is not None and not self._strategies_started:
+            # The last run() may have failed when only some of them were.
+            self._tasks.append(asyncio.create_task(
+                self._stop_strategies(), name="ccxt-stop-strategies"))
+            await self._tasks[-1]
+            self._go_on_with(run)
+        if self._strategies_stopped:
+            self._forget_orders()
+        self._closing = self._strategies_stopped = False
+        self._others_asked.clear()
+
+        # Before on_start, which may place orders: a fill of theirs would
+        # otherwise be both in the position of the account and reported.
+        positions: list = []
+        if reconcile:
+            goes_on = self._runner is not None
+            # One of the tasks that stop() cancels.
+            self._tasks.append(asyncio.create_task(
+                self._correct_positions() if goes_on else self._fetch_positions(),
+                name="ccxt-positions"))
+            answer = await self._tasks[-1]
+            positions = [] if goes_on else answer[0]
+        self._go_on_with(run)
+        if self._runner is not None:
+            if self._market_data_recorder is not None:
+                self._runner.set_market_data_recorder(self._market_data_recorder)
+            return
+        for ccxt_sym, legs in self._two_legs(positions).items():
+            raise RuntimeError(
+                f"{self.exchange_id} has both {legs} in {ccxt_sym}. A strategy has one position in "
+                "a symbol, and its orders do not say which of the two they are for. Close one of "
+                "them and turn off the hedge mode of the account, or start with "
+                "run(reconcile=False), where the position of the strategy is 0 at the start")
+
         import lrvx
+        self._strategies_started = False
         self._runner = lrvx.Runner(self._registry, on_signal=self._on_signal)
         for strat in self._strategies:
             self._runner.add_strategy(strat)
         if self._market_data_recorder is not None:
             self._runner.set_market_data_recorder(self._market_data_recorder)
+        for ccxt_sym, pos, qty, avg in positions:
+            self._seed_position(ccxt_sym, pos, qty, avg)
         self._runner.start()
+        self._strategies_started = True
+        for ccxt_sym, _, qty, avg in positions:
+            self._tell_initial_position(ccxt_sym, qty, avg)
 
-        self._loop = asyncio.get_running_loop()
-        # Both belong to the event loop they were used in.
-        self._asking = asyncio.Semaphore(_ORDERS_ASKED_AT_ONCE)
-        self._signing_in = asyncio.Lock()
-        self._asking_account = asyncio.Lock()
-
-        if reconcile:
-            await self._reconcile_positions()
-
+    def _start_streams(self, streams: Iterable[str], book_depth: Optional[int]) -> None:
         if "trades" in streams:
             for ccxt_sym, lrvx_sym in self._ccxt_to_sym.items():
                 self._tasks.append(asyncio.create_task(
@@ -1368,13 +1680,22 @@ class CcxtBroker:
         if "orders" in streams:
             for ccxt_sym in self._ccxt_to_sym:
                 self._ensure_orders_stream(ccxt_sym)
+        # Orders of the runs before may still be filled.
+        for ccxt_sym, ccxt_id in self._orders_not_ended(lambda *_: True):
+            self._ensure_orders_stream(ccxt_sym)
+            if getattr(self._progress_of(ccxt_id), "condition", None) is not None:
+                self._ensure_orders_stream(ccxt_sym, conditional=True)
+        for placement in self._lost_placements():
+            self._ensure_orders_stream(placement.symbol)
 
-        try:
-            await asyncio.gather(*self._tasks)
-        except asyncio.CancelledError:
-            for t in self._tasks:
-                t.cancel()
-            raise
+    def _forget_orders(self) -> None:
+        """A new runner numbers the orders of its strategies anew."""
+        for known in (self._lrvx_to_ccxt_order, self._placed_orders, self._pending_placements,
+                      self._placements_by_client_id, self._ccxt_orders_by_sym,
+                      self._order_progress, self._running_edits, self._placed_by,
+                      self._strangers, self._kept_updates, self._order_requests,
+                      self._finished_orders):
+            known.clear()
 
     # ── Stream loops ──────────────────────────────────────────────────
 
@@ -1568,8 +1889,9 @@ class CcxtBroker:
         return fetch
 
     async def _ask(self, fetch: Callable[..., Any], sym: str, ccxt_id: str,
-                   early: bool) -> bool:
-        """One question, when its turn comes. Returns whether it was answered."""
+                   early: bool) -> Optional[bool]:
+        """One question, when its turn comes. Returns whether it was answered,
+        and None if the exchange has no such order any more."""
         try:
             async with self._asking:
                 return await self._ask_exchange(fetch, sym, ccxt_id, early)
@@ -1578,7 +1900,7 @@ class CcxtBroker:
             return False
 
     async def _ask_exchange(self, fetch: Callable[..., Any], sym: str, ccxt_id: str,
-                            early: bool) -> bool:
+                            early: bool) -> Optional[bool]:
         """Ask where the order stands, and handle the answer like an update of
         the orders stream.
 
@@ -1600,7 +1922,7 @@ class CcxtBroker:
                 if o.get("status") == "open" and not self._places_another(
                         self._progress_of(ccxt_id)):
                     o["triggered"] = True
-            o = {**o, "id": number}
+            o = {**self._sized_as_sent(o, sym), "id": number}
             if ccxt_id in self._ccxt_orders_by_sym.get(sym, ()):
                 self._dispatch_order_update(o)
             else:
@@ -1620,7 +1942,7 @@ class CcxtBroker:
                 progress.end_unknown = False
             elif self.on_error:
                 self.on_error(sym, e)
-            return False
+            return None if not_found else False
         progress = self._progress_of(ccxt_id)
         number_now, flag_now = self._name_of(ccxt_id)
         if (progress is not None and (number_now != number or flag and not flag_now)
@@ -1641,7 +1963,7 @@ class CcxtBroker:
             return (ccxt_sym,)
         if name not in _ORDERS_STREAM_BY_MARKET_TYPE:
             return ()
-        market = (getattr(self.exchange, "markets", None) or {}).get(ccxt_sym) or {}
+        market = self._market_of(ccxt_sym)
         kind = market.get("type")
         if not kind:
             spot = market.get("spot")
@@ -1710,7 +2032,7 @@ class CcxtBroker:
         stream where nothing else would tell of a stop that triggered before
         its stream was open.
         """
-        if not ccxt_sym:
+        if not ccxt_sym or self._closing:
             return
         stream = self._orders_stream(ccxt_sym, conditional)
         if stream is None:
@@ -1729,26 +2051,13 @@ class CcxtBroker:
         if not conditional and self._table_name in _CONDITIONAL_NOT_FETCHED:
             self._ensure_orders_stream(ccxt_sym, conditional=True)
 
-    async def _close_orders_streams(self) -> None:
-        """Forget the orders streams, and cancel what a signal has started on
-        them while ``stop()`` was waiting for the other tasks."""
-        tasks = [t for stream in self._orders_streams
-                 for t in (stream.task, *stream.questions, *stream.searches)]
-        self._orders_streams.clear()
-        self._orders_stream_by_sym.clear()
-        for t in tasks:
-            t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-
     # ── Outbound: signal → exchange order ─────────────────────────────
 
     def _on_signal(self, sig: Any) -> None:
         """Runner signal callback. Schedules order placement on the loop.
 
-        Called synchronously from inside the C++ runner — sync runner
-        means same asyncio thread, threaded runner means a worker
-        thread. Both paths funnel into ``_handle_signal`` via
-        ``run_coroutine_threadsafe`` so the ccxt call always runs on
+        Called synchronously from inside the C++ runner, on the thread the
+        strategy has called from. Whichever it is, ``_handle_signal`` runs on
         the broker's event loop.
         """
         try:
@@ -1767,7 +2076,11 @@ class CcxtBroker:
                     RuntimeError("signal for unmapped symbol"),
                 )
             return
-        coro = self._handle_signal(ccxt_sym, sig)
+        if self._strategies_stopped and not _only_reduces(sig):
+            self._tell(ccxt_sym, RuntimeError(
+                f"{_name_of_signal(sig)} was not sent: after on_stop the broker sends only what "
+                "cannot add to a position: cancels and close_position()"))
+            return
         loop = self._loop
         if loop is None:
             if self.on_error:
@@ -1781,9 +2094,27 @@ class CcxtBroker:
         except RuntimeError:
             running = None
         if running is loop:
-            loop.create_task(coro)
+            self._start_sending(ccxt_sym, sig)
         else:
-            asyncio.run_coroutine_threadsafe(coro, loop)
+            loop.call_soon_threadsafe(self._start_sending, ccxt_sym, sig)
+
+    def _start_sending(self, ccxt_sym: Optional[str], sig: Any) -> None:
+        self._keep_sending(self._handle_signal(ccxt_sym, sig), ccxt_sym, _name_of_signal(sig))
+
+    def _keep_sending(self, coro: Any, ccxt_sym: Optional[str], what: str) -> None:
+        """Run ``coro``, which sends ``what`` to the exchange, and keep hold of
+        it until it is over."""
+
+        def ended(task: asyncio.Task) -> None:
+            self._sending.remove(task)
+            if task.cancelled():
+                self._tell(ccxt_sym, RuntimeError(
+                    f"{what} was cut short before the exchange answered: it is not known "
+                    "whether it has taken effect"))
+
+        task = asyncio.get_running_loop().create_task(coro)
+        self._sending.add(task)
+        task.add_done_callback(ended)
 
     async def _handle_signal(self, ccxt_sym: Optional[str], sig: Any) -> None:
         checks = self._orders_checks
@@ -1862,11 +2193,13 @@ class CcxtBroker:
         except asyncio.CancelledError:
             raise
         except BaseException as e:
-            if (pending is not None and pending.answer in (None, "no_id")
-                    and not _is_placement_refusal(e)):
-                searching = self._search_for(pending, f"{type(e).__name__}: {e}")
+            lost = (pending is not None and pending.answer in (None, "no_id")
+                    and not _is_placement_refusal(e))
+            searching = lost and self._search_for(pending, f"{type(e).__name__}: {e}")
             if self.on_error:
                 self.on_error(str(ccxt_sym or "?"), e)
+            if lost and not searching:
+                self._tell_not_searched(pending)
             if (order_type not in _NON_PLACEMENT_ORDER_TYPES
                     and _is_placement_refusal(e)):
                 self._report_rejected(ccxt_sym, sig, order_type, side, e)
@@ -1889,7 +2222,7 @@ class CcxtBroker:
         if not pending.cancel_requested:
             return
         if pending_id in self._lrvx_to_ccxt_order:
-            await self._send_remembered_cancel(pending_id, pending.symbol)
+            self._start_remembered_cancel(pending_id, pending.symbol)
         elif pending.answer != "finished":
             # The answer named no order, so the order may be on the book
             # with nothing to cancel it by: say so, as a cancel of an
@@ -1929,7 +2262,8 @@ class CcxtBroker:
             if search in self._tasks:
                 self._tasks.remove(search)
             if self._pending_placements.get(placement.lrvx_id) is placement:
-                self._give_up(placement)  # stopped
+                self._tell_not_searched(placement)
+                self._give_up(placement)
 
         search = asyncio.create_task(
             self._search(placement), name=f"ccxt-placement-{placement.lrvx_id}")
@@ -1937,6 +2271,11 @@ class CcxtBroker:
         self._tasks.append(search)
         search.add_done_callback(ended)
         return True
+
+    def _tell_not_searched(self, placement: _PendingPlacement) -> None:
+        self._tell(placement.symbol, RuntimeError(
+            f"it is not known whether order {placement.lrvx_id} was placed ({placement.doubt}), "
+            "and the broker has stopped and does not look for it: it may be live"))
 
     async def _search(self, placement: _PendingPlacement) -> None:
         """``run()`` may be awaiting this task, and would end with it: it does
@@ -2013,13 +2352,7 @@ class CcxtBroker:
         cancelled ones, whatever has become of it, with nothing filled. So
         there an open one stays open unless another list has more of it filled.
         """
-        sym, exchange = placement.symbol, self.exchange
-        has = getattr(exchange, "has", None)
-
-        def can(name: str) -> bool:
-            return (hasattr(exchange, _LIST_METHODS[name])
-                    and (not isinstance(has, Mapping) or has.get(name, True) is True))
-
+        sym, exchange, can = placement.symbol, self.exchange, self._can_list
         kinds, all_shown = self._kinds_of_lists(placement)
         finished = next((names for names in _FINISHED_LISTS if all(map(can, names))), ())
         for names in (("fetchOpenOrders",), finished):
@@ -2029,7 +2362,8 @@ class CcxtBroker:
             for name in names:
                 for params in kinds:
                     extra = (None, None, dict(params)) if params else ()
-                    orders = await getattr(exchange, _LIST_METHODS[name])(sym, *extra) or []
+                    orders = [self._sized_as_sent(o, sym) for o in
+                              await getattr(exchange, _LIST_METHODS[name])(sym, *extra) or []]
                     if (len(orders) >= _SMALLEST_PAGE
                             and not any(self._is_older(placement, o) for o in orders)):
                         all_shown = False  # a page of newer orders
@@ -2044,6 +2378,11 @@ class CcxtBroker:
             if self._by_client_id(placement, listed.values()) is not None:
                 break
         return all_shown
+
+    def _can_list(self, name: str) -> bool:
+        has = getattr(self.exchange, "has", None)
+        return (hasattr(self.exchange, _LIST_METHODS[name])
+                and (not isinstance(has, Mapping) or has.get(name, True) is True))
 
     def _kinds_of_lists(self, placement: _PendingPlacement) -> tuple:
         """The ``params`` of each list the order may be in, and whether that is
@@ -2212,8 +2551,7 @@ class CcxtBroker:
         finally:
             self._stop_waiting(placement)
         if placement.cancel_requested and placement.lrvx_id in self._lrvx_to_ccxt_order:
-            asyncio.get_running_loop().create_task(
-                self._send_remembered_cancel(placement.lrvx_id, placement.symbol))
+            self._start_remembered_cancel(placement.lrvx_id, placement.symbol)
 
     def _give_up(self, placement: _PendingPlacement) -> None:
         """The outcome of the placement stays unknown."""
@@ -2231,6 +2569,10 @@ class CcxtBroker:
     def _forget_client_id(self, placement: _PendingPlacement) -> None:
         if self._placements_by_client_id.get(placement.client_id) is placement:
             del self._placements_by_client_id[placement.client_id]
+
+    def _start_remembered_cancel(self, lrvx_id: int, sym: Optional[str]) -> None:
+        self._keep_sending(
+            self._send_remembered_cancel(lrvx_id, sym), sym, f"CANCEL of order {lrvx_id}")
 
     async def _send_remembered_cancel(self, lrvx_id: int, sym: Optional[str]) -> None:
         """Send a cancel that arrived while the placement was waiting."""
@@ -2300,9 +2642,49 @@ class CcxtBroker:
         """The name of the exchange in the tables of this module."""
         return _SECOND_NAMES.get(self.exchange_id, self.exchange_id)
 
+    def _market_of(self, ccxt_sym: Optional[str]) -> Mapping[str, Any]:
+        return (getattr(self.exchange, "markets", None) or {}).get(ccxt_sym) or {}
+
     def _is_spot(self, ccxt_sym: Optional[str]) -> bool:
-        market = (getattr(self.exchange, "markets", None) or {}).get(ccxt_sym) or {}
-        return bool(market.get("spot"))
+        return bool(self._market_of(ccxt_sym).get("spot"))
+
+    def _quantity_unit(self, ccxt_sym: str) -> Optional[tuple[float, str]]:
+        """What the exchange takes a quantity of 1 for, as (1000.0, "DOGE"), or
+        None if that is one coin or is not known."""
+        market = self._market_of(ccxt_sym)
+        base, quote, settle = (market.get(key) for key in ("base", "quote", "settle"))
+        # What one option is of differs too much from exchange to exchange.
+        if not market.get("contract") or market.get("option") or settle not in (base, quote):
+            return None
+        currency, size = (quote, 0.0) if settle == base else (base, 1.0)
+        if self._table_name in _SIZES_IN_CONTRACTS:
+            size = float(market.get("contractSize") or size)
+        elif self._table_name in _INVERSE_SIZES_IN_QUOTE:
+            size = 1.0
+        return (size, currency) if size and (size, currency) != (1.0, base) else None
+
+    def _sized_as_sent(self, o: Mapping[str, Any], sym: str) -> Mapping[str, Any]:
+        """``o``, an order the exchange was asked for, with its sizes in the unit in
+        which it was sent. On XT ccxt turns contracts into coins there, and
+        neither in what it sends nor on the stream."""
+        info = o.get("info")
+        if self._table_name != "xt" or self._is_spot(sym) or not isinstance(info, Mapping):
+            return o
+        raw = {"amount": info.get("origQty"), "filled": info.get("executedQty")}
+        return {**o, **{key: float(size) for key, size in raw.items() if size not in (None, "")}}
+
+    def _warn_quantity_units(self) -> None:
+        """The same strategy trades other sizes here than in a backtest, which
+        counts coins."""
+        units = [(unit, ccxt_sym) for ccxt_sym in self._ccxt_to_sym
+                 if (unit := self._quantity_unit(ccxt_sym)) is not None]
+        if units:
+            logger.warning(
+                "ccxt broker: %s does not count the quantities of these symbols in coins, and the "
+                "broker sends the numbers of the strategy as they are: market_buy(1) buys %s. "
+                "Fills and positions are in the same unit", self.exchange_id,
+                ", ".join(f"{_plain(size)} {currency} on {ccxt_sym}"
+                          for (size, currency), ccxt_sym in units))
 
     @staticmethod
     def _trailing_distance(sig: Any) -> dict:
@@ -2582,7 +2964,7 @@ class CcxtBroker:
 
     def _market(self, ccxt_sym: str, params: Optional[dict] = None) -> _triggers.Market:
         """``params``: those of the order, if there is one to place."""
-        market = (getattr(self.exchange, "markets", None) or {}).get(ccxt_sym) or {}
+        market = self._market_of(ccxt_sym)
         return _triggers.Market(
             self._table_name, ccxt_sym, spot=bool(market.get("spot")),
             option=bool(market.get("option")),
@@ -2706,8 +3088,28 @@ class CcxtBroker:
         self._request_sent(lrvx_id)
         try:
             await self._cancel_order(ccxt_id, sym)
+        except Exception as e:
+            if self._may_be_over(ccxt_id, e):
+                await self._ask_where_it_is(ccxt_id)
+            raise
         finally:
             self._request_answered(lrvx_id)
+
+    def _may_be_over(self, ccxt_id: str, refusal: Exception) -> bool:
+        """Whether the exchange may have refused the cancel because the order is
+        filled or cancelled. Exchanges say it with many errors, so any refusal
+        counts. _cancel_conditional has asked about one that has not triggered."""
+        return _is_exchange_error(refusal) and not self._name_of(ccxt_id)[1]
+
+    async def _ask_where_it_is(self, ccxt_id: str) -> None:
+        """Ask about an order that should be on the exchange and is not: the
+        update that told of its end may have been lost."""
+        progress = self._progress_of(ccxt_id)
+        if progress is None or progress.over or not self._can_be_asked_about(ccxt_id):
+            return
+        fetch = self._fetch_order()
+        if fetch is not None:
+            await self._ask(fetch, progress.symbol, ccxt_id, early=True)
 
     async def _cancel_order(self, ccxt_id: str, sym: Optional[str]) -> None:
         progress = self._progress_of(ccxt_id)
@@ -2747,14 +3149,13 @@ class CcxtBroker:
                 raise
             failure = e
         # It may have triggered: then it is not among the conditional orders.
-        if self._table_name in _TRIGGERED_KEEPS_ID:
-            if not _is_order_not_found(failure):
-                raise failure
+        if self._table_name in _TRIGGERED_KEEPS_ID and _is_order_not_found(failure):
             try:
                 res = await self.exchange.cancel_order(number, sym)
             except Exception as e:
-                if not _is_order_not_found(e):
+                if not _is_exchange_error(e):
                     raise
+                failure = e
             else:
                 self._link(ccxt_id, number)
                 return {**(res if isinstance(res, Mapping) else {}), "triggered": True}
@@ -2778,19 +3179,19 @@ class CcxtBroker:
         if not sym:
             raise ValueError("CANCEL_ALL requires a tracked symbol")
         # Orders of the symbol still waiting for their placement's answer are
-        # cancelled as soon as the answer brings their id.
-        for pending in self._pending_placements.values():
-            if pending.symbol == sym:
-                pending.cancel_requested = True
+        # cancelled as soon as the answer brings their id, and those whose
+        # answer was lost as soon as they are found.
+        for placement in (*self._pending_placements.values(), *self._lost_placements()):
+            if placement.symbol == sym:
+                placement.cancel_requested = True
         ids = list(self._ccxt_orders_by_sym.get(sym, set()))
-        if not ids:
-            return
         lrvx_ids = {c: f for f, c in self._lrvx_to_ccxt_order.items() if c in ids}
         for ccxt_id in ids:
             self._cancel_what_an_edit_places(ccxt_id)
         for lrvx_id in lrvx_ids.values():
             self._drop_waiting_modify(lrvx_id)
             self._request_sent(lrvx_id)
+        refused = []
         try:
             for ccxt_id in ids:
                 try:
@@ -2798,6 +3199,8 @@ class CcxtBroker:
                 except asyncio.CancelledError:
                     raise
                 except BaseException as e:
+                    if self._may_be_over(ccxt_id, e):
+                        refused.append(ccxt_id)
                     # Still on the exchange as far as anyone knows: it stays
                     # tracked, so a later cancel or the orders stream can end it.
                     if self.on_error:
@@ -2807,6 +3210,152 @@ class CcxtBroker:
         finally:
             for lrvx_id in lrvx_ids.values():
                 self._request_answered(lrvx_id)
+        # No question may hold up a cancel.
+        if self.cancel_all == "own" and sym not in self._others_asked:
+            self._others_asked.add(sym)
+            self._keep_sending(self._name_others(sym), sym,
+                               "the question about the other open orders")
+        await asyncio.gather(
+            *(self._ask_where_it_is(ccxt_id) for ccxt_id in refused),
+            *([self._cancel_others(sym)] if self.cancel_all == "account" else ()))
+
+    # The open orders that this broker has not placed: those of an earlier run,
+    # of another program, of the trader.
+
+    async def _name_others(self, sym: str) -> None:
+        """Say once which orders of the symbol ``cancel_all_orders()`` leaves."""
+        if not self._can_list("fetchOpenOrders"):
+            return
+        try:
+            others, _, failure = await self._list_others(sym)
+            ids = [i for i, (o, _) in others.items() if not self._may_be_under_way(sym, o)]
+        except asyncio.CancelledError:
+            self._tell(sym, RuntimeError(
+                "the broker has closed before the exchange has shown which orders are still open"))
+            return
+        except Exception:
+            logger.exception("ccxt broker: the open orders of %s were not read", sym)
+            return
+        if len(ids) < len(others) or failure is not None and _is_network_error(failure):
+            self._others_asked.discard(sym)
+        if ids:
+            logger.warning(
+                "ccxt broker: cancel_all_orders() cancels the orders that this broker has placed. "
+                "%s has others open on %s, and they stay: %s%s. To cancel every order of the "
+                'symbol on the account, pass cancel_all="account" to CcxtBroker',
+                self.exchange_id, sym, ", ".join(ids[:_OTHERS_NAMED]),
+                f" and {len(ids) - _OTHERS_NAMED} more" if len(ids) > _OTHERS_NAMED else "")
+
+    async def _cancel_others(self, sym: str) -> None:
+        """Cancel the open orders of the symbol that this broker has not placed.
+        An order that it has sent meanwhile stays."""
+        if not self._can_list("fetchOpenOrders"):
+            self._tell(sym, RuntimeError(
+                f"CANCEL_ALL: {self.exchange_id} has no list of open orders, so only those that "
+                "this broker has placed are cancelled"))
+            return
+        tried: set = set()
+        waited = False
+        for _ in range(_MOST_PAGES):
+            others, full, _ = await self._list_others(sym)
+            new = {i: other for i, other in others.items() if i not in tried}
+            kept = [i for i, (o, _) in new.items() if self._may_be_under_way(sym, o, later=True)]
+            if kept:
+                logger.warning(
+                    "ccxt broker: cancel_all_orders() leaves these orders open on %s: %s. The "
+                    "strategy may have sent them after it", sym, ", ".join(kept))
+            tried.update(new)
+            await asyncio.gather(*(self._cancel_other(sym, i, flag)
+                                   for i, (_, flag) in new.items() if i not in kept))
+            # A full list may be the first page alone, and for a moment it still
+            # shows what has been cancelled.
+            if not full or waited and not new:
+                return
+            waited = not new
+            if waited:
+                await asyncio.sleep(_LIST_IS_LATE)
+        self._tell(sym, RuntimeError(
+            f"CANCEL_ALL: {self.exchange_id} goes on showing orders that this broker has not "
+            f"placed, after {len(tried)} of them"))
+
+    async def _cancel_other(self, sym: str, ccxt_id: str, flag: dict) -> None:
+        try:
+            await self.exchange.cancel_order(ccxt_id, sym, *([flag] if flag else ()))
+        except Exception as e:
+            if not _is_order_not_found(e):
+                self._tell(sym, RuntimeError(
+                    f"CANCEL_ALL: ccxt order {ccxt_id}, which this broker has not placed, is not "
+                    f"cancelled: {type(e).__name__}: {e}"))
+
+    async def _list_others(self, sym: str) -> tuple:
+        """The open orders of the symbol that this broker does not know for its
+        own, as ccxt id -> (order, ``params`` of its cancel), whether a list may
+        have more, and the first error of a list. An order whose placement got no
+        answer is its own: here it is found."""
+        others: dict = {}
+        full = False
+        failure: Optional[Exception] = None
+        try:
+            await self._learn_account_mode()
+        except Exception as e:
+            failure = e
+        for params, flag in self._lists_of_open_orders(sym):
+            try:
+                async with self._asking:
+                    orders = await self.exchange.fetch_open_orders(
+                        sym, *((None, None, dict(params)) if params else ()))
+            except Exception as e:
+                failure = failure or e
+                continue
+            full = full or len(orders or []) >= _SMALLEST_PAGE
+            for o in orders or []:
+                ccxt_id = str(o.get("id") or "")
+                if ccxt_id and o.get("symbol") in (None, sym):
+                    plan = _raw_value(o, ("planType",)) if "planType" in params else ""
+                    others[ccxt_id] = o, {**flag, **({"planType": plan} if plan else {})}
+        if failure is not None:
+            self._tell(sym, RuntimeError(
+                f"{self.exchange_id} has not shown every open order of {sym}: "
+                f"{type(failure).__name__}: {failure}"))
+        for ccxt_id, (o, _) in list(others.items()):
+            placement = self._placements_by_client_id.get(_client_id_of(o))
+            named = placement is not None and self._is_named(placement, o)
+            if named and placement.doubt is not None:
+                self._placement_found(placement, self._sized_as_sent(o, sym))
+            if named or getattr(self._progress_of(ccxt_id), "lrvx_id", 0):
+                del others[ccxt_id]
+        return others, full, failure
+
+    def _lists_of_open_orders(self, sym: str) -> list:
+        """The ``params`` of each list an open order of the symbol may be in, and
+        those that cancel an order of that list."""
+        ordinary: tuple = ({}, {})
+        name, spot = self._table_name, self._is_spot(sym)
+        if self._kucoin_unified_account():
+            return [ordinary]
+        unified = name == "bitget" and self._unified_account
+        known = _CONDITIONAL_LISTS.get(name) or (
+            None if spot or unified else _CONDITIONAL_LISTS_ON_CONTRACTS.get(name))
+        if known is not None:
+            return [ordinary, *known]
+        feature = getattr(self.exchange, "feature_value", None)
+        if feature is None or not feature(sym, "fetchOpenOrders", "trigger"):
+            return [ordinary]
+        return [ordinary, ({"trigger": True},
+                           {"trigger": True} if self._keeps_conditional_apart(sym) else {})]
+
+    def _may_be_under_way(self, sym: str, o: Mapping[str, Any], later: bool = False) -> bool:
+        """Whether ``o``, which this broker does not know, may be the order of a
+        request that has not been answered, or the one that a conditional order
+        has placed. With ``later``, of those that no cancel has been asked for."""
+        return (any(edit.symbol == sym and not (later and edit.cancel_requested)
+                    for edit in self._running_edits.values())
+                or any(placement.symbol == sym and not (later and placement.cancel_requested)
+                       and self._may_be(placement, o) is not False
+                       for placement in self._pending_placements.values())
+                or any(not progress.over and self._could_have_placed(progress, o) is not False
+                       and not (later and progress.condition.cancel_requested)
+                       for progress in self._order_progress.values()))
 
     # One edit of an order at a time. On many exchanges an edit gives the
     # order a new id, and a second one sent with the old id is refused, or
@@ -2966,7 +3515,13 @@ class CcxtBroker:
                 last_price = await self._last_price(placed.symbol)
                 if self._order_requests[lrvx_id].running > 1:
                     return  # a cancel has gone out meanwhile
-            await self._edit(lrvx_id, sym, side, sig, last_price)
+            ccxt_id = self._lrvx_to_ccxt_order.get(lrvx_id, "")
+            try:
+                await self._edit(lrvx_id, sym, side, sig, last_price)
+            except Exception as e:
+                if _is_order_not_found(e):
+                    await self._ask_where_it_is(ccxt_id)
+                raise
         finally:
             self._request_answered(lrvx_id)
 
@@ -3107,26 +3662,108 @@ class CcxtBroker:
 
     # ── Position reconciliation ───────────────────────────────────────
 
-    async def _reconcile_positions(self) -> None:
-        """Fetch balance / positions, dispatch to strategy callbacks.
+    async def _fetch_positions(self, held: Iterable[str] = ()) -> tuple:
+        """The account's positions in the registered symbols, as (ccxt symbol,
+        position, size, average entry price), and the set of the symbols whose
+        position is not known.
 
+        The balance is fetched as well: a spot symbol has no other position.
         Both calls are best-effort. ``fetch_positions`` is a derivatives
-        concept; spot-only exchanges raise ``NotSupported``, which the
-        broker swallows and proceeds with an empty position list.
-        """
-        try:
-            await self.exchange.fetch_balance()
-        except asyncio.CancelledError:
-            raise
-        except BaseException as e:
-            if self.on_error:
-                self.on_error("balance", e)
+        concept; spot-only exchanges raise ``NotSupported``, which the broker
+        swallows and proceeds with an empty position list.
 
-        positions: list = []
+        If the answer leaves out a symbol of ``held``, or one that the exchange
+        does not tell of unasked, it is asked for that symbol.
+        """
+        goes_on = self._runner is not None
+        spot = [ccxt_sym for ccxt_sym in self._ccxt_to_sym if self._is_spot(ccxt_sym)]
+        unknown: set = set()
+        balance: Any = None
+        if goes_on and not (spot and self.spot_position == "balance"):
+            # What the account has is not what the strategies hold.
+            unknown.update(spot)
+        else:
+            options = getattr(self.exchange, "options", None) or {}
+            elsewhere = spot and options.get("defaultType") in _CONTRACT_TYPES
+            try:
+                balance = await self.exchange.fetch_balance(
+                    *([{"type": "spot"}] if elsewhere else []))
+            except asyncio.CancelledError:
+                raise
+            except BaseException as e:
+                unknown.update(spot)
+                if spot and self.spot_position == "balance":
+                    what = ("is not compared with the account" if goes_on else "starts at zero")
+                    e = RuntimeError(f"the position {what} in {', '.join(spot)}, because the "
+                                     f"balance is not known: {type(e).__name__}: {e}")
+                if self.on_error:
+                    self.on_error("balance", e)
+
+        contracts = [ccxt_sym for ccxt_sym in self._ccxt_to_sym if ccxt_sym not in spot]
+        # HashKey answers for one symbol at a time.
+        one_by_one = self._table_name == "hashkey"
+        positions = [] if one_by_one else await self._ask_positions()
+        if positions is None:
+            unknown.update(contracts)
+            positions = []
+        told = {pos.get("symbol") for pos in positions}
+        for ccxt_sym in [sym for sym in contracts if sym not in told and sym not in unknown
+                         and (one_by_one or sym in held or self._is_left_out(sym))]:
+            answer = await self._ask_positions([ccxt_sym], *self._position_params(ccxt_sym))
+            if answer is None:
+                unknown.add(ccxt_sym)
+            positions = positions + [pos for pos in answer or () if pos.get("symbol") == ccxt_sym]
+
+        found = []
+        for pos in positions:
+            ccxt_sym = pos.get("symbol", "")
+            if ccxt_sym not in self._ccxt_to_sym:
+                continue
+            size = pos.get("contracts")
+            if not size and pos.get("amount") is not None:
+                size = pos["amount"]
+            if (size is None and (pos.get("entryPrice") or pos.get("notional"))
+                    and self._owners(ccxt_sym)):
+                unknown.add(ccxt_sym)
+                what = "is not compared with it" if goes_on else "starts at zero"
+                self._tell(ccxt_sym, RuntimeError(
+                    f"{self.exchange_id} has a position in {ccxt_sym}, and ccxt does not say how "
+                    f"large it is: the position of the strategy {what}"))
+            qty = float(size or 0.0)
+            avg = float(pos.get("entryPrice") or pos.get("average") or 0.0)
+            if qty != 0:
+                found.append((ccxt_sym, pos, qty, avg))
+        if balance and self.spot_position != "zero":
+            told = {ccxt_sym for ccxt_sym, *_ in found}
+            found += await self._spot_positions(
+                balance, [ccxt_sym for ccxt_sym in spot if ccxt_sym not in told], unknown)
+        return found, unknown
+
+    def _is_left_out(self, ccxt_sym: str) -> bool:
+        market = self._market_of(ccxt_sym)
+        if self._table_name == "hyperliquid":
+            # A market of a builder's exchange, as "xyz:TSLA".
+            return ":" in (market.get("baseName") or "")
+        return self._table_name in _POSITIONS_LEFT_OUT and (
+            market.get("settle") not in (None, "USDT") or market.get("swap") is False)
+
+    def _position_params(self, ccxt_sym: str) -> list:
+        """The argument after the symbol, for the exchanges where ccxt does not
+        go by the symbol when it chooses what to ask."""
+        market = self._market_of(ccxt_sym)
+        if self._table_name in ("gate", "gateeu") and market.get("settle"):
+            return [{"settle": market["settle"].lower()}]
+        if self._table_name == "binance" and market.get("option"):
+            return [{"method": "option"}]
+        if self._table_name in ("binance", "xt") and market.get("inverse"):
+            return [{"subType": "inverse"}]
+        return []
+
+    async def _ask_positions(self, *args: Any) -> Optional[list]:
+        """What ``fetch_positions`` answers, or None."""
         try:
-            res = await self.exchange.fetch_positions()
-            if isinstance(res, list):
-                positions = res
+            res = await self.exchange.fetch_positions(*args)
+            return res if isinstance(res, list) else None
         except asyncio.CancelledError:
             raise
         except BaseException as e:
@@ -3134,24 +3771,217 @@ class CcxtBroker:
             if "notsupported" not in type(e).__name__.lower() and "not support" not in msg:
                 if self.on_error:
                     self.on_error("positions", e)
+            return None
 
-        for pos in positions:
-            ccxt_sym = pos.get("symbol", "")
-            if ccxt_sym not in self._ccxt_to_sym:
+    def _two_legs(self, positions: list) -> dict:
+        """ccxt symbol -> the two positions in words, for the symbols of the
+        strategies in which the account has both a long and a short one."""
+        sizes: dict = {}
+        for ccxt_sym, pos, qty, _ in positions:
+            sizes.setdefault(ccxt_sym, []).append(_signed_size(pos, qty))
+        return {ccxt_sym: f"a long position of {_plain(sum(s for s in held if s > 0))} and a short "
+                          f"one of {_plain(-sum(s for s in held if s < 0))}"
+                for ccxt_sym, held in sizes.items()
+                if min(held) < 0 < max(held) and self._owners(ccxt_sym)}
+
+    def _lost_placements(self) -> list:
+        """Those whose outcome is not known, where a client order id names the
+        order."""
+        return [p for p in self._placements_by_client_id.values() if p.doubt is not None]
+
+    async def _look_again(self, placement: _PendingPlacement) -> bool:
+        """Look once for an order that was not found before. Returns whether it
+        is known now what has become of it."""
+        listed: dict = {}
+        try:
+            async with self._asking:
+                all_shown = await self._list_orders(placement, listed)
+        except Exception as e:
+            self._tell(placement.symbol, e)
+            return False
+        if placement.doubt is None:
+            return True
+        o, alike = self._pick_out(placement, listed)
+        if o is not None:
+            self._placement_found(placement, o)
+            return True
+        # An exchange may show a new order late.
+        since = time.time() * 1000 - placement.sent_ms
+        return all_shown and not alike and since > 1000 * sum(self.placement_search_delays)
+
+    async def _settle_orders(self) -> set:
+        """Ask about every order whose end is not known, and report the fills
+        that were missed. Returns the ccxt symbols in which a fill may still be
+        missing."""
+        lost = self._lost_placements()
+        found = await asyncio.gather(*map(self._look_again, lost))
+        unsettled = {p.symbol for p, known in zip(lost, found) if not known}
+        orders = [(sym, ccxt_id) for sym, ccxt_id in self._orders_not_ended(lambda *_: True)
+                  if self._can_be_asked_about(ccxt_id) or unsettled.add(sym)]
+        fetch = self._fetch_order() if orders else None
+        if fetch is None:
+            unsettled.update(sym for sym, _ in orders)
+        else:
+            answers = await asyncio.gather(*(
+                self._ask(fetch, sym, ccxt_id, early=False) for sym, ccxt_id in orders))
+            unsettled.update(sym for (sym, _), answer in zip(orders, answers) if answer is False)
+        for requests in (self._pending_placements, self._running_edits):
+            unsettled.update(request.symbol for request in requests.values())
+        return unsettled
+
+    def _held(self) -> dict:
+        """ccxt symbol -> what the strategies that trade it hold."""
+        return {ccxt_sym: round(sum(s.position(int(sym)) for s in self._owners(ccxt_sym)), 8)
+                for ccxt_sym, sym in self._ccxt_to_sym.items() if self._owners(ccxt_sym)}
+
+    async def _correct_positions(self) -> None:
+        """Let each strategy hold what the account has, and tell where that was
+        not so. Fills may have been missed while there was no ``run()``, and
+        somebody else may have traded."""
+        await self._settle_orders()
+        for asked in range(_POSITIONS_COMPARED_TIMES):
+            if asked:
+                await asyncio.sleep(_POSITIONS_COMPARED_EVERY)
+            held = self._held()
+            positions, unknown = await self._fetch_positions([sym for sym, size in held.items()
+                                                              if size])
+            legs, account = self._two_legs(positions), {}
+            for ccxt_sym, size in held.items():
+                of_symbol = [(_signed_size(pos, qty), avg) for sym, pos, qty, avg in positions
+                             if sym == ccxt_sym]
+                there = round(sum(s for s, _ in of_symbol), 8)
+                if ccxt_sym not in unknown and (ccxt_sym in legs
+                                                or not self._is_same(ccxt_sym, size, there)):
+                    entry = sum(s * avg for s, avg in of_symbol) / there if there else 0.0
+                    account[ccxt_sym] = (there, entry)
+            if not account:
+                return
+            # What was filled before the account was asked is in its position,
+            # and may not have been reported.
+            unsettled = await self._settle_orders()
+            now = self._held()
+        for ccxt_sym, (there, entry) in account.items():
+            if ccxt_sym in legs or not self._is_same(ccxt_sym, now[ccxt_sym], there):
+                self._correct_position(
+                    ccxt_sym, now[ccxt_sym], there, entry, legs.get(ccxt_sym),
+                    ccxt_sym in unsettled or now[ccxt_sym] != held[ccxt_sym])
+
+    def _is_same(self, ccxt_sym: str, held: float, there: float) -> bool:
+        """Whether the account has what the strategies hold. Of coins it may
+        have a rest that no order can sell."""
+        return there == (self._in_orders(ccxt_sym, held) if self._is_spot(ccxt_sym) else held)
+
+    def _correct_position(self, ccxt_sym: str, held: float, there: float, entry: float,
+                          legs: Optional[str], unsettled: bool) -> None:
+        owners = self._owners(ccxt_sym)
+        what = (f"the strategy holds {_plain(held)} in {ccxt_sym}, and {self.exchange_id} has "
+                f"{f'both {legs}' if legs else _plain(there)}")
+        if legs:
+            what += ". The position of the strategy stays"
+        elif unsettled:
+            what += (". The position of the strategy stays: it is not known what has become of "
+                     "some of its orders, and their fills may still be reported")
+        elif len(owners) > 1:
+            what = (f"the {len(owners)} strategies in {ccxt_sym} hold {_plain(held)} together, and "
+                    f"{self.exchange_id} has {_plain(there)}. Their positions stay: nobody says "
+                    "whose the difference is. Call broker.runner.correct_position(strategy, "
+                    "symbol, position, avg_entry_price) for the one it belongs to")
+        else:
+            try:
+                self._runner.correct_position(
+                    owners[0], int(self._ccxt_to_sym[ccxt_sym]), there, entry)
+            except Exception as e:
+                self._tell(ccxt_sym, e)
+                return
+            what += (f". The position of the strategy is {_plain(there)} now, and there is no "
+                     "on_fill for the difference")
+        self._tell(ccxt_sym, RuntimeError(what))
+
+    async def _spot_positions(self, balance: Mapping[str, Any], symbols: list,
+                              unknown: set) -> list:
+        """The coins that the account has of the spot symbols of the strategies,
+        in the form of ``_fetch_positions()``. Without ``spot_position`` the log
+        names them, and there are none."""
+        held: dict = {}
+        for ccxt_sym in symbols:
+            coin = self._market_of(ccxt_sym).get("base")
+            size = self._in_orders(ccxt_sym, _total_of(balance, coin))
+            if size and self._owners(ccxt_sym):
+                held.setdefault(coin, {})[ccxt_sym] = size
+        if held and self.spot_position is None:
+            logger.warning(
+                "ccxt broker: %s has %s on the account, and the position of the strategy starts at "
+                'zero in %s. To start with what the account has, pass spot_position="balance" to '
+                'CcxtBroker; to start at zero without this warning, spot_position="zero"',
+                self.exchange_id,
+                ", ".join(f"{_plain(max(sizes.values()))} {coin}" for coin, sizes in held.items()),
+                ", ".join(ccxt_sym for sizes in held.values() for ccxt_sym in sizes))
+            return []
+        positions = []
+        # These have an entry, and what is left of them may be too little to sell.
+        known = self._held() if self._runner is not None else {}
+        for coin, sizes in held.items():
+            ccxt_sym, size = next(iter(sizes.items()))
+            if len(sizes) > 1:
+                unknown.update(sizes)
+                if self._runner is not None:
+                    continue
+                self._tell(ccxt_sym, ValueError(
+                    f"the {_plain(size)} {coin} of the account could be the position in any of "
+                    f"{', '.join(sizes)}; none was given it. Call broker.runner.seed_position("
+                    "strategy, symbol, position, avg_entry_price) for the one that holds it"))
                 continue
-            qty = float(pos.get("contracts") or pos.get("amount") or 0.0)
-            avg = float(pos.get("entryPrice") or pos.get("average") or 0.0)
-            if qty == 0:
+            if known.get(ccxt_sym, 0.0) > 0:
+                positions.append((ccxt_sym, {}, size, 0.0))
                 continue
-            self._seed_position(ccxt_sym, pos, qty, avg)
-            for strat in self._strategies:
-                fn = getattr(strat, "on_initial_position", None)
-                if callable(fn):
-                    try:
-                        fn(ccxt_sym, qty, avg)
-                    except BaseException as e:
-                        if self.on_error:
-                            self.on_error(ccxt_sym, e)
+            price = await self._price_of_entry(ccxt_sym)
+            least = ((self._market_of(ccxt_sym).get("limits") or {}).get("cost") or {}).get("min")
+            if not price or abs(size) * price >= (least or 0.0):
+                positions.append((ccxt_sym, {}, size, price))
+        return positions
+
+    def _in_orders(self, ccxt_sym: str, size: float) -> float:
+        """What of ``size`` orders can trade: cut to the step of the exchange,
+        and 0 if it takes no order as small."""
+        least = ((self._market_of(ccxt_sym).get("limits") or {}).get("amount") or {}).get("min")
+        try:
+            cut = float(self.exchange.amount_to_precision(ccxt_sym, abs(size))) if size else 0.0
+        except Exception as e:
+            # ccxt refuses what is less than one step.
+            cut = 0.0 if _is_exchange_error(e) else abs(size)
+        return math.copysign(cut, size) if cut >= (least or 0.0) else 0.0
+
+    async def _price_of_entry(self, ccxt_sym: str) -> float:
+        """The last price, or 0.0 when it is not known."""
+        why = "the ticker has none"
+        try:
+            price = float((await self.exchange.fetch_ticker(ccxt_sym)).get("last") or 0.0)
+            if price:
+                return price
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            why = f"{type(e).__name__}: {e}"
+        self._tell(ccxt_sym, RuntimeError(
+            "the position starts with the balance of the account and without an entry price, "
+            f"because the last price is not known: {why}"))
+        return 0.0
+
+    def _tell_initial_position(self, ccxt_sym: str, qty: float, avg: float) -> None:
+        for strat in self._strategies:
+            fn = getattr(strat, "on_initial_position", None)
+            if callable(fn):
+                try:
+                    fn(ccxt_sym, qty, avg)
+                except BaseException as e:
+                    if self.on_error:
+                        self.on_error(ccxt_sym, e)
+
+    def _owners(self, ccxt_sym: str) -> list:
+        """The strategies that trade the symbol."""
+        sym = int(self._ccxt_to_sym[ccxt_sym])
+        return [s for s in self._strategies
+                if sym in [int(x) for x in getattr(s, "symbols", [])]]
 
     def _seed_position(self, ccxt_sym: str, pos: Mapping[str, Any], qty: float,
                        avg: float) -> None:
@@ -3163,14 +3993,9 @@ class CcxtBroker:
         trades the symbol. With several, none is seeded and ``on_error``
         says so: call ``runner.seed_position`` for the one it belongs to.
         """
-        if self._runner is None:
-            return
-        # ccxt reports the size in ``contracts`` and the direction in
-        # ``side``; some exchanges sign the size instead.
-        signed = -abs(qty) if str(pos.get("side") or "").lower() == "short" else qty
+        signed = _signed_size(pos, qty)
         sym = int(self._ccxt_to_sym[ccxt_sym])
-        owners = [s for s in self._strategies
-                  if sym in [int(x) for x in getattr(s, "symbols", [])]]
+        owners = self._owners(ccxt_sym)
         try:
             if len(owners) > 1:
                 raise ValueError(
@@ -3274,10 +4099,7 @@ class CcxtBroker:
     def _trigger_flag(self, progress: _OrderProgress) -> dict:
         """The ``params`` without which ccxt does not find the conditional order."""
         name, spot = self._table_name, self._is_spot(progress.symbol)
-        if name not in _CONDITIONAL_APART and name not in (
-                _CONDITIONAL_APART_ON_SPOT if spot else _CONDITIONAL_APART_ON_CONTRACTS):
-            return {}
-        if self._kucoin_unified_account():
+        if not self._keeps_conditional_apart(progress.symbol):
             return {}
         if (progress.condition.trailing and name in _TRAILING_APART
                 and not (name == "bitget" and spot)):
@@ -3285,6 +4107,13 @@ class CcxtBroker:
         if progress.condition.closing and name == "htx":
             return {"stopLossTakeProfit": True}
         return {"trigger": True}
+
+    def _keeps_conditional_apart(self, sym: Optional[str]) -> bool:
+        """Whether a request about a conditional order of the symbol has to say
+        that it is one."""
+        name = self._table_name
+        return not self._kucoin_unified_account() and (name in _CONDITIONAL_APART or name in (
+            _CONDITIONAL_APART_ON_SPOT if self._is_spot(sym) else _CONDITIONAL_APART_ON_CONTRACTS))
 
     def _kucoin_unified_account(self) -> bool:
         """Such an account has one list for all of its orders. That of Bitget
@@ -3464,8 +4293,7 @@ class CcxtBroker:
             self._handle_kept_updates()
         if condition.cancel_requested and not progress.over:
             condition.cancel_requested = False
-            asyncio.get_running_loop().create_task(
-                self._send_remembered_cancel(progress.lrvx_id, progress.symbol))
+            self._start_remembered_cancel(progress.lrvx_id, progress.symbol)
 
     def _could_have_placed(self, progress: _OrderProgress, o: Mapping[str, Any]) -> Optional[bool]:
         """Whether ``o`` has the side and the size of the conditional order, whose

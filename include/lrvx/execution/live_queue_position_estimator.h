@@ -44,9 +44,10 @@ enum class HiddenOrderPolicy : uint8_t
   // deduct queue or feed the proportional-shrink path. Use this on
   // venues that ship a per-trade `is_hidden` field (Bybit some products).
   TrustTradeFlag = 1,
-  // Inference: if reported trade volume exceeds the pre-trade visible
-  // level total, attribute the excess to hidden flow. Useful on venues
-  // that do not flag hidden but where the math is observable.
+  // Inference: if reported trade volume exceeds what the level showed
+  // before the trade and our own orders there, attribute what the level did
+  // not show to hidden flow. Useful on venues that do not flag hidden but
+  // where the math is observable.
   InferIfTradeExceedsVisible = 2,
 };
 
@@ -108,7 +109,6 @@ class LiveQueuePositionEstimator
     _orders[orderId] = {
         .placedNs = tsNs, .lastUpdateNs = tsNs, .quantity = orderQty, .level = level};
     _ordersAt[level].push_back(orderId);
-    noteLevel(level, levelQtyNow);
   }
 
   void onOrderCancelled(OrderId orderId, int64_t /*tsNs*/) { forget(orderId); }
@@ -151,15 +151,13 @@ class LiveQueuePositionEstimator
   void onLevelUpdate(SymbolId symbol, Side side, Price price, Quantity newQty,
                      int64_t tsNs)
   {
-    const LevelKey level{symbol, side, price.raw()};
-    noteLevel(level, newQty);
     const std::optional<Quantity> before = _tracker.levelVolume(symbol, side, price);
     if (!before)
     {
       return;
     }
     _tracker.onLevelUpdate(symbol, side, price, newQty);
-    noteCancels(level, before, newQty, tsNs);
+    noteCancels({symbol, side, price.raw()}, before, newQty, tsNs);
   }
 
   // Read -----------------------------------------------------------
@@ -267,6 +265,19 @@ class LiveQueuePositionEstimator
     }
   }
 
+  int64_t oursLeftAt(const LevelKey& level) const
+  {
+    int64_t left = 0;
+    if (const auto at = _ordersAt.find(level); at != _ordersAt.end())
+    {
+      for (OrderId orderId : at->second)
+      {
+        left += _tracker.snapshot(orderId)->remaining.raw();
+      }
+    }
+    return left;
+  }
+
   template <typename Fn>
   void forEachAt(const LevelKey& level, Fn&& fn)
   {
@@ -276,18 +287,6 @@ class LiveQueuePositionEstimator
       {
         fn(_orders.at(orderId));
       }
-    }
-  }
-
-  void noteLevel(const LevelKey& level, Quantity qty)
-  {
-    if (qty.isZero())
-    {
-      _lastLevelQty.erase(level);
-    }
-    else
-    {
-      _lastLevelQty[level] = qty.raw();
     }
   }
 
@@ -304,21 +303,27 @@ class LiveQueuePositionEstimator
     }
     else if (_hiddenPolicy == HiddenOrderPolicy::InferIfTradeExceedsVisible)
     {
-      // Compare reported trade volume against the last-known visible
-      // level total on either side at this price. We do not know which
-      // side the trade hit, so we check both and pick the smaller
-      // cached visible (conservative: under-attribute to hidden).
-      const int64_t cachedBid =
-          lookupLevel({symbol, Side::BUY, price.raw()});
-      const int64_t cachedAsk =
-          lookupLevel({symbol, Side::SELL, price.raw()});
-      const int64_t cachedVisible = (cachedBid > 0 && cachedAsk > 0)
-                                        ? std::min(cachedBid, cachedAsk)
-                                        : (cachedBid > 0 ? cachedBid : cachedAsk);
-      if (cachedVisible > 0 && tradeQty.raw() > cachedVisible)
+      // What the level still shows after the trades so far. The feed does not
+      // say which side the trade took: with orders on both, the smaller counts.
+      // A level that shows nothing gives nothing to compare with.
+      int64_t shown = 0;
+      int64_t ours = 0;
+      for (const Side side : {Side::BUY, Side::SELL})
       {
-        hiddenAttributedRaw = tradeQty.raw() - cachedVisible;
-        visibleTradeRaw = cachedVisible;
+        const int64_t qty = _tracker.levelVolume(symbol, side, price).value_or(Quantity{}).raw();
+        if (qty > 0 && (shown == 0 || qty < shown))
+        {
+          shown = qty;
+          ours = oursLeftAt({symbol, side, price.raw()});
+        }
+      }
+      // The size given with an order is without the order, so a trade that goes
+      // on into ours has nothing hidden in it. Once an update of the level has
+      // counted ours too, this finds less hidden volume, never more.
+      if (shown > 0 && tradeQty.raw() > shown + ours)
+      {
+        hiddenAttributedRaw = tradeQty.raw() - shown;
+        visibleTradeRaw = shown;
       }
     }
 
@@ -351,22 +356,12 @@ class LiveQueuePositionEstimator
     }
   }
 
-  int64_t lookupLevel(const LevelKey& k) const
-  {
-    auto it = _lastLevelQty.find(k);
-    return it == _lastLevelQty.end() ? 0 : it->second;
-  }
-
   OrderQueueTracker _tracker;
   std::unordered_map<OrderId, OrderState> _orders;
   std::unordered_map<LevelKey, std::vector<OrderId>, LevelKeyHash> _ordersAt;
   int64_t _halfLifeNs{60'000'000'000LL};  // 60s default
   double _shrinkFactor{0.85};
   HiddenOrderPolicy _hiddenPolicy{HiddenOrderPolicy::Ignore};
-  // Cache of last-known level totals keyed by (symbol, side, price).
-  // Used by InferIfTradeExceedsVisible to decide how much of a trade
-  // was hidden vs visible.
-  std::unordered_map<LevelKey, int64_t, LevelKeyHash> _lastLevelQty;
 };
 
 }  // namespace lrvx

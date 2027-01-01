@@ -505,6 +505,12 @@ bool HyperliquidOrderLedger::replaced(OrderId key) const
   return entry && entry->replaced;
 }
 
+bool HyperliquidOrderLedger::isIdPassedOn(const HyperliquidLedgerOrder& order) const
+{
+  std::lock_guard lock(_mutex);
+  return keyOfLocked(order.id) != order.key;
+}
+
 std::optional<HyperliquidOrderLedger::Replace> HyperliquidOrderLedger::takeReplace(OrderId oldKey)
 {
   std::lock_guard lock(_mutex);

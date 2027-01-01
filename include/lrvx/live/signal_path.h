@@ -14,6 +14,7 @@
 #include "lrvx/live/forwarded_orders.h"
 #include "lrvx/run/trace_handlers.h"
 #include "lrvx/strategy/abstract_signal_handler.h"
+#include "lrvx/strategy/refused_order.h"
 #include "lrvx/strategy/signal.h"
 #include "lrvx/strategy/signal_refusal.h"
 
@@ -68,6 +69,11 @@ class SignalPath
   /// warning.
   void setRefusalHandler(SignalRefusalHandler handler) { _onRefusal = std::move(handler); }
 
+  using AnswerHandler = std::function<void(OrderEvent)>;
+  /// Takes the order event that answers a refused order or change, inside the
+  /// emit. Set before the first signal.
+  void setAnswerHandler(AnswerHandler handler) { _onAnswer = std::move(handler); }
+
   /// The executor's start and stop, which follow the host's.
   void startExecutor() { _executor.start(); }
   void stopExecutor() { _executor.stop(); }
@@ -95,7 +101,7 @@ class SignalPath
  private:
   void setGate(ForwardedOrders::Hook hook, Attached<Gate>& slot, Gate gate);
 
-  bool passesGates(const Signal& signal, const Signal& shown);
+  std::string_view refusedBy(const Signal& signal, const Signal& shown);
   bool passesGate(const Attached<Gate>& slot, const Signal& signal, const Signal& shown,
                   std::string_view gate, std::string_view token);
   bool modify(const Signal& signal, Order& order);
@@ -104,6 +110,8 @@ class SignalPath
                       IOrderExecutor& executor);
   bool canTake(const IOrderExecutor& executor, ExecutorCall call, const Signal& signal);
   void refuse(const Signal& signal, std::string_view token, const std::string& reason);
+  void answerPlacement(const Signal& signal, std::string_view token);
+  void answerChange(const Order& newOrder, std::string_view token);
 
   ForwardedOrders _orders;
   Attached<Gate> _killSwitch;
@@ -116,6 +124,7 @@ class SignalPath
   run::TraceWrites _traceWrites;
   std::atomic<int64_t> _traceFeedTsNs{0};
   SignalRefusalHandler _onRefusal;
+  AnswerHandler _onAnswer;
 };
 
 }  // namespace lrvx
