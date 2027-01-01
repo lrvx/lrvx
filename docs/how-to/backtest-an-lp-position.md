@@ -68,6 +68,33 @@ pos.impermanent_loss()           # < 0 -- the LP underperforms holding
 For a fee-free constant-product pool the loss matches the closed form
 `2 * sqrt(r) / (1 + r) - 1`, where `r` is the price ratio since entry.
 
+## A Uniswap v3 position
+
+A v3 position covers a range of prices. Give the range as `lower` and `upper`, two prices of
+token0 in token1. `value` sets the liquidity of the position; without it that is the current
+liquidity of the pool.
+
+```python
+v3 = dex.UniswapV3.from_price(weth, usdc, 2000, 10**18, fee="0.05%")
+pos = dex.LpPosition(v3, value="100000 USDC", lower=1800, upper=2200)
+
+v3.swap("1000 WETH")             # the price drops to 1832.52
+pos.value()                      # 94146.56
+pos.hodl_value()                 # 96017.39
+pos.impermanent_loss()           # -0.0195
+```
+
+At a price `p` inside the range from `a` to `b`, liquidity `L` holds
+`L * (1/sqrt(p) - 1/sqrt(b))` of token0 and `L * (sqrt(p) - sqrt(a))` of token1. Outside the
+range the amounts stop changing. Below it the position is all token0, and its value still
+follows the price. Above it the position is all token1, and its value stays the same.
+
+The fees the position earns are not included.
+
+A v3 pool without a range is a `ValueError`, and so is a range for a `UniswapV2` or a
+`RaydiumCp` pool. `Tape.replay` knows no range, so on a v3 pool `lp_value` and `il` are
+`None`.
+
 ## Checkpoints and drift
 
 A checkpoint asserts the pool's reserves at a timestamp. If the replayed state disagrees —

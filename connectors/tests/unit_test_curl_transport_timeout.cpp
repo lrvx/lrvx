@@ -323,9 +323,7 @@ class Completion
   bool _done{false};
 };
 
-// Signals `done` on the rejection the executor publishes when the transport
-// gives up, so the test can wait for the in-flight request instead of
-// sleeping for it.
+// Signals `done` when the executor publishes a rejection.
 class RejectionWatcher final : public IOrderExecutionListener
 {
  public:
@@ -525,12 +523,17 @@ TEST(CurlTransportTimeout, OrderSubmitDoesNotHoldTheStrategyThread)
   EXPECT_LE(returned, 700) << "submitOrder() held the calling thread for " << returned
                            << " ms while the venue said nothing";
 
-  // Also the wait for the in-flight request to finish before the peer and the
-  // transport go away: a submit that returns fast because it dropped the
-  // order is not the property under test.
-  EXPECT_TRUE(done.waitFor(10s)) << "the timed-out submit produced no rejection";
+  // A submit that returns fast because it dropped the order is not the property
+  // under test.
+  EXPECT_TRUE(peer.waitForRequests(1, 10s)) << "the order never reached the venue";
 
+  // stop() returns once the request in flight has timed out. The venue has the
+  // order, so the timeout is not a rejection.
+  transport->stop();
+  bus.flush();
   bus.stop();
+  EXPECT_FALSE(done.waitFor(0ms)) << "an order the venue has received was reported as rejected";
+  EXPECT_TRUE(tracker.isActive(order.id));
 }
 
 // The asynchronous shape itself, which the bounded-timeout assertions above
@@ -691,12 +694,12 @@ TEST(CurlTransportTimeout, FullSendQueueRefusesAndStopAnswersTheRemainder)
   ASSERT_EQ(finalErrors.size(), 4u)
       << "every one of the four requests must be answered exactly once; " << finalErrors.size()
       << " answers arrived";
-  const auto stopped = static_cast<std::size_t>(
-      std::count_if(finalErrors.begin(), finalErrors.end(),
-                    [](const std::string& e)
-                    {
-                      return e.find("stopped before the request was sent") != std::string::npos;
-                    }));
+  const auto stopped =
+      static_cast<std::size_t>(std::count_if(finalErrors.begin(), finalErrors.end(),
+                                             [](const std::string& e)
+                                             {
+                                               return e == "request not sent: Transport stopped";
+                                             }));
   EXPECT_EQ(stopped, 2u) << "the requests still queued at stop() were not answered";
 
   // Only the first request ever left the process.

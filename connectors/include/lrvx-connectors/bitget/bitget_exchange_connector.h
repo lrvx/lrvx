@@ -18,6 +18,7 @@
 #include <lrvx/connector/abstract_exchange_connector.h>
 #include <lrvx/engine/symbol_registry.h>
 #include <lrvx/execution/bus/order_execution_bus.h>
+#include <lrvx/execution/order_tracker.h>
 #include <lrvx/log/abstract_logger.h>
 #include <lrvx/net/abstract_websocket_client.h>
 
@@ -111,6 +112,12 @@ class BitgetExchangeConnector : public IExchangeConnector
 
   std::string exchangeId() const override { return "bitget"; }
 
+  // The tracker the order executor was built with, set before start(). The
+  // private stream reports fills and the ends of orders to it. Without this the
+  // tracker holds every order as live, and once it is full the executor rejects
+  // new ones. Not owned.
+  void setOrderTracker(OrderTracker* tracker) { _orderTracker = tracker; }
+
   SymbolId resolveSymbolId(std::string_view symbol);
 
   // Reads every configured symbol's instrument info (see the config's
@@ -197,8 +204,10 @@ class BitgetExchangeConnector : public IExchangeConnector
   // The venue re-pushes an order's current state after every private
   // resubscribe, so the same fill can arrive more than once. accBaseVolume is
   // the order's cumulative filled quantity; publishing only what it adds makes
-  // the repeat a no-op instead of a second fill. See FillWatermark.
-  FillWatermark _reportedFill;
+  // the repeat a no-op instead of a second fill. Kept by the venue's orderId: a
+  // modify makes a new order, which can have the same id here, and its total
+  // starts at zero. See BasicFillWatermark.
+  BasicFillWatermark<std::string> _reportedFill;
 
   InstrumentSpecTable _specs;
   // Per-symbol book integrity. Bitget's books channel carries a "seq" that
@@ -243,6 +252,7 @@ class BitgetExchangeConnector : public IExchangeConnector
 
   pool::Pool<BookUpdateEvent, config::DEFAULT_CONNECTOR_POOL_CAPACITY> _bookPool;
   OrderExecutionBus* _orderBus = nullptr;
+  OrderTracker* _orderTracker = nullptr;
 };
 
 }  // namespace lrvx

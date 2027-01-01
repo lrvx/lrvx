@@ -118,6 +118,10 @@ Any other order's signal has an empty payload. Validate compares payloads with t
 
 The manifest of a bundle packed this way has `conditional_triggers_recorded: true`. A bundle without the key was packed when the trace held no trigger; its replay writes none, so it validates as it did.
 
+### Order flags
+
+Every order event has the order's post-only, reduce-only and ioc marks in `flags`, the same as the C++ capture listener writes, and validate compares them with the rest of the record. The manifest of a bundle packed this way has `order_flags_recorded: true`. A bundle without the key was packed when `flags` was always 0; its replay writes 0, so it validates as it did.
+
 ### Record by record
 
 A bundle packed now records `lrvxrun_records_comparable: true` in its manifest, and validate reads every signal, order-event and fill record from both traces and compares them in order, field by field. A record that differs is one diff line naming the record and the fields, for example `lrvxrun_fills[1]: price_raw actual=10100000000 expected=10100000001`; a record that one side has and the other does not is named as missing. Before this the comparison was of the counts alone, so a fill at another price, an order on the other side or a signal under another name passed as long as the number of records agreed.

@@ -10,6 +10,7 @@
 #include "lrvx/run/trace_reader.h"
 
 #include "lrvx/replay/binary_format_v1.h"
+#include "trace_files.h"
 
 #include <algorithm>
 #include <cstring>
@@ -33,6 +34,23 @@ size_t safeReserveCount(uint32_t declared, size_t segmentBytes, size_t recordByt
   const size_t frameBytes = sizeof(lrvx::replay::FrameHeader) + recordBytes;
   const size_t possible = frameBytes > 0 ? segmentBytes / frameBytes : 0;
   return std::min(static_cast<size_t>(declared), possible);
+}
+
+// A closed segment must contain its declared frames. An interrupted writer
+// left the count at zero, so only a complete next frame can be read.
+bool hasFrame(const std::vector<uint8_t>& bytes, size_t cursor, uint32_t count, size_t read)
+{
+  if (count != 0)
+  {
+    return read < count;
+  }
+  lrvx::replay::FrameHeader frame{};
+  if (bytes.size() - cursor < sizeof(frame))
+  {
+    return false;
+  }
+  std::memcpy(&frame, bytes.data() + cursor, sizeof(frame));
+  return frame.size <= bytes.size() - cursor - sizeof(frame);
 }
 
 // Minimal JSON pull parser. Just enough to read the manifest produced by the
@@ -230,6 +248,22 @@ void TraceReader::loadManifest()
 {
   std::filesystem::path manifest_path = std::filesystem::path(_root) / "manifest.json";
   std::ifstream in(manifest_path);
+  if (!in && !std::filesystem::exists(manifest_path))
+  {
+    for (const auto kind : detail::kSegmentKinds)
+    {
+      const auto* name = detail::segmentName(kind);
+      const auto path = std::filesystem::path(_root) / name;
+      if (std::filesystem::is_regular_file(std::filesystem::symlink_status(path)))
+      {
+        _manifest.segments.push_back({name, kind, std::filesystem::file_size(path)});
+      }
+    }
+    if (!_manifest.segments.empty())
+    {
+      return;
+    }
+  }
   if (!in)
   {
     throw std::runtime_error("trace reader: missing manifest at " + manifest_path.string());
@@ -464,7 +498,7 @@ std::vector<OwnedSignal> TraceReader::readAllSignals()
   auto bytes = readSegmentBytes(seg->name);
   if (bytes.size() < sizeof(RunSegmentHeader))
   {
-    throw std::runtime_error("trace reader: signal segment shorter than header");
+    return out;
   }
   RunSegmentHeader hdr{};
   std::memcpy(&hdr, bytes.data(), sizeof(hdr));
@@ -474,7 +508,7 @@ std::vector<OwnedSignal> TraceReader::readAllSignals()
   }
   size_t cursor = sizeof(hdr);
   out.reserve(safeReserveCount(hdr.event_count, bytes.size(), sizeof(SignalRecord)));
-  for (uint32_t i = 0; i < hdr.event_count; ++i)
+  while (hasFrame(bytes, cursor, hdr.event_count, out.size()))
   {
     if (cursor + sizeof(lrvx::replay::FrameHeader) > bytes.size())
     {
@@ -561,7 +595,7 @@ std::vector<OwnedOrderEvent> TraceReader::readAllOrderEvents()
   auto bytes = readSegmentBytes(seg->name);
   if (bytes.size() < sizeof(RunSegmentHeader))
   {
-    throw std::runtime_error("trace reader: order segment shorter than header");
+    return out;
   }
   RunSegmentHeader hdr{};
   std::memcpy(&hdr, bytes.data(), sizeof(hdr));
@@ -571,7 +605,7 @@ std::vector<OwnedOrderEvent> TraceReader::readAllOrderEvents()
   }
   size_t cursor = sizeof(hdr);
   out.reserve(safeReserveCount(hdr.event_count, bytes.size(), sizeof(OrderEventRecord)));
-  for (uint32_t i = 0; i < hdr.event_count; ++i)
+  while (hasFrame(bytes, cursor, hdr.event_count, out.size()))
   {
     if (cursor + sizeof(lrvx::replay::FrameHeader) > bytes.size())
     {
@@ -643,7 +677,7 @@ std::vector<FillRecord> TraceReader::readAllFills()
   auto bytes = readSegmentBytes(seg->name);
   if (bytes.size() < sizeof(RunSegmentHeader))
   {
-    throw std::runtime_error("trace reader: fill segment shorter than header");
+    return out;
   }
   RunSegmentHeader hdr{};
   std::memcpy(&hdr, bytes.data(), sizeof(hdr));
@@ -653,7 +687,7 @@ std::vector<FillRecord> TraceReader::readAllFills()
   }
   size_t cursor = sizeof(hdr);
   out.reserve(safeReserveCount(hdr.event_count, bytes.size(), sizeof(FillRecord)));
-  for (uint32_t i = 0; i < hdr.event_count; ++i)
+  while (hasFrame(bytes, cursor, hdr.event_count, out.size()))
   {
     if (cursor + sizeof(lrvx::replay::FrameHeader) > bytes.size())
     {

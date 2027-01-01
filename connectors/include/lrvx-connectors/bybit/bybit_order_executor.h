@@ -10,6 +10,8 @@
 #pragma once
 
 #include "lrvx-connectors/execution/executor_policies.h"
+#include "lrvx-connectors/execution/lifeline.h"
+#include "lrvx-connectors/execution/sent_orders.h"
 
 #include <lrvx/engine/symbol_registry.h>
 #include <lrvx/execution/abstract_executor.h>
@@ -17,8 +19,11 @@
 #include <lrvx/execution/order.h>
 #include <lrvx/execution/order_tracker.h>
 
+#include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace lrvx
 {
@@ -107,6 +112,9 @@ class BybitOrderExecutorT : public IOrderExecutor
   // it should have fired. Bitget already has this; Bybit did not.
   void setOrderBus(OrderExecutionBus* bus) { _orderBus = bus; }
 
+  // When the venue is asked about an order whose answer was lost.
+  void setLostOrderTiming(LostOrderTiming timing) { _sent.setTiming(std::move(timing)); }
+
  private:
   // The gate decides whether the request may leave and when; these are what
   // it runs -- inline on the caller when the budget had a token, on the
@@ -116,6 +124,11 @@ class BybitOrderExecutorT : public IOrderExecutor
   void sendSubmitOrder(const Order& order);
   void sendCancelOrder(OrderId orderId);
   void sendReplaceOrder(OrderId oldOrderId, const Order& newOrder);
+
+  void onSubmitAnswer(const std::shared_ptr<SentOrder>& sent, TimeoutOrderTracker::Wait wait,
+                      const VenueAck& ack);
+  void lookUp(const SentOrder& sent, const LookupRequest& request,
+              std::function<void(OrderLookup)> onAnswer);
 
   void publishRejection(const Order& order, const std::string& reason);
   void publishRateLimited(const Order& order);
@@ -127,12 +140,27 @@ class BybitOrderExecutorT : public IOrderExecutor
   // An amend the venue refused, or that never reached it: REPLACE_REJECTED
   // with the order that stays live and the replacement that was refused.
   void publishReplaceRejected(const Order& order, const Order& newOrder, const std::string& reason);
+  void publishReplaced(const Order& order, const Order& newOrder);
 
   std::unique_ptr<AuthenticatedRestClient> _client;
   SymbolRegistry* _registry;
   OrderTracker* _orderTracker;
   Policies _policies;
   OrderExecutionBus* _orderBus = nullptr;
+  // Every callback given to the client goes through guarded(_lifeline, ...):
+  // the transport can answer after the executor is gone.
+  std::shared_ptr<Lifeline> _lifeline{std::make_shared<Lifeline>()};
+  // Bybit refuses a request older than recv_window, 10 seconds here.
+  SentOrders _sent{_orderTracker, std::chrono::seconds(12),
+                   [this](const SentOrder& sent, const LookupRequest& request,
+                          std::function<void(OrderLookup)> onAnswer)
+                   {
+                     lookUp(sent, request, std::move(onAnswer));
+                   },
+                   [this](const Order& order, const std::string& reason)
+                   {
+                     publishRejection(order, reason);
+                   }};
 };
 
 using BybitOrderExecutor = BybitOrderExecutorT<NoPolicies>;

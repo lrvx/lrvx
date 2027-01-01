@@ -25,7 +25,7 @@ class L3OrderBook
 
   Quantity askAtPrice(Price price) const noexcept;
 
-  void buildFromSnapshot(const L3Snapshot& snap) noexcept;
+  [[nodiscard]] OrderStatus buildFromSnapshot(const L3Snapshot& snap) noexcept;
 
   L3Snapshot exportSnapshot() const;
 };
@@ -52,7 +52,7 @@ All mutating operations return an `OrderStatus` describing the outcome:
 enum class OrderStatus : uint8_t
 {
   Ok,         // Operation succeeded
-  NoCapacity, // MaxOrders orders are resting
+  NoCapacity, // The order or the snapshot does not fit in MaxOrders
   NotFound,   // OrderId not present
   Extant      // Duplicate OrderId on add
 };
@@ -67,6 +67,8 @@ Semantic Paths
 | `removeOrder` | `Ok` on successful order removal              |
 | `modifyOrder` | `NotFound` if OrderId does not exist          |
 | `modifyOrder` | `Ok` on successful order quantity update      |
+| `buildFromSnapshot` | `NoCapacity` if the snapshot has more than `MaxOrders` entries |
+| `buildFromSnapshot` | `Ok` on successful rebuild |
 
 No mutating operation leaves the book in a partially mutated state. All operations either succeed or inflict no state change. 
 
@@ -124,8 +126,9 @@ struct L3Snapshot
 - May allocate 
 
 `buildFromSnapshot(...)`
-- Clears all internal state
-- Replays snapshot orders via addOrder
+- Returns `NoCapacity` for a snapshot with more than `MaxOrders` entries, repeated ids included, and leaves the book as it is
+- Otherwise clears all internal state and returns `Ok`
+- Replays snapshot orders via addOrder, so a repeated id keeps its first order
 - Rebuilds:
 - order indices
 - price indices

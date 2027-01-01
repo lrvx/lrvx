@@ -55,6 +55,14 @@ struct CurlTimeoutConfig
 // requests as fast as the strategy produces them; the request is refused
 // through onError rather than growing the queue without limit, so the caller
 // publishes a rejection instead of believing an order is in flight.
+//
+// A POST goes onto the wire at most once. libcurl would otherwise repeat it by
+// itself when a reused connection closes without an answer, and a venue that
+// had already filled the first copy would fill the second one too.
+//
+// An error starts with kRequestNotSent when the venue cannot have received the
+// request: a stopped transport, a full queue, no free session, a connection that
+// could not be made before a POST was written to it.
 struct CurlDispatchConfig
 {
   std::size_t senderThreads{1};
@@ -77,6 +85,11 @@ class CurlTransport : public ITransport
             MoveOnlyFunction<void(std::string_view)> onSuccess,
             MoveOnlyFunction<void(std::string_view)> onError) override;
 
+  void get(std::string_view url,
+           const std::vector<std::pair<std::string_view, std::string_view>>& headers,
+           MoveOnlyFunction<void(std::string_view)> onSuccess,
+           MoveOnlyFunction<void(std::string_view)> onError) override;
+
   void postWithTimeout(std::string_view url, std::string_view body,
                        const std::vector<std::pair<std::string_view, std::string_view>>& headers,
                        MoveOnlyFunction<void(std::string_view)> onSuccess,
@@ -91,6 +104,7 @@ class CurlTransport : public ITransport
   // the sender thread picks the request up.
   struct Request
   {
+    bool isGet{false};
     std::string url;
     std::string body;
     std::vector<std::pair<std::string, std::string>> headers;
@@ -100,7 +114,7 @@ class CurlTransport : public ITransport
     long requestTimeoutMs{0};
   };
 
-  void submit(std::string_view url, std::string_view body,
+  void submit(bool isGet, std::string_view url, std::string_view body,
               const std::vector<std::pair<std::string_view, std::string_view>>& headers,
               MoveOnlyFunction<void(std::string_view)> onSuccess,
               MoveOnlyFunction<void(std::string_view)> onError, long connectTimeoutMs,

@@ -181,9 +181,16 @@ creator fee, the common case, is identical either way.
 
 The two balances are the swappable reserves -- each vault's balance minus its
 accumulated protocol, fund, and creator fees, which is what the program feeds the
-curve. They move the way the program's result does: the input reserve grows by the
-input net of fees (the fee is set aside, not added to the reserve), and the output
-reserve falls by the full swapped amount. It is a separate class from
+curve. They move the way the program does. The price of the swap uses the input
+net of the whole fee, but most of the trade fee belongs to the liquidity providers
+and stays in the pool. Only the protocol and fund shares of the trade fee (12% and
+4% of it by default, each floored; `protocolFeeRate` and `fundFeeRate` over 1e6)
+and the creator fee leave it. With the creator fee on the input, the one ceil-div
+fee is split first: the creator gets `floor(fee * creatorRate / (tradeRate +
+creatorRate))` and the rest is the trade fee. So the input reserve grows by the
+input minus the protocol, fund and creator fees, and the output reserve falls by
+the full swapped amount. The pool grows from its fees from swap to swap, and a
+pool tape's checkpoint at the program's reserves replays without drift. It is a separate class from
 `ConstantProductCurve`, sharing the formula but not the fee, and it implements the
 same `INTokenCurve` -- a Solana pool is just another curve, no interface change. It
 reproduces the program's own integer test vectors to the lamport.

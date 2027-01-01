@@ -20,21 +20,22 @@ namespace lrvx::risk
 {
 
 // One row in the aggregator's view. Mirrors lrvx.portfolio_risk
-// .StrategyAccount; daily_pnl is derived (realized + unrealized + fees).
+// .StrategyAccount; daily_pnl is derived (realized + unrealized - fees).
 struct StrategyAccount
 {
   std::string name;
   double realized_pnl{0.0};
   double unrealized_pnl{0.0};
-  double fees{0.0};
+  double fees{0.0};  // what was paid, never negative: a rebate is realized PnL
   double gross_exposure{0.0};
   double net_exposure{0.0};
   uint64_t trade_count{0};
 
-  double dailyPnl() const { return realized_pnl + unrealized_pnl + fees; }
+  double dailyPnl() const { return realized_pnl + unrealized_pnl - fees; }
 };
 
-// Portfolio-level limits. nullopt = "no cap on this dimension".
+// Portfolio-level limits. nullopt = "no cap on this dimension". The two `_pct`
+// caps are fractions from 0 to below 1: 0.20 is 20 percent.
 struct RiskRules
 {
   std::optional<double> max_drawdown_pct{};
@@ -77,7 +78,9 @@ class PortfolioRiskAggregator
   // and every order went through. Once any profit landed, the peak became
   // that profit alone and a pullback from +1000 to +500 read as a 50%
   // drawdown on an account deep in the red. Asking for a drawdown cap without
-  // a positive initial equity now throws std::invalid_argument.
+  // a positive initial equity now throws std::invalid_argument, and so does a
+  // rule set to NaN or a `_pct` cap that is not a fraction. Both shares are at
+  // most 1, so a cap of 20 would never trip.
   explicit PortfolioRiskAggregator(RiskRules rules = {},
                                    double initial_equity = 0.0);
 
@@ -85,6 +88,8 @@ class PortfolioRiskAggregator
   // of `update` are written; bits 0..5 correspond to
   // realized_pnl, unrealized_pnl, fees, gross_exposure,
   // net_exposure, trade_count. Missing strategy creates a new row.
+  // Throws std::invalid_argument on a value that is not finite and on
+  // negative fees, before anything is written.
   void update(const std::string& name, const StrategyAccount& fields,
               uint8_t field_mask);
 
@@ -97,9 +102,11 @@ class PortfolioRiskAggregator
   // `side` is "buy" / "sell" / "reduce" (case-insensitive). Invalid sides
   // and non-finite notionals return an `invalid_order` breach. "reduce" always
   // marks the order as risk-reducing; "buy" and "sell" are read against the
-  // strategy's reported `net_exposure`, falling back to its gross exposure
-  // when the caller has never reported a net. Risk-reducing orders pass every
-  // state limit, which is the point of having them.
+  // strategy's reported `net_exposure`. When the caller has never reported a
+  // net, the gross exposure is read as a long position of that size: a sell
+  // below twice the gross reduces risk, and from there on it adds the notional
+  // less twice the gross. Risk-reducing orders pass every state limit, which is
+  // the point of having them.
   std::optional<Breach> checkOrder(const std::string& strategy,
                                    double notional,
                                    const std::string& side) const;

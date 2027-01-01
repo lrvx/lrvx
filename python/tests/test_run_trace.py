@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import signal
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -169,3 +173,38 @@ def test_unknown_path_raises(tmp_path) -> None:
     with pytest.raises(RuntimeError) as exc:
         TraceReader(missing)
     assert missing in str(exc.value)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGTERM is a POSIX signal")
+def test_trace_survives_sigterm(tmp_path: Path) -> None:
+    script = '''
+import os, signal, sys
+from lrvx import TraceRecorder
+
+rec = TraceRecorder(sys.argv[1], strategy_id="live")
+for i in range(10):
+    rec.write_signal(run_ts_ns=i + 1, signal_id=i)
+os.kill(os.getpid(), signal.SIGTERM)
+'''
+    child = subprocess.run([sys.executable, "-c", script, str(tmp_path)], timeout=30)
+    assert child.returncode == -signal.SIGTERM
+    reader = TraceReader(str(tmp_path))
+    assert reader.strategy_id == "live"
+    assert [s["signal_id"] for s in reader.read_all_signals()] == list(range(10))
+
+
+def test_overwrite_and_flush_settings(tmp_path: Path) -> None:
+    path = str(tmp_path)
+    rec = TraceRecorder(path)
+    rec.write_fill(run_ts_ns=1)
+    rec.close()
+    with pytest.raises(RuntimeError, match="overwrite"):
+        TraceRecorder(path)
+    assert len(TraceReader(path).read_all_fills()) == 1
+
+    rec = TraceRecorder(path, overwrite=True, flush_every=2)
+    for i in range(2):
+        rec.write_signal(run_ts_ns=i)
+    assert len(TraceReader(path).read_all_signals()) == 2
+    assert not (tmp_path / "fills-000000.bin").exists()
+    rec.close()

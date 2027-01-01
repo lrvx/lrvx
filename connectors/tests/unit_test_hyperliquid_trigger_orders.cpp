@@ -506,7 +506,7 @@ TEST(HyperliquidTriggerOrders, VenueErrorOnTriggerIsRejected)
   ASSERT_EQ(statusesFor(evs, 10), (std::vector<OrderEventStatus>{OrderEventStatus::SUBMITTED,
                                                                  OrderEventStatus::REJECTED}));
   EXPECT_EQ(evs[1].rejectReason, "Reduce only order would increase position.");
-  EXPECT_FALSE(h.tracker.exists(10));
+  EXPECT_EQ(h.tracker.getStatus(10), OrderEventStatus::REJECTED);
 }
 
 // ---------------------------------------------------------------- position TP/SL
@@ -580,7 +580,7 @@ TEST(HyperliquidPositionTpsl, BareWaitingStatusesAndPerLegErrors)
                                                                  OrderEventStatus::REJECTED}));
   ASSERT_TRUE(h.tracker.get(24).has_value());
   EXPECT_FALSE(h.tracker.get(24)->clientOrderId.empty()) << "cancellable by cloid";
-  EXPECT_FALSE(h.tracker.exists(25));
+  EXPECT_EQ(h.tracker.getStatus(25), OrderEventStatus::REJECTED);
 }
 
 TEST(HyperliquidPositionTpsl, TopLevelErrorRejectsBothLegs)
