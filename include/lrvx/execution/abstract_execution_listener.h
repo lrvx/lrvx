@@ -81,7 +81,7 @@ class IOrderExecutionListener : public ISubscriber
   // Replace-in-flight lifecycle. SUBMITTED fires immediately on
   // replaceOrder(); ACCEPTED fires after the ack latency on
   // successful replacement; REJECTED fires when the replace cannot
-  // complete (typically because the original order filled in the
+  // complete (typically because the original order ended in the
   // ack window). The terminal REPLACED status still fires through
   // onOrderReplaced(). Backtest only — live exchanges have their
   // own replace semantics.

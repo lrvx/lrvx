@@ -390,4 +390,121 @@ TEST(AdaptiveFeeWhirlpoolTest, CurrentTickGivesTheSideOfATickWithoutLiquidity)
   EXPECT_EQ(out(listed, 639, 1), out({}, 640, 1));
 }
 
+TEST(AdaptiveFeeWhirlpoolTest, SetTimeMatchesFreshCurveAcrossDecayRegions)
+{
+  AdaptiveFeeVariables v;
+  v.lastReferenceUpdateTimestamp = TS;
+  v.lastMajorSwapTimestamp = TS;
+  v.volatilityReference = 33883;
+  v.volatilityAccumulator = 33883;
+  v.tickGroupIndexReference = 0;
+
+  const AdaptiveFeeConstants c = constants(1500);
+  const u256 in = D("10000000000");
+
+  // < filterPeriod (29s), between filterPeriod and decayPeriod (30s, 599s), >= decayPeriod (600s)
+  for (const uint64_t dt : {uint64_t{29}, uint64_t{30}, uint64_t{599}, uint64_t{600}})
+  {
+    AdaptiveFeeWhirlpoolCurve moved(D(SP), D(L), STATIC, {}, 0, TS, c, v);
+    moved.setTime(TS - 10);  // earlier timestamp ignored
+    EXPECT_EQ(moved.timestamp(), TS);
+    moved.setTime(TS + dt);
+    EXPECT_EQ(moved.timestamp(), TS + dt);
+
+    const AdaptiveFeeWhirlpoolCurve fresh(D(SP), D(L), STATIC, {}, 0, TS + dt, c, v);
+    const AdaptiveFeeVariables before = moved.variables();
+    for (const std::size_t i : {0u, 1u})
+    {
+      EXPECT_EQ(moved.amountOut(i, 1 - i, in).toDec(), fresh.amountOut(i, 1 - i, in).toDec());
+    }
+    // amountOut leaves pool fee variables untouched
+    EXPECT_EQ(moved.variables().volatilityReference, before.volatilityReference);
+    EXPECT_EQ(moved.variables().volatilityAccumulator, before.volatilityAccumulator);
+    EXPECT_EQ(moved.variables().lastReferenceUpdateTimestamp, before.lastReferenceUpdateTimestamp);
+    EXPECT_EQ(moved.variables().lastMajorSwapTimestamp, before.lastMajorSwapTimestamp);
+  }
+}
+
+TEST(AdaptiveFeeWhirlpoolTest, UpdateReferenceBoundariesMatchChain)
+{
+  AdaptiveFeeConstants c = constants(1500);
+  WhirlpoolFeeRateManager mgr{c};
+
+  const uint64_t baseTs = 1798722267;
+  const uint64_t deltas[] = {29, 30, 599, 600};
+  const uint32_t expectedRef[] = {33883u, 16941u, 16941u, 0u};
+
+  for (std::size_t k = 0; k < 4; ++k)
+  {
+    AdaptiveFeeVariables v;
+    v.lastReferenceUpdateTimestamp = baseTs;
+    v.lastMajorSwapTimestamp = 1798722123;
+    v.volatilityReference = 33883;
+    v.volatilityAccumulator = 33883;
+    v.tickGroupIndexReference = -6932;
+
+    mgr.updateReference(v, -6932, baseTs + deltas[k]);
+    EXPECT_EQ(v.volatilityReference, expectedRef[k]);
+  }
+}
+
+TEST(AdaptiveFeeWhirlpoolTest, LastMajorSwapTimestampUpdatesAtThresholdBothDirections)
+{
+  const AdaptiveFeeConstants c = constants(1500);
+  const u256 q64 = u256::fromDec("18446744073709551616");
+  const u256 factor = whirlpool_tick::sqrtPriceFromTick(static_cast<int32_t>(c.majorSwapThresholdTicks));
+  const u256 startSqrt = D(SP);
+
+  auto makePool = [&]()
+  {
+    AdaptiveFeeVariables v;
+    v.lastReferenceUpdateTimestamp = TS;
+    v.lastMajorSwapTimestamp = TS - 1000;
+    AdaptiveFeeWhirlpoolCurve pool(startSqrt, D(L), STATIC, {}, 0, TS, c, v);
+    pool.setTime(TS + 50);
+    return pool;
+  };
+
+  for (const bool aToB : {true, false})
+  {
+    const std::size_t i = aToB ? 0u : 1u;
+    const std::size_t j = 1u - i;
+
+    u256 lo(1);
+    u256 hi = D("50000000000000");
+    while (lo < hi)
+    {
+      const u256 mid = (lo + hi) / u256(2);
+      auto probe = makePool();
+      probe.applySwap(i, j, mid);
+      const u256 post = probe.sqrtPrice();
+      const u256 smaller = startSqrt < post ? startSqrt : post;
+      const u256 larger = startSqrt < post ? post : startSqrt;
+      if (larger >= mulDiv(smaller, factor, q64))
+      {
+        hi = mid;
+      }
+      else
+      {
+        lo = mid + u256(1);
+      }
+    }
+
+    // Just below threshold: lastMajorSwapTimestamp unchanged.
+    auto below = makePool();
+    below.applySwap(i, j, lo - u256(1));
+    EXPECT_EQ(below.variables().lastMajorSwapTimestamp, TS - 1000);
+
+    // At/above threshold: lastMajorSwapTimestamp becomes the swap timestamp.
+    auto atThreshold = makePool();
+    atThreshold.applySwap(i, j, lo);
+    EXPECT_EQ(atThreshold.variables().lastMajorSwapTimestamp, TS + 50);
+  }
+
+  // Zero-amount swap never updates lastMajorSwapTimestamp.
+  auto zeroPool = makePool();
+  zeroPool.applySwap(0, 1, u256(0));
+  EXPECT_EQ(zeroPool.variables().lastMajorSwapTimestamp, TS - 1000);
+}
+
 }  // namespace

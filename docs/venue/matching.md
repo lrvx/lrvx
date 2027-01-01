@@ -220,8 +220,8 @@ reads the pair again: the hold has returned its quantity to the book.
 
 ### Live risk limits
 
-The band, the fat-finger caps, the per-account order cap, the position cap and
-the margin requirement are changed with the sequenced `SetRiskLimits` command
+The band, the fat-finger caps, the per-account order cap, the limit on the peaks
+of an iceberg, the position cap and the margin requirement are changed with the sequenced `SetRiskLimits` command
 (control-plane verb `setRiskLimits`). A field mask says which limits the record
 carries, so raising one cannot zero another by omission.
 
@@ -448,7 +448,13 @@ profile does not allow.
   reduce-only and the iceberg peak included.
 - **TIF**: `GTC`, `IOC`, `FOK`, `GTD` (with `expiryNs`), `POST_ONLY`.
 - **Iceberg.** `visibleQuantity` shows a peak and hides the rest; the hidden
-  reserve is real liquidity for matching and stays out of the public feed.
+  reserve is real liquidity for matching and stays out of the public feed. 0, or
+  a peak as large as the order, shows it whole. Each peak trades on its own, so
+  an order that takes an iceberg whole prints a trade for every peak. The peak
+  is therefore held to `minQty` and `lotSize` like an order, and an iceberg may
+  have at most `maxIcebergPeaks` of them (100 unless configured, 0 = no limit).
+  One that breaks this is refused with `InvalidQuantity`. With no limit, a size
+  of 10 shown 0.00000001 at a time prints a billion trades inside one command.
 - **Peg.** `PegRef::{Bid,Ask,Mid}` plus a signed offset; repriced at each
   submit boundary, tick-aligned, clamped so it never crosses. The price comes
   from the market without the order itself, and an order already at that price
@@ -821,6 +827,7 @@ limits during volatility without a restart:
 | Fat finger | `maxOrderQty`, `maxOrderNotional` | `setFatFinger` |
 | LULD volatility band | `luldBps`, `luldHaltNs` | `setLuldBps` |
 | Max resting orders per account | `maxOpenOrders` | `setMaxOpenOrders` |
+| Max peaks of an iceberg | `maxIcebergPeaks` | `setMaxIcebergPeaks` |
 | Max position (perp) | `maxPositionQty` | `setPositionLimit` |
 | Margin requirement | `initialMarginBps`, `maintenanceMarginBps` | `setMarginBps` |
 | Halt | `halted` | `setHalted` |
@@ -838,6 +845,16 @@ It is also held to `maxOrderQty` and `maxOrderNotional` when it is sent
 can be sent again at a size that fits, one refused as it fires protects
 nothing. The notional is taken at the limit price, so a stop that fires a market
 order has none.
+
+`maxIcebergPeaks` is asked of new orders, of both sides of a quote, of a
+conditional order when it is sent, and of an amend that adds size or changes the
+price. The peaks are counted from the size left, so a partly filled iceberg has
+fewer, and making an order smaller is never refused for them. Lowering the limit
+leaves alone the icebergs that already rest and the stops that already wait.
+They keep their peaks through a restart too. To be rid of one, cancel it.
+Whether an order is an iceberg is judged by the size it was sent with: a
+reduce-only one that the position cuts below its peak is shown whole, and still
+shows no more than the peak if an amend makes it larger.
 
 `maxOpenOrders` counts resting orders. A stop that is waiting is not one of
 them. When it fires it trades first, and only what is left has to fit under the

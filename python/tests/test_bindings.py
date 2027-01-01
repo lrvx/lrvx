@@ -366,6 +366,19 @@ pt_avg.on_fill(0, "buy", 200.0, 2.0)
 check(approx(pt_avg.position(0), 4.0), "avg cost: position == 4.0")
 check(approx(pt_avg.avg_entry_price(0), 150.0), "avg cost: avg_entry == 150.0")
 
+# A cheap coin bought in many small parts: 1234 + 1000 * 1300 = 1001 * 1299 + 935
+# for each million, and 1001 * 2000 - 1301234 = 700766.
+for side, closing, sign in (("buy", "sell", 1), ("sell", "buy", -1)):
+    pt_cheap = lrvx.PositionTracker("average")
+    pt_cheap.on_fill(0, side, 0.00001234, 1e6)
+    for _ in range(1000):
+        pt_cheap.on_fill(0, side, 0.00001300, 1e6)
+    check(approx(pt_cheap.avg_entry_price(0), 0.00001299, 1e-12),
+          f"avg cost, {side}: small fills move the average of a cheap coin")
+    pt_cheap.on_fill(0, closing, 0.00002000, 1001e6)
+    check(approx(pt_cheap.realized_pnl(0), sign * 7007.66),
+          f"avg cost, {side}: the close counts what all the fills cost")
+
 # Multi-symbol
 pt2 = lrvx.PositionTracker("fifo")
 pt2.on_fill(0, "buy", 100.0, 2.0)

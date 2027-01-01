@@ -715,7 +715,8 @@ def test_timeout_or_network_error_produces_no_rejected(exc):
     strategy, _, errors, closed = _drive_with_closed_spy(
         fake, lambda syms: _RecordingReasons(syms, lambda s: s.limit_buy(99.0, 1.0)))
 
-    assert len(errors) == 1 and errors[0][1] is exc
+    assert errors[0][1] is exc
+    assert ["it may be live" in str(e) for _, e in errors[1:]] == [True], "the broker has stopped"
     assert strategy.reasons == []
     assert closed == []
 
@@ -751,7 +752,8 @@ def test_post_accept_value_error_produces_no_rejected():
         fake, lambda syms: _RecordingReasons(syms, lambda s: s.limit_buy(99.0, 1.0)))
 
     assert len(fake.calls) == 1
-    assert len(errors) == 1 and isinstance(errors[0][1], ValueError)
+    assert isinstance(errors[0][1], ValueError)
+    assert ["it may be live" in str(e) for _, e in errors[1:]] == [True], "the broker has stopped"
     assert strategy.reasons == []
     assert closed == []
 

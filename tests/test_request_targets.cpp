@@ -581,7 +581,8 @@ TEST(RequestTarget, AReplaceAboutAnEndedOrderDoesNotWaitForWhatWasAcceptedForIt)
   desk.replace(2, 1);
   desk.at(60).book(90.0, 101.0);
   EXPECT_EQ(desk.take(),
-            (Trail{"REPLACE_SUBMITTED 1->3", "CANCELED 5", "REPLACE_REJECTED 2 unknown_order"}));
+            (Trail{"REPLACE_SUBMITTED 1->3", "CANCELED 5", "REPLACE_REJECTED 1 unknown_order",
+                   "REPLACE_REJECTED 2 unknown_order"}));
   EXPECT_EQ(desk.outcome(), Trail{"REPLACE_REJECTED 1 unknown_order"});
 }
 
@@ -771,6 +772,228 @@ TEST(RequestTarget, ASubmitFromAnEventInsideACancelOfAllStandsBehindIt)
                                    "ACCEPTED 7"}));
 }
 
+// A book waits behind the acceptance of 6 and brings the acceptance of 7 before
+// its prices.
+struct RequestsAheadOfABook : Desk
+{
+  explicit RequestsAheadOfABook(bool hasVenue) : Desk(OutageType::Total)
+  {
+    exec.setVenueAvailability(hasVenue ? &venue : nullptr);
+    exec.setSubmitAckLatency(10, 0);
+    at(20);
+    submit(6);
+    submit(7);
+  }
+  void cancelAll() { at(50).exec.cancelAllOrders(SYM); }
+  Trail run(std::function<void()> onSecondAcceptance)
+  {
+    return run([this]
+               { cancelAll(); }, std::move(onSecondAcceptance));
+  }
+  Trail run(std::function<void()> onFirstAcceptance, std::function<void()> onSecondAcceptance)
+  {
+    on("ACCEPTED 6", std::move(onFirstAcceptance));
+    on("ACCEPTED 7", std::move(onSecondAcceptance));
+    for (const int64_t ns : {40, 60, 80, 99})
+    {
+      at(ns).book(90.0, 101.0);
+    }
+    Trail trail = without(take(), kOnTheWay);
+    std::ranges::sort(trail);
+    return trail;
+  }
+};
+
+void withAndWithoutAVenue(const std::function<void(RequestsAheadOfABook&)>& test)
+{
+  for (const bool hasVenue : {true, false})
+  {
+    SCOPED_TRACE(hasVenue ? "venue" : "no venue");
+    RequestsAheadOfABook desk(hasVenue);
+    test(desk);
+  }
+}
+
+TEST(RequestTarget, ACancelOfAllLeavesWhatIsSubmittedWhileTheMarketComesUpToIt)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        EXPECT_EQ(desk.run([&]
+                           { desk.submit(8); }),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "ACCEPTED 8", "CANCELED 1", "CANCELED 5",
+                         "CANCELED 6", "CANCELED 7", "SUBMITTED 6", "SUBMITTED 7",
+                         "SUBMITTED 8"}));
+        EXPECT_DOUBLE_EQ(desk.left(8), 10.0);
+      });
+}
+
+TEST(RequestTarget, ACancelOfAllFollowsWhatIsReplacedWhileTheMarketComesUpToIt)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        desk.exec.setReplaceAckLatency(10, 0);
+        desk.replace(1, 2);
+        EXPECT_EQ(desk.run([] {}),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "CANCELED 2", "CANCELED 5", "CANCELED 6",
+                         "CANCELED 7", "REPLACED 1->2", "SUBMITTED 6", "SUBMITTED 7"}));
+      });
+}
+
+TEST(RequestTarget, ACancelOfAllStandsBeforeTheReplacesMadeWhileTheMarketComesUpToIt)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        EXPECT_EQ(desk.run([&]
+                           { desk.replace(1, 2); }),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "CANCELED 1", "CANCELED 5", "CANCELED 6",
+                         "CANCELED 7", "REPLACE_REJECTED 1 unknown_order", "SUBMITTED 6",
+                         "SUBMITTED 7"}));
+      });
+}
+
+// An order sent from a bar callback waits for the next open.
+TEST(RequestTarget, ACancelOfAllTakesTheUnsentOrdersThatWereThere)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        desk.at(30).inBarCallback([&]
+                                  { desk.submit(8); });
+        EXPECT_EQ(desk.run([&]
+                           { desk.inBarCallback([&]
+                                                { desk.submit(9); }); }),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "CANCELED 1", "CANCELED 5", "CANCELED 6",
+                         "CANCELED 7", "CANCELED 8", "SUBMITTED 6", "SUBMITTED 7"}));
+        EXPECT_EQ(desk.exec.heldOrderCount(), 1u);
+      });
+}
+
+// The bar comes at 45 and sends the orders held for it. The request is made at
+// 50, while the bar still waits behind the book.
+TEST(RequestTarget, ACancelAheadOfABarReachesTheOrderThatTheBarSends)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        desk.at(30).inBarCallback([&]
+                                  { desk.submit(8); });
+        EXPECT_EQ(desk.run([&]
+                           { desk.at(45).flatBar(96.0); },
+                           [&]
+                           { desk.at(50).exec.cancelOrder(8); }),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "ACCEPTED 8", "CANCELED 8", "SUBMITTED 6",
+                         "SUBMITTED 7", "SUBMITTED 8"}));
+      });
+}
+
+TEST(RequestTarget, AReplaceAheadOfABarReachesTheOrderThatTheBarSends)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        desk.at(30).inBarCallback([&]
+                                  { desk.submit(8); });
+        EXPECT_EQ(desk.run([&]
+                           { desk.at(45).flatBar(96.0); },
+                           [&]
+                           {
+                             desk.at(50);
+ desk.replace(8, 9);
+                             desk.replace(9, 10); }),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "ACCEPTED 8", "REPLACED 8->9",
+                         "REPLACED 9->10", "SUBMITTED 6", "SUBMITTED 7", "SUBMITTED 8"}));
+        EXPECT_DOUBLE_EQ(desk.left(10), 10.0);
+      });
+}
+
+TEST(RequestTarget, ACancelOfAllTakesTheOrdersThatABarAheadOfItSends)
+{
+  withAndWithoutAVenue(
+      [](RequestsAheadOfABook& desk)
+      {
+        desk.at(30).inBarCallback([&]
+                                  { desk.submit(8); });
+        EXPECT_EQ(desk.run([&]
+                           { desk.at(45).flatBar(96.0); },
+                           [&]
+                           { desk.cancelAll(); }),
+                  (Trail{"ACCEPTED 6", "ACCEPTED 7", "ACCEPTED 8", "CANCELED 1", "CANCELED 5",
+                         "CANCELED 6", "CANCELED 7", "CANCELED 8", "SUBMITTED 6", "SUBMITTED 7",
+                         "SUBMITTED 8"}));
+      });
+}
+
+// The venue refuses submits when the bar comes, so they wait, and the cancels
+// of their orders wait behind them.
+TEST(RequestTarget, TheOrdersThatABarSendsIntoAnOutageStandBeforeTheirCancels)
+{
+  for (const bool all : {true, false})
+  {
+    SCOPED_TRACE(all ? "cancel of all" : "one by one");
+    RequestsAheadOfABook desk(/*hasVenue=*/true);
+    desk.venue.scheduleOutageEx(45, 20, OutageType::SubmitOnlyDown, OnOutage::HOLD);
+    desk.at(30).inBarCallback([&]
+                              {
+                                desk.submit(8);
+                                desk.submit(9); });
+    const Trail trail = desk.run([&]
+                                 { desk.at(45).flatBar(96.0); },
+                                 [&]
+                                 {
+                                   desk.at(50);
+                                   if (all)
+                                   {
+                                     desk.exec.cancelAllOrders(SYM);
+                                     return;
+                                   }
+                                   desk.cancel(9);
+                                   desk.cancel(8); });
+    for (const char* line : {"SUBMITTED 8", "SUBMITTED 9", "ACCEPTED 8", "ACCEPTED 9",
+                             "CANCELED 8", "CANCELED 9"})
+    {
+      EXPECT_EQ(countOf(trail, line), 1u) << line;
+    }
+  }
+}
+
+TEST(RequestTarget, AnOrderThatABarSendsIntoAnOutageStandsBeforeItsReplace)
+{
+  RequestsAheadOfABook desk(/*hasVenue=*/true);
+  desk.venue.scheduleOutageEx(25, 40, OutageType::SubmitOnlyDown, OnOutage::HOLD);
+  desk.at(30);
+  desk.submit(10);
+  desk.inBarCallback([&]
+                     { desk.submit(8); });
+  EXPECT_EQ(desk.run([&]
+                     { desk.at(45).flatBar(96.0); },
+                     [&]
+                     {
+                       desk.at(50);
+                       desk.replace(8, 9);
+                       desk.cancel(9); }),
+            (Trail{"ACCEPTED 10", "ACCEPTED 6", "ACCEPTED 7", "ACCEPTED 8", "CANCELED 9", "REPLACED 8->9",
+                   "SUBMITTED 10", "SUBMITTED 6", "SUBMITTED 7", "SUBMITTED 8"}));
+}
+
+TEST(RequestTarget, ACancelOfAllLeavesTheUnsentOrdersOfOtherSymbols)
+{
+  Desk desk(OutageType::Total);
+  desk.at(20).inBarCallback([&]
+                            {
+                              Order other = limit(7, Side::BUY, 10.0, 94.0);
+                              other.symbol = SYM + 1;
+                              desk.submit(6);
+                              desk.exec.submitOrder(other); });
+  desk.exec.cancelAllOrders(SYM);
+  const Trail trail = desk.take();
+  EXPECT_EQ(countOf(trail, "CANCELED 6"), 1u);
+  EXPECT_EQ(countOf(trail, "CANCELED 7"), 0u);
+  EXPECT_EQ(desk.exec.heldOrderCount(), 1u);
+}
+
 TEST(RequestTarget, ACancelOfAllFromTheEventOfAHeldRequestTakesEffectWithinTheCall)
 {
   Desk desk(OutageType::Total);
@@ -880,12 +1103,12 @@ class RandomIds
     _callbacks = pick(2) == 0 ? 2 + pick(8) : 0;
     _sim.strategy = [this](const OrderEvent& ev)
     { onEvent(ev); };
-    _sim.at(1);
+    later(10);
     quietBook();
     submit();
-    for (int64_t now = 10; now < 600; now += 10)
+    while (_at < 600)
     {
-      _sim.at(now);
+      later(10);
       drawLatencies();
       if (pick(2) == 0)
       {
@@ -941,6 +1164,7 @@ class RandomIds
   };
 
   uint64_t pick(uint64_t n) { return _random() % n; }
+  void later(int64_t ns) { _sim.at(_at += ns); }
   void quietBook() { _sim.levels({{80.0, 50.0}}, {{120.0, 50.0}}); }
 
   void scheduleOutages()
@@ -991,16 +1215,16 @@ class RandomIds
   void finish()
   {
     _callbacks = 0;
-    int64_t now = 1000;
     for (int i = 0; i < 6; ++i)
     {
-      _sim.at(now += 1000);
+      later(1000);
       quietBook();
     }
     _swept = ++_now;
     for (int i = 0; i < 20; ++i)
     {
-      _sim.at(now += 1000).levels({{50.0, 1000.0}}, {{60.0, 1000.0}});
+      later(1000);
+      _sim.levels({{50.0, 1000.0}}, {{60.0, 1000.0}});
     }
   }
 
@@ -1172,7 +1396,15 @@ class RandomIds
     if (_callbacks > 0 && _depth < 3 && pick(_callbacks) == 0)
     {
       ++_depth;
-      request();
+      if (pick(4) == 0)
+      {
+        later(static_cast<int64_t>(10 * pick(4)));
+        market();
+      }
+      else
+      {
+        request();
+      }
       --_depth;
     }
   }
@@ -1266,7 +1498,7 @@ class RandomIds
       }
       SCOPED_TRACE("the replace to " + std::to_string(ask.id) + ", made at " +
                    std::to_string(ask.made));
-      EXPECT_LE(ask.answers, 1);
+      EXPECT_EQ(ask.answers, 1);
       const Meant target = meant(ask.about);
       if (!target.isCertain)
       {
@@ -1279,7 +1511,6 @@ class RandomIds
       }
       if (target.order == kNone || _orders[target.order].ended > _swept)
       {
-        EXPECT_EQ(ask.answers, 1);
         EXPECT_EQ(ask.answer == "unknown_order", target.order == kNone) << ask.answer;
       }
     }
@@ -1290,6 +1521,7 @@ class RandomIds
   bool _hasLatency{false};
   uint64_t _callbacks{0};  // one event in so many has a request, 0 for none
   int _depth{0};
+  int64_t _at{0};
   int _now{0};  // counts requests and events
   int _swept{kNever};
   OrderId _nextId{1000};

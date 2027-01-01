@@ -88,6 +88,14 @@ class MeteoraDlmmCurve : public INTokenCurve
   const DlmmFeeParams& feeParams() const { return _params; }
   const DlmmVolatility& volatility() const { return _vol; }
   uint64_t timestamp() const { return _ts; }
+
+  void setTime(uint64_t unixSeconds) override
+  {
+    if (unixSeconds > _ts)
+    {
+      _ts = unixSeconds;
+    }
+  }
   std::vector<DlmmBin> bins() const
   {
     std::vector<DlmmBin> out;
@@ -130,6 +138,7 @@ class MeteoraDlmmCurve : public INTokenCurve
   {
     (void)j;
     const bool swapForY = i == 0;
+    const int32_t startActive = _activeId;
     int32_t active = _activeId;
     DlmmVolatility v = _vol;
     std::vector<BinFill> fills;
@@ -147,6 +156,10 @@ class MeteoraDlmmCurve : public INTokenCurve
         r.second = r.second + f.in;
         r.first = r.first - f.out;
       }
+    }
+    if (active != startActive)
+    {
+      v.lastUpdateTimestamp = _ts;
     }
     _activeId = active;
     _vol = v;
@@ -268,7 +281,7 @@ class MeteoraDlmmCurve : public INTokenCurve
 
   void updateReferences(DlmmVolatility& v, int32_t active) const
   {
-    const uint64_t elapsed = _ts - v.lastUpdateTimestamp;
+    const uint64_t elapsed = _ts > v.lastUpdateTimestamp ? _ts - v.lastUpdateTimestamp : 0;
     if (elapsed >= _params.filterPeriod)
     {
       v.indexReference = active;

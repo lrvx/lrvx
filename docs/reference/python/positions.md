@@ -31,7 +31,9 @@ Signed net position for a symbol. Positive = long, negative = short.
 
 #### `avg_entry_price(symbol) -> float`
 
-Average entry price for current position.
+Average entry price for current position, rounded down to 1e-8. The PnL is
+counted from the exact average, so it does not depend on how many fills a
+position in a cheap coin is made of.
 
 #### `realized_pnl(symbol) -> float`
 

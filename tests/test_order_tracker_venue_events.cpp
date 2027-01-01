@@ -660,8 +660,10 @@ TEST(OrderTrackerVenueEvents, WhatComesLateOfAReplacedOrderChangesNoOther)
         const VenueReport report = r.sayOld(status, total);
         EXPECT_EQ(report.action, Action::PublishFillOnly);
         EXPECT_EQ(report.id, std::optional<OrderId>(1));
+        EXPECT_EQ(report.isOfEarlierOrder, newId == 1);
         EXPECT_FALSE(report.replaced.has_value());
       }
+      EXPECT_FALSE(r.say(Status::PARTIALLY_FILLED, 1).isOfEarlierOrder);
       expectOrder(r.tracker, newId, Status::PARTIALLY_FILLED, 1, "ex-2");
       if (newId != 1)
       {
@@ -685,6 +687,7 @@ TEST(OrderTrackerVenueEvents, TheTextTellsAnOrderFromTheOneThatTookItsId)
                                                     isOfTheNew ? "1-1" : "1");
 
     EXPECT_EQ(report.action, Action::Publish);
+    EXPECT_FALSE(report.isOfEarlierOrder);
     EXPECT_EQ(report.replaced.has_value(), isOfTheNew);
     expectOrder(tracker, 1, Status::PARTIALLY_FILLED, 0.5, "ex-x");
     EXPECT_EQ(tracker.get(1)->localOrder.quantity, qty(isOfTheNew ? 3 : 1));
@@ -699,6 +702,7 @@ TEST(OrderTrackerVenueEvents, TheTextTellsAnOrderFromTheOneThatTookItsId)
     const VenueReport late =
         tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 0.6), "ex-late", 1, "1");
     EXPECT_EQ(late.action, Action::PublishFillOnly);
+    EXPECT_TRUE(late.isOfEarlierOrder);
     EXPECT_EQ(tracker.get(1)->localOrder.quantity, qty(3));
     EXPECT_NE(tracker.get(1)->exchangeOrderId, "ex-late");
   }
@@ -1315,6 +1319,7 @@ TEST(OrderTrackerVenueEvents, TheVenueIdOfAnEarlierOrderUnderTheIdIsRemembered)
           tracker.onVenueEvent(said(Status::PARTIALLY_FILLED, 0.5), "ex-1", clientId);
       EXPECT_EQ(report.action, Action::PublishFillOnly);
       EXPECT_EQ(report.id, std::optional<OrderId>(1));
+      EXPECT_TRUE(report.isOfEarlierOrder);
     }
     expectOrder(tracker, 1, Status::SUBMITTED, 0, "");
   }

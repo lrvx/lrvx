@@ -1468,8 +1468,9 @@ TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopThatShowedAllOfItselfShowsWhat
   }
 }
 
-// The position cuts the order to one before its peak of two is looked at.
-TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopCutToItsPositionBelowItsPeakHidesNothing)
+// The position cuts the order to one, below its peak of two. It was sent as an
+// iceberg, so what an amend adds stays hidden.
+TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopCutToItsPositionBelowItsPeakKeepsThePeak)
 {
   for (OrderType type : LIMIT_STOPS)
   {
@@ -1490,7 +1491,7 @@ TYPED_TEST(VenueConditionalOnBothBooks, AFiredStopCutToItsPositionBelowItsPeakHi
     d.send(amendedTo(91, 8));
     const Lines traded = linesAbout(d.send(limit(9, Side::BUY, 91, 1, MARKET)), 7);
     ASSERT_EQ(traded.size(), 2u);
-    EXPECT_EQ(traded[1], "executed 7/1/1007 1 @ 91 maker, leaves 7, shown 7, filled 1");
+    EXPECT_EQ(traded[1], "executed 7/1/1007 1 @ 91 maker, leaves 7, shown 1, filled 1");
   }
 }
 

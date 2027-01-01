@@ -497,6 +497,10 @@ api.handle(R"({"method":"adjustPosition","symbol":1,"account":7,"qtyDelta":-2.0,
 api.handle(R"({"method":"forceClosePosition","symbol":1,"account":7})");
 ```
 
+`setRiskLimits` takes `maxIcebergPeaks` beside the limits of the instrument:
+the most peaks one iceberg may have, 0 = no limit. An account has no limit of
+its own for it.
+
 `setAccountRiskLimits` masks and pairs its fields the way `setRiskLimits` does
 (`maxOrderQty`/`maxOrderNotional` are named together; `maxOpenOrders` and
 `maxPositionQty` are each optional), and a request naming no limit answers

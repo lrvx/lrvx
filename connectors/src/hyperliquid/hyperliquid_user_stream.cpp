@@ -1214,6 +1214,7 @@ struct HyperliquidUserStream::Impl : std::enable_shared_from_this<Impl>
     ev.fillQty = inc->qty;
     ev.fillPrice = inc->price;
     ev.isMaker = !f.crossed;
+    ev.isOfEarlierOrder = ledger->isIdPassedOn(order);
     ev.exchangeTsNs = msToUnixNs(f.time);
     publish(std::move(ev));
   }

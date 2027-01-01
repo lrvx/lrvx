@@ -185,6 +185,7 @@ struct Lot
 struct PositionState
 {
   std::deque<Lot> lots;   // Open lots
+  int64_t averageRest{0}; // AVERAGE: what rounding the average leaves out
   Volume realizedPnl{};   // Accumulated realized PnL (fixed-point money)
 
   Quantity position() const;    // Sum of lot quantities
@@ -218,9 +219,12 @@ types, with no `double` anywhere in between:
   quotient and a remainder against the scale, so the sum of the products is
   exact however many lots there are; the single division at the end is the only
   rounding step, and it is unavoidable (an average price need not be
-  representable at 1e-8). The AVERAGE method re-derives the running average
-  from the two weighted prices rather than from the previous average's rounded
-  form, so the rounding does not compound over a session.
+  representable at 1e-8).
+- The AVERAGE method holds one lot at the average price, rounded down to 1e-8,
+  and next to it, in `averageRest`, what that rounding leaves out. The next fill
+  starts from both, so the average is exact however many fills it is made of,
+  and the realised PnL is counted from the exact average: on a closed lot it can
+  differ from `(closePrice - avgEntryPrice) * quantity` by up to 1e-8 per unit.
 - Sums saturate at the int64 boundary rather than wrapping, and trip a scale
   check in a checked build.
 

@@ -84,6 +84,25 @@ TEST(AutoCorrelation, LinearSeriesLag1IsOne)
   }
 }
 
+TEST(AutoCorrelation, FarFromZeroGivesTheSameAsNearZero)
+{
+  // A price that moves by one or two cents around a high level, in 1/128.
+  const std::vector<double> steps = {0, 1, 3, 2, 1, 0, 2, 3, 3, 1, 0, 1, 2, 2, 3, 0, 1, 1, 2, 0};
+  std::vector<double> low, high;
+  for (double s : steps)
+  {
+    low.push_back(s / 128.0);
+    high.push_back(1e7 + s / 128.0);
+  }
+  const AutoCorrelation ac(8, 2);
+  const auto expected = ac.compute(low);
+  const auto actual = ac.compute(high);
+  for (size_t i = 9; i < steps.size(); ++i)
+  {
+    EXPECT_NEAR(actual[i], expected[i], 1e-9) << i;
+  }
+}
+
 TEST(AutoCorrelation, FreeFunctionMatchesClass)
 {
   std::vector<double> x = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
