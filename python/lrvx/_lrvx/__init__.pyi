@@ -1712,7 +1712,9 @@ class LiquidationEngine:
         Attach a SimulatedExecutor so liquidation orders route through it as market orders. A position has one at a time; what it traded is booked by the next on_mark of the symbol. Pass None to detach.
         """
     def set_insurance_fund_capital(self, capital: typing.SupportsFloat | typing.SupportsIndex) -> None:
-        ...
+        """
+        What the fund can pay. An infinite capital is a fund without a limit; a NaN raises ValueError and leaves the capital as it was.
+        """
     def set_liquidation_slippage_bps(self, bps: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     def set_mark_impact_model(self, model: typing.Any, weight: typing.SupportsFloat | typing.SupportsIndex = 0.3) -> None:

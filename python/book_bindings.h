@@ -159,6 +159,10 @@ class PyOrderBook
     auto* ap = askPx.data();
     auto* aq = askQty.data();
 
+    const char* function = type == BookUpdateType::SNAPSHOT ? "apply_snapshot" : "apply_delta";
+    requireFiniteRows(function, nb, {{"bid_prices", bp}, {"bid_quantities", bq}});
+    requireFiniteRows(function, na, {{"ask_prices", ap}, {"ask_quantities", aq}});
+
     std::byte buf[32768];
     std::pmr::monotonic_buffer_resource res(buf, sizeof(buf));
     BookUpdateEvent ev(&res);
@@ -207,6 +211,7 @@ class PyL3Book
 
   const char* addOrder(uint64_t orderId, double price, double quantity, const std::string& side)
   {
+    requireFinite("add_order", {{"price", price}, {"quantity", quantity}});
     const Side s = parseSide(side);
     auto status = _book.addOrder(orderId, Price::fromDouble(price), Quantity::fromDouble(quantity), s);
     return orderStatusStr(status);
@@ -219,6 +224,7 @@ class PyL3Book
 
   const char* modifyOrder(uint64_t orderId, double newQuantity)
   {
+    requireFinite("modify_order", {{"new_quantity", newQuantity}});
     return orderStatusStr(_book.modifyOrder(orderId, Quantity::fromDouble(newQuantity)));
   }
 
@@ -276,8 +282,12 @@ class PyL3Book
       auto d = item.cast<py::dict>();
       OrderSnapshot o;
       o.id = d["id"].cast<uint64_t>();
-      o.price = Price::fromDouble(d["price"].cast<double>());
-      o.quantity = Quantity::fromDouble(d["quantity"].cast<double>());
+      const auto price = d["price"].cast<double>();
+      const auto quantity = d["quantity"].cast<double>();
+      requireFiniteRow("build_from_snapshot", snap.orders_.size(),
+                       {{"price", price}, {"quantity", quantity}});
+      o.price = Price::fromDouble(price);
+      o.quantity = Quantity::fromDouble(quantity);
       std::string side = d["side"].cast<std::string>();
       o.side = parseSide(side);
       snap.orders_.push_back(o);

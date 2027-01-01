@@ -955,6 +955,19 @@ class PyDataWriter
     const auto* biv = bidIvArr.size() ? bidIvArr.data() : nullptr;
     const auto* aiv = askIvArr.size() ? askIvArr.data() : nullptr;
 
+    requireFiniteRows("write_option_quotes", n,
+                      {{"mark_prices", mk},
+                       {"index_prices", ix},
+                       {"ivs", iv},
+                       {"open_interest", oi},
+                       {"bid_prices", bd},
+                       {"ask_prices", ak},
+                       {"underlying_prices", un},
+                       {"bid_sizes", bsz},
+                       {"ask_sizes", asz},
+                       {"bid_ivs", biv},
+                       {"ask_ivs", aiv}});
+
     uint64_t written = 0;
     {
       py::gil_scoped_release release;

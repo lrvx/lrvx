@@ -203,6 +203,19 @@ The log sink is detached at interpreter shutdown, so leaving one installed is sa
 
 ---
 
+### Numbers that are not finite
+
+lrvx keeps prices and quantities as fixed-point numbers, which have no NaN and no infinity. Every call that takes one from Python checks it first and refuses the whole call: a gap in the data is an error and not a price of zero. Two calls take an infinity, and it means no limit there: `OrderGroup.set_risk_limits` and `LiquidationEngine.set_insurance_fund_capital`.
+
+| What you pass | Error | The text |
+|---------------|-------|----------|
+| A single number: `Runner.on_trade`, `Strategy.limit_buy`, `SimulatedExecutor.submit_order` | `ValueError` | `Runner.on_trade: expected a finite number for price, got nan` |
+| A column or a list of book levels: `BacktestRunner.run_bars`, `Engine.load_df`, `OrderBook.apply_snapshot` | `LrvxError`, code [`E_VAL_002`](../errors/E_VAL_002.md) | `run_bars: expected a finite number for close in row 2, got nan` |
+
+Rows count from 0. All of them are checked before the first one is used, so a refused call changes nothing. In a strategy the check runs inside your callback, where an exception goes to the log, [as any other one](#when-a-callback-raises).
+
+Clean the data before the call, with `dropna()` or `ffill()`, whichever is right for it.
+
 ## Vectorised Engine
 
 `lrvx.Engine` runs a backtest against a pre-built signal list instead of an event-driven `Strategy`. Bars are loaded once and can be re-run against many signal sets.
