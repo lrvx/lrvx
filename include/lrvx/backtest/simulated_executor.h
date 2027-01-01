@@ -743,6 +743,8 @@ class SimulatedExecutor : public IOrderExecutor
   void emitRefused(OrderEventStatus status, const Order& order, const char* reason);
   // A refused replace: `order` is the order it named, left as it was.
   void emitReplaceRejected(const Order& order, const Order& newOrder, const char* reason);
+  // Same, for a replace whose order ended first: `end` is its last event.
+  void refuseLate(const PendingReplace& late, OrderEvent end);
   void emitReplacement(OrderEventStatus status, const Order& old, const Order& newOrder);
   // About the order `coming` brings. Its id is not taken until it is there.
   void emitAhead(OrderEventStatus status, const PendingReplace& coming, const Order& newOrder = {});
@@ -941,7 +943,11 @@ class SimulatedExecutor : public IOrderExecutor
 
   // Takes the order out of every book and queue. Requests about it stay.
   void detach(OrderId orderId);
-  void dropRequestsAbout(OrderId orderId);
+  // Returns how many there were.
+  size_t dropCancelsAbout(OrderId orderId);
+  // For the end of the order: they still have to be answered. The one that is
+  // being accepted is the first.
+  std::vector<PendingReplace> takeReplacesAbout(OrderId orderId);
   // `asked`: the `seq` of the request for it.
   void renameOrder(OrderId from, OrderId to, uint64_t asked);
   // Takes all of `orders` off the venue, then reports them one by one.
@@ -1407,11 +1413,11 @@ class SimulatedExecutor : public IOrderExecutor
   class Listed
   {
    public:
-    Listed(std::vector<T*>& list, T& item) : _list(list) { _list.push_back(&item); }
+    Listed(std::vector<T*>& list, T& item) : _list(list), _item(item) { _list.push_back(&item); }
     ~Listed()
     {
-      // reset() may have emptied the list.
-      if (!_list.empty())
+      // It may have been taken off the list meanwhile.
+      if (!_list.empty() && _list.back() == &_item)
       {
         _list.pop_back();
       }
@@ -1421,6 +1427,7 @@ class SimulatedExecutor : public IOrderExecutor
 
    private:
     std::vector<T*>& _list;
+    T& _item;
   };
   bool _marketSeen{false};
   // The number of the run: reset() starts the next one, and a callback can call

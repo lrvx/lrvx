@@ -6234,7 +6234,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     if (request.what == What::Cancel)
     {
       _answers.push_back({Status::CANCELED, request.id, {""}, request.together});
-      drop(request.id);
+      drop(request.id, request.together);
       return;
     }
     Line& line = _orders.at(request.id);
@@ -6253,9 +6253,16 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     }
   }
 
-  // The order is cancelled, and nobody is told about what was on its way to it.
-  void drop(OrderId id)
+  // The order is cancelled, and every replacement on its way to it is refused.
+  void drop(OrderId id, size_t together = 0)
   {
+    for (const Request& request : _onTheirWay)
+    {
+      if (request.id == id && request.what == What::Replace)
+      {
+        _answers.push_back({Status::REPLACE_REJECTED, id, {"unknown_order"}, together});
+      }
+    }
     std::erase_if(_onTheirWay, [&](const Request& request)
                   { return request.id == id; });
     _orders.erase(id);

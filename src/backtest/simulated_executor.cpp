@@ -238,15 +238,16 @@ int64_t SimulatedExecutor::orderLotRaw(SymbolId symbol) const
 
 void SimulatedExecutor::emitRejected(const Order& order, const char* reason)
 {
-  OrderEvent ev;
-  ev.status = OrderEventStatus::REJECTED;
-  ev.order = order;
-  ev.exchangeTsNs = _clock.nowNs();
+  dropCancelsAbout(order.id);
+  const std::vector<PendingReplace> late = takeReplacesAbout(order.id);
+  OrderEvent ev = eventOf(OrderEventStatus::REJECTED, order);
   ev.rejectReason = reason;
-  ev.timestamps = timestampsFor(order.id);
-  ev.timestamps.rejectedAtNs = ev.exchangeTsNs;
   dropId(ev.order.id);
   tell(ev);
+  for (const PendingReplace& replace : late)
+  {
+    refuseLate(replace, ev);
+  }
 }
 
 void SimulatedExecutor::emitRefused(OrderEventStatus status, const Order& order,
@@ -320,6 +321,15 @@ void SimulatedExecutor::emitReplaceRejected(const Order& order, const Order& new
     ev.timestamps = known->timestamps;
   }
   tell(ev);
+}
+
+void SimulatedExecutor::refuseLate(const PendingReplace& late, OrderEvent end)
+{
+  end.status = OrderEventStatus::REPLACE_REJECTED;
+  end.newOrder = late.newOrder;
+  end.rejectReason = kRejectUnknownOrder;
+  end.exchangeTsNs = _clock.nowNs();
+  tell(end);
 }
 
 void SimulatedExecutor::setOrderEventCallback(OrderEventCallback cb)
@@ -1290,7 +1300,6 @@ void SimulatedExecutor::refuse(const Order& order, Arrival arrival, const char* 
     return;
   }
   _iceberg.erase(order.id);
-  dropRequestsAbout(order.id);
   emitRejected(order, reason);
 }
 
@@ -1551,7 +1560,6 @@ void SimulatedExecutor::requestCancel(OrderId orderId)
   const Target of = namedNow(orderId);
   if (isNoneAhead() && !mustWait(BufferedAction::CANCEL, of, 0))
   {
-    ++_requestSeq;
     sendCancel(of, /*counted=*/true);
     return;
   }
@@ -2108,19 +2116,22 @@ void SimulatedExecutor::sendReplace(const Target& of, const Order& newOrder, uin
 void SimulatedExecutor::applyReplace(PendingReplace& replace, bool acknowledged)
 {
   const OrderId id = replace.orderId;
-  const auto working = [&]
-  { return replace.untriggered ? findConditionalOrder(id) : findPendingOrder(id); };
-
-  Order* live = working();
-  if (live == nullptr)
+  const auto find = [&]
   {
+    Order* live = replace.untriggered ? findConditionalOrder(id) : findPendingOrder(id);
     // It triggered inside the window. The replacement was written for an
     // order still waiting on its trigger, so it is refused and the triggered
     // order works on as placed.
-    if (const Order* fired = findPendingOrder(id); fired != nullptr)
+    if (const Order* fired = live == nullptr ? findPendingOrder(id) : nullptr)
     {
       emitReplaceRejected(*fired, replace.newOrder, kRejectLateReplaceAfterTrigger);
     }
+    return live;
+  };
+
+  Order* live = find();
+  if (live == nullptr)
+  {
     return;
   }
   const auto idTaken = [&]
@@ -2144,9 +2155,9 @@ void SimulatedExecutor::applyReplace(PendingReplace& replace, bool acknowledged)
       emitReplacement(OrderEventStatus::REPLACE_ACCEPTED, *live, replace.newOrder);
     }
     // The callback may have re-entered and moved the books, or given the id to
-    // another order: look again.
+    // another order: look again. An order that ended has answered its replaces.
     const HeldId* held = _heldIds.find(id);
-    live = held != nullptr && held->order == order ? working() : nullptr;
+    live = held != nullptr && held->order == order ? find() : nullptr;
     if (live == nullptr || idTaken())
     {
       return;
@@ -2266,13 +2277,6 @@ void SimulatedExecutor::applyReplace(PendingReplace& replace, bool acknowledged)
   detach(id);
   renameOrder(id, next.id, replace.asked);
   renewId(next.id);
-  if (leftRaw <= 0)
-  {
-    orGiveUp(next.id, [&]
-             { emitReplacement(OrderEventStatus::REPLACED, old, next); });
-    finishOrder(next, OrderEventStatus::CANCELED);
-    return;
-  }
   if (isIceberg)
   {
     _iceberg[next.id] = IcebergState{.hiddenRaw = leftRaw - sliceRaw,
@@ -2281,6 +2285,12 @@ void SimulatedExecutor::applyReplace(PendingReplace& replace, bool acknowledged)
   }
   inHand(next, [&]
          { emitReplacement(OrderEventStatus::REPLACED, old, next); });
+  if (leftRaw <= 0)
+  {
+    finishOrder(next, OrderEventStatus::CANCELED);
+    releaseHeldRequests();
+    return;
+  }
   const bool waitsForTrigger = isConditionalOrder(next.type) && next.type != old.type;
   // A leg whose pair ended inside that callback ends now.
   if (sentOnBarNs && !waitsForTrigger && !std::ranges::contains(_endedLegs, next.id))
@@ -2322,12 +2332,27 @@ bool SimulatedExecutor::awaitsBar(OrderId orderId) const
   return std::ranges::find(_awaitsBar, orderId, &AwaitsBar::orderId) != _awaitsBar.end();
 }
 
-void SimulatedExecutor::dropRequestsAbout(OrderId orderId)
+size_t SimulatedExecutor::dropCancelsAbout(OrderId orderId)
 {
-  const auto isAboutIt = [&](const auto& request)
-  { return request.isAbout(orderId); };
-  std::erase_if(_pendingCancels, isAboutIt);
-  std::erase_if(_pendingReplaces, isAboutIt);
+  return _pendingCancels.empty()
+             ? 0
+             : std::erase_if(_pendingCancels, [&](const PendingCancel& cancel)
+                             { return cancel.isAbout(orderId); });
+}
+
+std::vector<SimulatedExecutor::PendingReplace> SimulatedExecutor::takeReplacesAbout(OrderId orderId)
+{
+  std::vector<PendingReplace> taken;
+  if (_pendingReplaces.empty() && _acceptedReplaces.empty())
+  {
+    return taken;
+  }
+  const auto take = [&](const PendingReplace& replace)
+  { return replace.isAbout(orderId) && (taken.push_back(replace), true); };
+  std::erase_if(_acceptedReplaces, [&](const PendingReplace* accepted)
+                { return take(*accepted); });
+  std::erase_if(_pendingReplaces, take);
+  return taken;
 }
 
 void SimulatedExecutor::renameOrder(OrderId from, OrderId to, uint64_t asked)
@@ -2411,11 +2436,14 @@ void SimulatedExecutor::finishOrders(std::span<const Order> orders, OrderEventSt
     std::erase_if(_pending_orders, finished);
     std::erase_if(_conditional_orders, finished);
   }
+  std::vector<PendingReplace> late;
   for (const Order& order : orders)
   {
     detach(order.id);
-    dropRequestsAbout(order.id);
+    dropCancelsAbout(order.id);
+    std::ranges::move(takeReplacesAbout(order.id), std::back_inserter(late));
   }
+  auto nextLate = late.cbegin();
   size_t told = 0;
   const uint64_t run = _run;
   try
@@ -2425,7 +2453,15 @@ void SimulatedExecutor::finishOrders(std::span<const Order> orders, OrderEventSt
       const Order& order = orders[told++];
       leaveBracket(order.id);
       const std::optional<uint64_t> pair = _compositeLogic.leavePair(order.id);
-      emitEvent(status, order);
+      // An order the callback submits under the same id starts with its own
+      // timestamps.
+      const OrderEvent end = eventOf(status, order);
+      freeId(order.id);
+      tell(end);
+      for (; nextLate != late.cend() && nextLate->orderId == order.id; ++nextLate)
+      {
+        refuseLate(*nextLate, end);
+      }
       cancelOtherLeg(pair);
     }
   }
@@ -2475,7 +2511,8 @@ bool SimulatedExecutor::isSameOrder(OrderId id, uint64_t serial) const
 void SimulatedExecutor::giveUp(OrderId id)
 {
   detach(id);
-  dropRequestsAbout(id);
+  dropCancelsAbout(id);
+  takeReplacesAbout(id);
   dropId(id);
 }
 
@@ -4815,14 +4852,10 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
   // The order is off the venue when its last fill is reported, and the
   // requests that came too late for it are answered right after.
   detach(filled.id);
-  std::vector<PendingCancel> lateCancels;
-  std::erase_if(_pendingCancels, [&](const PendingCancel& cancel)
-                { return cancel.isAbout(filled.id) && (lateCancels.push_back(cancel), true); });
-  std::vector<PendingReplace> lateReplaces;
-  std::erase_if(_pendingReplaces, [&](const PendingReplace& replace)
-                { return replace.isAbout(filled.id) && (lateReplaces.push_back(replace), true); });
+  const size_t lateCancels = dropCancelsAbout(filled.id);
+  const std::vector<PendingReplace> lateReplaces = takeReplacesAbout(filled.id);
   const std::optional<uint64_t> pair = _compositeLogic.leavePair(filled.id);
-  size_t eventsLeft = 1 + lateCancels.size() + lateReplaces.size();
+  size_t eventsLeft = 1 + lateCancels + lateReplaces.size();
   if (eventsLeft > 1)
   {
     _heldIds.find(filled.id)->order = 0;
@@ -4846,7 +4879,7 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
       late.timestamps = ev.timestamps;
       late.status = OrderEventStatus::REJECTED;
       late.rejectReason = "late_cancel_after_fill";
-      for (size_t i = 0; i < lateCancels.size(); ++i)
+      for (size_t i = 0; i < lateCancels; ++i)
       {
         send(late);
       }
@@ -4880,24 +4913,10 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
 
 void SimulatedExecutor::emitEvent(OrderEventStatus status, const Order& order)
 {
-  // The last event of an order carries its timestamps away; an order the
-  // callback submits under the same id starts with its own.
-  const bool last =
-      status == OrderEventStatus::CANCELED || status == OrderEventStatus::EXPIRED;
-  if (!_callback)
+  if (_callback)
   {
-    if (last)
-    {
-      freeId(order.id);
-    }
-    return;
+    tell(eventOf(status, order));
   }
-  const OrderEvent ev = eventOf(status, order);
-  if (last)
-  {
-    freeId(order.id);
-  }
-  tell(ev);
 }
 
 void SimulatedExecutor::emitInHand(OrderEventStatus status, Order& order)

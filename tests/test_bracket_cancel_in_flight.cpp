@@ -2586,7 +2586,7 @@ TEST(BracketExitInHand, WhateverTheEventNothingTradesOnceTheOtherHasSoldAll)
           EXPECT_EQ(desk.position(), 0.0);
         });
         const std::string name = std::to_string(event.exit);
-        const Trail trail = desk.trailOf(event.exit);
+        const Trail trail = without(desk.trailOf(event.exit), {"REPLACE_REJECTED"});
         EXPECT_EQ(trail.back(), "CANCELED " + name) << ::testing::PrintToString(trail);
         EXPECT_EQ(std::ranges::count(trail, "CANCELED " + name), 1);
         EXPECT_EQ(desk.filled(event.exit), 0.0);
@@ -3755,8 +3755,8 @@ TEST(BracketLateReplace, DoesNotTouchTheEntryOfTheNextBracket)
       desk.cancel();
       desk.exec.submitBracket(desk.bracket);
     });
-    EXPECT_EQ(desk.take(), (Trail{"REPLACE_ACCEPTED 9->9", "CANCELED 9", "SUBMITTED 9",
-                                  "ACCEPTED 9"}));
+    EXPECT_EQ(desk.take(), (Trail{"REPLACE_ACCEPTED 9->9", "CANCELED 9",
+                                  "REPLACE_REJECTED 9 unknown_order", "SUBMITTED 9", "ACCEPTED 9"}));
     ASSERT_NE(desk.exec.findOrder(ENTRY), nullptr);
     EXPECT_EQ(desk.exec.findOrder(ENTRY)->price, desk.price(98.0));
     EXPECT_EQ(desk.leftOf(ENTRY), 10.0);
@@ -3789,10 +3789,12 @@ TEST(BracketLateReplace, DoesNotTouchTheExitsOfTheNextBracket)
         desk.exec.submitBracket(desk.bracket);
         EXPECT_EQ(desk.position(), 20.0);
       });
-      EXPECT_EQ(desk.take(),
-                (Trail{"REPLACE_ACCEPTED " + name + "->" + name, "CANCELED 10", "CANCELED 11",
-                       "SUBMITTED 9", "ACCEPTED 9", "FILLED 9 10@101 taker", "SUBMITTED 10",
-                       "ACCEPTED 10", "SUBMITTED 11", "ACCEPTED 11", "PENDING_TRIGGER 11"}));
+      Trail expected{"REPLACE_ACCEPTED " + name + "->" + name, "CANCELED 10", "CANCELED 11",
+                     "SUBMITTED 9", "ACCEPTED 9", "FILLED 9 10@101 taker", "SUBMITTED 10",
+                     "ACCEPTED 10", "SUBMITTED 11", "ACCEPTED 11", "PENDING_TRIGGER 11"};
+      expected.insert(std::ranges::find(expected, "CANCELED " + name) + 1,
+                      "REPLACE_REJECTED " + name + " unknown_order");
+      EXPECT_EQ(desk.take(), expected);
       EXPECT_EQ(desk.leftOf(TARGET), 10.0);
       EXPECT_EQ(desk.leftOf(STOP), 10.0);
 

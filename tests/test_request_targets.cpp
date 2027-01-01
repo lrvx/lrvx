@@ -581,7 +581,8 @@ TEST(RequestTarget, AReplaceAboutAnEndedOrderDoesNotWaitForWhatWasAcceptedForIt)
   desk.replace(2, 1);
   desk.at(60).book(90.0, 101.0);
   EXPECT_EQ(desk.take(),
-            (Trail{"REPLACE_SUBMITTED 1->3", "CANCELED 5", "REPLACE_REJECTED 2 unknown_order"}));
+            (Trail{"REPLACE_SUBMITTED 1->3", "CANCELED 5", "REPLACE_REJECTED 1 unknown_order",
+                   "REPLACE_REJECTED 2 unknown_order"}));
   EXPECT_EQ(desk.outcome(), Trail{"REPLACE_REJECTED 1 unknown_order"});
 }
 
@@ -880,12 +881,12 @@ class RandomIds
     _callbacks = pick(2) == 0 ? 2 + pick(8) : 0;
     _sim.strategy = [this](const OrderEvent& ev)
     { onEvent(ev); };
-    _sim.at(1);
+    later(10);
     quietBook();
     submit();
-    for (int64_t now = 10; now < 600; now += 10)
+    while (_at < 600)
     {
-      _sim.at(now);
+      later(10);
       drawLatencies();
       if (pick(2) == 0)
       {
@@ -941,6 +942,7 @@ class RandomIds
   };
 
   uint64_t pick(uint64_t n) { return _random() % n; }
+  void later(int64_t ns) { _sim.at(_at += ns); }
   void quietBook() { _sim.levels({{80.0, 50.0}}, {{120.0, 50.0}}); }
 
   void scheduleOutages()
@@ -991,16 +993,16 @@ class RandomIds
   void finish()
   {
     _callbacks = 0;
-    int64_t now = 1000;
     for (int i = 0; i < 6; ++i)
     {
-      _sim.at(now += 1000);
+      later(1000);
       quietBook();
     }
     _swept = ++_now;
     for (int i = 0; i < 20; ++i)
     {
-      _sim.at(now += 1000).levels({{50.0, 1000.0}}, {{60.0, 1000.0}});
+      later(1000);
+      _sim.levels({{50.0, 1000.0}}, {{60.0, 1000.0}});
     }
   }
 
@@ -1172,7 +1174,15 @@ class RandomIds
     if (_callbacks > 0 && _depth < 3 && pick(_callbacks) == 0)
     {
       ++_depth;
-      request();
+      if (pick(4) == 0)
+      {
+        later(static_cast<int64_t>(10 * pick(4)));
+        market();
+      }
+      else
+      {
+        request();
+      }
       --_depth;
     }
   }
@@ -1266,7 +1276,7 @@ class RandomIds
       }
       SCOPED_TRACE("the replace to " + std::to_string(ask.id) + ", made at " +
                    std::to_string(ask.made));
-      EXPECT_LE(ask.answers, 1);
+      EXPECT_EQ(ask.answers, 1);
       const Meant target = meant(ask.about);
       if (!target.isCertain)
       {
@@ -1279,7 +1289,6 @@ class RandomIds
       }
       if (target.order == kNone || _orders[target.order].ended > _swept)
       {
-        EXPECT_EQ(ask.answers, 1);
         EXPECT_EQ(ask.answer == "unknown_order", target.order == kNone) << ask.answer;
       }
     }
@@ -1290,6 +1299,7 @@ class RandomIds
   bool _hasLatency{false};
   uint64_t _callbacks{0};  // one event in so many has a request, 0 for none
   int _depth{0};
+  int64_t _at{0};
   int _now{0};  // counts requests and events
   int _swept{kNever};
   OrderId _nextId{1000};

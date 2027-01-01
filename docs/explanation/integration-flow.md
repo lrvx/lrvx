@@ -273,7 +273,7 @@ stateDiagram-v2
 | `MARKET_POSITION_CHANGED` | Resting order crossed a categorical position boundary (backtest only) |
 | `REPLACE_SUBMITTED` | Replace request sent |
 | `REPLACE_ACCEPTED` | Replace acknowledged after ack latency |
-| `REPLACE_REJECTED` | Replace refused (original already filled or not replaceable) |
+| `REPLACE_REJECTED` | Replace refused (original already ended or not replaceable) |
 | `REJECTED_RATE_LIMIT` | Refused pre-submission by client-side rate-limit enforcement |
 | `PENDING_ONCHAIN` | Broadcast to the mempool, not yet confirmed (DEX) |
 | `REVERTED` | Chain rejected the transaction (DEX) |
