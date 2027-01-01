@@ -2898,6 +2898,7 @@ class PyBacktestRunner
     ev.exchangeMsgTsNs = ts;
 
     _runner->executor().onTrade(symbol, ev.trade.price, ev.trade.quantity, is_buy);
+    _runner->noteLastPrice(symbol, ev.trade.price);
     _host->onTrade(ev);
   }
 
@@ -4176,7 +4177,7 @@ inline void bindStrategy(py::module_& m)
            { r.session_trade(symId(sym, r.registry()), price, qty, is_buy, ts_ns); }, py::arg("symbol"), py::arg("price"), py::arg("qty"), py::arg("is_buy"), py::arg("ts_ns") = 0)
       .def("session_book_snapshot", [](PyBacktestRunner& r, py::object sym, const std::vector<std::pair<double, double>>& bids, const std::vector<std::pair<double, double>>& asks, int64_t ts_ns)
            { r.session_book_snapshot(symId(sym, r.registry()), bids, asks, ts_ns); }, py::arg("symbol"), py::arg("bid_levels"), py::arg("ask_levels"), py::arg("ts_ns") = 0, "bid_levels / ask_levels: sequences of (price, qty), best first.")
-      .def("end_session", &PyBacktestRunner::end_session, "Close the session (strategy on_stop) and return its stats dict.")
+      .def("end_session", &PyBacktestRunner::end_session, "Close the session (strategy on_stop) and return its stats dict, with the numbers run_tape has for the same trades. An open position is valued at the last session_trade of its symbol; session_book_snapshot does not move that price.")
       .def_property_readonly("session_open", &PyBacktestRunner::session_open)
       .def("session_fills", &PyBacktestRunner::session_fills, "The built-in simulator's fills, as a numpy structured array.")
       .def("session_fills_list", &PyBacktestRunner::session_fills_list, "The built-in simulator's fills, as a list of dicts.")

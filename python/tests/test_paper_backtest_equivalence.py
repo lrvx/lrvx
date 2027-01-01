@@ -126,6 +126,10 @@ def _paper(trades, sym_name: str):
     return strat, strat.position(), broker
 
 
+def _columns(arrays) -> dict[str, list]:
+    return {name: arrays[name].tolist() for name in arrays}
+
+
 class PaperBacktestEquivalence(unittest.TestCase):
     def setUp(self) -> None:
         self.work = Path(tempfile.mkdtemp(prefix="lrvx_paper_eq_"))
@@ -163,6 +167,59 @@ class PaperBacktestEquivalence(unittest.TestCase):
         self.assertEqual(pp_pos, 1.0)
         # Entry, take-profit, stop, and the resting buy the price came down to.
         self.assertEqual(len(broker.fills_list()), 4)
+
+    def test_an_open_position_is_valued_the_same_in_paper_and_backtest(self) -> None:
+        # _Exercise ends the path long 1, bought on the way down, with the
+        # last trade below its price.
+        registry = lrvx.SymbolRegistry()
+        sym = int(registry.add_symbol("sim", "BTCUSDT", tick_size=TICK))
+        runner = lrvx.BacktestRunner(registry, 0.0004, 100_000.0)
+        runner.set_strategy(_Exercise([sym]))
+        bt_stats = runner.run_tape(str(self.tape))
+
+        registry = lrvx.SymbolRegistry()
+        sym = int(registry.add_symbol("sim", "BTCUSDT", tick_size=TICK))
+        broker = paper.PaperBroker(registry=registry, fee_rate=0.0004,
+                                   initial_capital=100_000.0)
+        broker.runner.add_strategy(_Exercise([sym]))
+        broker.start()
+        for ts, px, qty, is_buy in self.trades:
+            broker.observe_trade(sym, px, qty, is_buy, ts)
+        pp_stats = broker.stop()
+
+        # run_tape also counts the records it skipped.
+        self.assertEqual(pp_stats, {k: bt_stats[k] for k in pp_stats})
+        self.assertLess(pp_stats["unrealized_pnl"], 0.0)
+        pp_runner = broker.backtest_runner
+        self.assertEqual(_columns(pp_runner.open_positions()), _columns(runner.open_positions()))
+        self.assertEqual(_columns(pp_runner.equity_curve()), _columns(runner.equity_curve()))
+
+    def test_every_symbol_is_valued_at_its_own_last_trade(self) -> None:
+        # 300 is past the 256 symbols the runner keeps in a flat table.
+        registry = lrvx.SymbolRegistry()
+        syms = [int(registry.add_symbol("sim", f"S{i}", tick_size=TICK)) for i in range(300)]
+        held = [syms[0], syms[299]]
+
+        class BuyOnce(lrvx.Strategy):
+            def on_trade(self, ctx, trade):
+                if self.position(ctx.symbol_id) == 0.0:
+                    self.market_buy(1.0, ctx.symbol_id)
+
+        broker = paper.PaperBroker(registry=registry, fee_rate=0.0, initial_capital=1_000.0)
+        broker.runner.add_strategy(BuyOnce(held))
+        broker.start()
+        for i, (sym, px) in enumerate([(held[0], 100.0), (held[1], 50.0), (held[0], 130.0),
+                                       (held[1], 45.0)]):
+            broker.observe_trade(sym, px, 5.0, True, (i + 1) * NS)
+        # A book does not move the price, as in run_tape.
+        broker.observe_book_snapshot(held[0], [(199.0, 1.0)], [(201.0, 1.0)], 5 * NS)
+        stats = broker.stop()
+
+        opened = broker.backtest_runner.open_positions()
+        self.assertEqual(list(opened["symbol"]), held)
+        self.assertEqual(list(opened["mark_price"]), [130.0, 45.0])
+        self.assertEqual(stats["unrealized_pnl"], 25.0)
+        self.assertEqual(stats["final_equity"], 1_025.0)
 
     def test_default_fee_is_charged_the_same_in_paper_and_backtest(self) -> None:
         # Both runners take their default fee: no fee_rate is passed, so the
