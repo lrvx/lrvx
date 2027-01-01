@@ -1060,6 +1060,8 @@ const Digits kDigits[] = {
     {1, "5.000000000001", std::nullopt},
     {1, "9223372036854775808", std::nullopt},
     {1, "18446744073709551621", std::nullopt},  // 2^64 + 5
+    {1, "5.", std::nullopt},
+    {k1e4, "5.", std::nullopt},
     {k1e4, "0.0001", 1},
     {k1e4, "0.00010", 1},
     {k1e4, "922337203685477.5807", kMost},
@@ -1202,6 +1204,18 @@ TEST(InstrumentScaleDigits, JsonReadsWhatTheScaleCarriesAndRefusesTheRest)
       EXPECT_EQ(f.raw(*cmd), *d.raw);
     }
   }
+}
+
+// 2^32 + 1 is not symbol 1, whose scale is not asked about it.
+TEST(InstrumentScaleDigits, JsonNamesTheSymbolThatIsTooLargeAndNotTheDigits)
+{
+  const char* why = nullptr;
+  EXPECT_FALSE(RestJson::decode(
+                   tableOf(k1e6, 1),
+                   R"({"action":"new","id":1,"symbol":4294967297,"side":"buy","price":1,"qty":1.5})",
+                   why)
+                   .has_value());
+  EXPECT_STREQ(why, "symbol out of range");
 }
 
 TEST(InstrumentScaleDigits, PriceDigitsAndQuantityDigitsAreCountedApart)
@@ -1771,6 +1785,52 @@ TEST(InstrumentScalePanel, DigitsTheInstrumentCannotCarryAreRefusedAndNothingCha
   EXPECT_TRUE(panel.sent.empty());
   EXPECT_EQ(panel.ask(R"({"method":"get","symbol":1})"), before);
   EXPECT_FALSE(panel.registry.has(kOther));
+}
+
+// A client that prints 0.0003 as 3e-4 means the same number.
+TEST(InstrumentScalePanel, AnExponentIsReadAtTheScaleOfTheInstrument)
+{
+  struct Case
+  {
+    int64_t scale;
+    const char* text;
+    std::optional<int64_t> raw;
+  };
+  const Case cases[] = {
+      {1, "4e1", 40},
+      {1, "5.5e0", std::nullopt},
+      {1, "4e-1", std::nullopt},
+      {k1e4, "3e-4", 3},    // the double is just below 3
+      {k1e4, "7e-2", 700},  // and here just above 700
+      {k1e4, "1.5e1", 150'000},
+      {k1e4, "4e-05", std::nullopt},
+      {k1e4, "1.00005e0", std::nullopt},
+      {k1e6, "82e-1", 8'200'000},
+      {k1e10, "1e-10", 1},
+      {k1e10, "1e-11", std::nullopt},
+      {k1e4, R"(".5")", 5'000},
+      {k1e4, R"("5.")", 50'000},
+      {k1e4, R"(".00005")", std::nullopt},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.text) + " at " + std::to_string(c.scale));
+    Panel panel(tableOf(k1e6, c.scale));
+    panel.list(kSymbol);
+    const std::string close =
+        R"({"method":"forceClosePosition","symbol":1,"account":5,"qty":)" + std::string(c.text) + "}";
+    const std::string limit =
+        R"({"method":"setRiskLimits","symbol":1,"maxPositionQty":)" + std::string(c.text) + "}";
+    if (c.raw)
+    {
+      EXPECT_EQ(panel.sentBy<ForceClosePosition>(close).qtyRaw, *c.raw);
+      EXPECT_EQ(panel.sentBy<SetRiskLimits>(limit).maxPositionQty.raw(), *c.raw);
+      continue;
+    }
+    EXPECT_EQ(panel.ask(close), kBadField);
+    EXPECT_EQ(panel.ask(limit), kBadField);
+    EXPECT_TRUE(panel.sent.empty());
+  }
 }
 
 TEST(InstrumentScalePanel, ZerosPastTheScaleAreRead)
