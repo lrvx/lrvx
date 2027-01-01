@@ -716,6 +716,10 @@ class PoolStateReplay
       }
       else
       {
+        if (tsNs > 0)
+        {
+          _curve->setTime(static_cast<uint64_t>(tsNs / 1000000000));
+        }
         _curve->applySwap(i, j, amountIn);
         _conn.republish(tsNs);
       }

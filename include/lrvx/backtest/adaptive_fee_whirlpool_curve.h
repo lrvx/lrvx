@@ -152,6 +152,16 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
   }
 
   const WhirlpoolFeeRateManager& feeManager() const { return _mgr; }
+  const AdaptiveFeeVariables& variables() const { return _v; }
+  uint64_t timestamp() const { return _timestamp; }
+
+  void setTime(uint64_t unixSeconds) override
+  {
+    if (unixSeconds > _timestamp)
+    {
+      _timestamp = unixSeconds;
+    }
+  }
 
   u256 amountOut(std::size_t i, std::size_t j, const u256& amountIn) const override
   {
@@ -202,13 +212,30 @@ class AdaptiveFeeWhirlpoolCurve : public OrcaWhirlpoolCurve
     return runAdaptive(exact, aToB, amount, sqrt, L, crossedDown, v);
   }
 
+  static bool isMajorSwap(const u256& preSqrtPrice, const u256& postSqrtPrice,
+                          uint16_t majorSwapThresholdTicks)
+  {
+    const u256 smaller = preSqrtPrice < postSqrtPrice ? preSqrtPrice : postSqrtPrice;
+    const u256 larger = preSqrtPrice < postSqrtPrice ? postSqrtPrice : preSqrtPrice;
+    const u256 factor =
+        whirlpool_tick::sqrtPriceFromTick(static_cast<int32_t>(majorSwapThresholdTicks));
+    const u256 q64 = u256::fromDec("18446744073709551616");
+    const u256 threshold = mulDiv(smaller, factor, q64);
+    return larger >= threshold;
+  }
+
   u256 apply(Exact exact, bool aToB, const u256& amount)
   {
+    const u256 preSqrt = _sqrtP;
     u256 sqrt = _sqrtP;
     u256 L = _L;
     AdaptiveFeeVariables v = _v;
     bool crossedDown = _crossedDown;
     const u256 result = runAdaptive(exact, aToB, amount, sqrt, L, crossedDown, v);
+    if (!amount.isZero() && isMajorSwap(preSqrt, sqrt, _mgr.c.majorSwapThresholdTicks))
+    {
+      v.lastMajorSwapTimestamp = _timestamp;
+    }
     _sqrtP = sqrt;
     _L = L;
     _crossedDown = crossedDown;
