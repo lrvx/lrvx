@@ -24,6 +24,7 @@
 #include "lrvx/indicator/bollinger.h"
 #include "lrvx/indicator/cci.h"
 #include "lrvx/indicator/chop.h"
+#include "lrvx/indicator/cmo.h"
 #include "lrvx/indicator/correlation.h"
 #include "lrvx/indicator/cvd.h"
 #include "lrvx/indicator/dema.h"
@@ -834,6 +835,11 @@ inline void bindIndicators(py::module_& m)
       py::arg("input"), py::arg("period"));
 
   m.def(
+      "cmo", [](lrvx_py::Series<double, "input"> input, size_t period)
+      { return computeSingle(checkedIndicator<lrvx::indicator::CMO>("cmo", period), input); },
+      py::arg("input"), py::arg("period"));
+
+  m.def(
       "kurtosis", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::Kurtosis>("kurtosis", period), input); },
       py::arg("input"), py::arg("period"));
@@ -1265,6 +1271,8 @@ inline void bindIndicators(py::module_& m)
       .def(checkedInit<lrvx::indicator::Skewness, size_t>("skewness"), py::arg("period"));
   bindSingleIndicator<lrvx::indicator::ROC>(m, "ROC")
       .def(checkedInit<lrvx::indicator::ROC, size_t>("roc"), py::arg("period"));
+  bindSingleIndicator<lrvx::indicator::CMO>(m, "CMO")
+      .def(checkedInit<lrvx::indicator::CMO, size_t>("cmo"), py::arg("period"));
 
   bindSingleIndicator<lrvx::indicator::Kurtosis>(m, "Kurtosis")
       .def(checkedInit<lrvx::indicator::Kurtosis, size_t>("kurtosis"), py::arg("period"));
