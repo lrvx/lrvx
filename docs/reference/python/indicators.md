@@ -430,6 +430,7 @@ for v in stream:
 | `Skewness` | `lrvx.Skewness(period)` | SingleInput |
 | `Kurtosis` | `lrvx.Kurtosis(period)` | SingleInput |
 | `ROC` | `lrvx.ROC(period)` | SingleInput |
+| `CMO` | `lrvx.CMO(period)` | SingleInput |
 | `RollingZScore` | `lrvx.RollingZScore(period)` | SingleInput |
 | `ShannonEntropy` | `lrvx.ShannonEntropy(period, bins)` | SingleInput |
 | `AutoCorrelation` | `lrvx.AutoCorrelation(window, lag)` | SingleInput |

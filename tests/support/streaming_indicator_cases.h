@@ -11,6 +11,7 @@
 #include "lrvx/indicator/bollinger.h"
 #include "lrvx/indicator/cci.h"
 #include "lrvx/indicator/chop.h"
+#include "lrvx/indicator/cmo.h"
 #include "lrvx/indicator/correlation.h"
 #include "lrvx/indicator/dema.h"
 #include "lrvx/indicator/donchian.h"
@@ -77,6 +78,7 @@ inline const std::map<std::string, std::vector<double>> kCases = {
     {"skewness", {20}},
     {"kurtosis", {20}},
     {"roc", {10}},
+    {"cmo", {14}},
     {"rolling_zscore", {30}},
     {"shannon_entropy", {20, 8}},
     {"autocorrelation", {20, 3}},

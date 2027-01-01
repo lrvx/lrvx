@@ -27,6 +27,7 @@
 #include "lrvx/indicator/bollinger.h"
 #include "lrvx/indicator/cci.h"
 #include "lrvx/indicator/chop.h"
+#include "lrvx/indicator/cmo.h"
 #include "lrvx/indicator/correlation.h"
 #include "lrvx/indicator/dema.h"
 #include "lrvx/indicator/donchian.h"
@@ -326,6 +327,8 @@ TEST(IndicatorStreamingCost, NoAllocationPerUpdate)
                     { return Skewness(20); });
   checkNoAllocation("ROC", []
                     { return ROC(10); });
+  checkNoAllocation("CMO", []
+                    { return CMO(14); });
   checkNoAllocation("Kurtosis", []
                     { return Kurtosis(20); });
   checkNoAllocation("RollingZScore", []

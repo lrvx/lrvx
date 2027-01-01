@@ -21,6 +21,7 @@
 #include "lrvx/indicator/bollinger.h"
 #include "lrvx/indicator/cci.h"
 #include "lrvx/indicator/chop.h"
+#include "lrvx/indicator/cmo.h"
 #include "lrvx/indicator/correlation.h"
 #include "lrvx/indicator/dema.h"
 #include "lrvx/indicator/donchian.h"
@@ -187,6 +188,7 @@ TEST(StreamingParity, KAMA) { checkSingleParity<KAMA>("KAMA", size_t{10}, size_t
 TEST(StreamingParity, Slope) { checkSingleParity<Slope>("Slope", size_t{10}); }
 TEST(StreamingParity, Skewness) { checkSingleParity<Skewness>("Skewness", size_t{10}); }
 TEST(StreamingParity, ROC) { checkSingleParity<ROC>("ROC", size_t{10}); }
+TEST(StreamingParity, CMO) { checkSingleParity<CMO>("CMO", size_t{10}); }
 TEST(StreamingParity, Kurtosis) { checkSingleParity<Kurtosis>("Kurtosis", size_t{10}); }
 TEST(StreamingParity, RollingZScore) { checkSingleParity<RollingZScore>("RollingZScore", size_t{10}); }
 TEST(StreamingParity, ShannonEntropy)
@@ -429,7 +431,7 @@ TEST(StreamingParity, CoversEveryRegistryRow)
 {
   const std::vector<std::string> covered = {
       "EMA", "SMA", "RMA", "RSI", "KAMA",
-      "DEMA", "TEMA", "WMA", "HMA", "Slope", "Skewness", "Kurtosis", "ROC",
+      "DEMA", "TEMA", "WMA", "HMA", "Slope", "Skewness", "Kurtosis", "ROC", "CMO",
       "RollingZScore", "ShannonEntropy", "AutoCorrelation",
       "ATR", "CCI", "CHOP", "Stochastic", "Keltner", "Aroon", "Donchian", "ParkinsonVol", "RogersSatchellVol",
       "Correlation", "MACD", "Bollinger", "Highest", "Lowest"};
