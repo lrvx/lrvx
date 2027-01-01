@@ -100,6 +100,9 @@ struct NoPublishSeam
   // Called between publish()'s read of _running and its claim. Also on the
   // batch path, between the same read and the batch's reservation.
   static void beforeClaim() noexcept {}
+
+  // Called in tryPublish() between its look at the consumers and its claim.
+  static void beforeBoundedClaim() noexcept {}
 };
 
 template <typename Event,
@@ -641,7 +644,9 @@ class EventBus : public ISubsystem
     {
       _consumers[i].failed.store(false, std::memory_order_relaxed);
     }
-    _run.fetch_add(1, std::memory_order_relaxed);
+    // Release, for claimBounded(): a publisher that reads the new number reads
+    // the closed line and the consumers as stop() left them, not older ones.
+    _run.fetch_add(1, std::memory_order_release);
     _next.store(-1, std::memory_order_release);
 
     // Resolved once, here, because they depend on the health config, which is
@@ -1089,6 +1094,8 @@ class EventBus : public ISubsystem
 
   // Publish with timeout - returns result and sequence number (-1 on failure).
   // Default 1ms: zero-timeout is an anti-pattern on multi-core due to cache coherency latency.
+  // A call that overlaps both a stop() and the next start() can wait for room
+  // longer than its timeout.
   std::pair<PublishResult, int64_t> tryPublish(const Event& ev,
                                                std::chrono::microseconds timeout = std::chrono::microseconds{1000})
   {
@@ -1958,6 +1965,8 @@ class EventBus : public ISubsystem
         }
       }
 
+      PublishSeam::beforeBoundedClaim();
+
       int64_t expectedNext = cur;
       if (_next.compare_exchange_weak(expectedNext, seq, std::memory_order_acq_rel,
                                       std::memory_order_relaxed))
@@ -1966,8 +1975,9 @@ class EventBus : public ISubsystem
         if (_run.load(std::memory_order_relaxed) != run)
         {
           // The bus was stopped and started since the gates were read, and they
-          // say nothing about the ring of this run. The sequence is taken, so
-          // wait for it as publish() does.
+          // say nothing about the ring of this run. The sequence is taken and
+          // cannot be given back, so wait for it as publish() does, past the
+          // timeout if need be.
           return passGates(seq) ? PublishResult::SUCCESS : PublishResult::STOPPED;
         }
         // Remembered only under a claim. stop() waits for claims and not for

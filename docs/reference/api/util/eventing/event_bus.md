@@ -127,24 +127,28 @@ holds a core. An idle bus costs no measurable CPU at any threshold.
 
 ### The publish seam
 
-One window in the publish path cannot be reached from outside the bus: the
-instant after `publish()` has read "is the bus running" and before it claims a
-sequence. It is the window the stop contract above is built around -- a
-publisher preempted there comes back with an arbitrarily old answer -- so a
-test needs a way into it.
+Two windows in the publish path cannot be reached from outside the bus, and a
+test needs a way into them. The first is the instant after `publish()` has read
+"is the bus running" and before it claims a sequence. The stop contract above is
+built around it: a publisher preempted there comes back with an arbitrarily old
+answer. The second is the instant after `tryPublish()` has seen room in the ring
+and before it claims a sequence: the bus can be stopped and started in between,
+and then the room was in the ring of the previous run.
 
 ```cpp
 struct NoPublishSeam
 {
   static void beforeClaim() noexcept {}
+  static void beforeBoundedClaim() noexcept {}
 };
 ```
 
-Pass a type of the same shape as the fourth template argument and its
-`beforeClaim()` runs at that instant, on `publish()`, `tryPublish()` and
-`publishBatch()` alike. The default does nothing and compiles to nothing, so a
-production bus carries no branch, no member and no call for it; a bus with a
-seam is a distinct type from the bus the engine builds.
+Pass a type derived from it as the fourth template argument, with its own
+version of either function. `beforeClaim()` runs in the first window, on
+`publish()`, `tryPublish()` and `publishBatch()` alike, `beforeBoundedClaim()`
+in the second, on `tryPublish()`. The default does nothing and compiles to
+nothing, so a production bus carries no branch, no member and no call for it; a
+bus with a seam is a distinct type from the bus the engine builds.
 
 ## CPU Affinity (when `LRVX_CPU_AFFINITY_ENABLED`)
 

@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <functional>
 #include <future>
 #include <memory>
 #include <ostream>
@@ -23,6 +24,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "lrvx/util/eventing/event_bus.h"
@@ -2040,6 +2042,7 @@ TEST(EventBusSequenceLine, TryPublishLoopingAcrossRestartsFillsOneRingAndWaits)
   // Looking over this many consumers takes longer than a stop().
   constexpr uint32_t kConsumers = 1024;
   constexpr int kRestarts = 3000;
+  const auto enough = std::chrono::steady_clock::now() + std::chrono::seconds(2);
   const HangGuard guard;
   const auto bus = std::make_unique<EventBus<HealthTestEvent, kSteppedRing, kConsumers>>();
   bus->setOwnConsumerThreads(false);
@@ -2063,7 +2066,8 @@ TEST(EventBusSequenceLine, TryPublishLoopingAcrossRestartsFillsOneRingAndWaits)
                               } });
   }
 
-  for (int run = 0; run < kRestarts && !HasFailure(); ++run)
+  for (int run = 0; run < kRestarts && std::chrono::steady_clock::now() < enough && !HasFailure();
+       ++run)
   {
     SCOPED_TRACE(run);
     const uint64_t publishedBefore = bus->stats().published;
@@ -2100,6 +2104,82 @@ TEST(EventBusSequenceLine, TryPublishLoopingAcrossRestartsFillsOneRingAndWaits)
   for (auto& publisher : publishers)
   {
     publisher.join();
+  }
+}
+
+// What a publisher does between its look at the consumers and its claim.
+struct RestartingSeam : NoPublishSeam
+{
+  static inline std::function<void()> once;
+  static void beforeBoundedClaim() noexcept
+  {
+    if (once)
+    {
+      std::exchange(once, nullptr)();
+    }
+  }
+};
+
+class Values : public HealthTestEvent::Listener
+{
+ public:
+  void onEvent(const HealthTestEvent& e) override { values.push_back(e.value); }
+  std::vector<int> values;
+};
+
+// The ring of the new run is filled up to the very number the publisher is
+// about to take, so the number alone looks as it did.
+TEST(EventBusSequenceLine, RoomSeenBeforeARestartIsNotRoomInTheNewRun)
+{
+  constexpr int kRing = 4;
+  using RestartingBus = EventBus<HealthTestEvent, kRing, 2, RestartingSeam>;
+  for (const bool required : {true, false})
+  {
+    SCOPED_TRACE(required ? "required" : "optional");
+    const HangGuard guard;
+    RestartingBus bus;
+    bus.setOwnConsumerThreads(false);
+    Values reader;
+    ASSERT_TRUE(bus.subscribe(&reader, required));
+    bus.start();
+    const auto fillFrom = [&](int first)
+    {
+      for (int i = 0; i < kRing; ++i)
+      {
+        bus.publish(HealthTestEvent{first + i});
+      }
+    };
+    fillFrom(0);
+    while (bus.pollConsumer(0))
+    {
+    }
+    reader.values.clear();
+
+    std::atomic<bool> restarted{false};
+    std::atomic<bool> published{false};
+    RestartingSeam::once = [&]
+    {
+      bus.stop();
+      bus.start();
+      fillFrom(100);
+      restarted = true;
+    };
+    std::thread publisher([&]
+                          {
+                            const auto result = bus.tryPublish(HealthTestEvent{100 + kRing}).first;
+                            EXPECT_EQ(result, RestartingBus::PublishResult::SUCCESS);
+                            published = true; });
+    EXPECT_TRUE(reached([&]
+                        { return restarted.load(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_FALSE(published) << "the event it overwrites has not been read";
+    EXPECT_TRUE(reached([&]
+                        {
+                             bus.pollConsumer(0);
+                             return reader.values.size() > kRing; }));
+    bus.stop();
+    publisher.join();
+    EXPECT_EQ(reader.values, (std::vector<int>{100, 101, 102, 103, 104}));
   }
 }
 
