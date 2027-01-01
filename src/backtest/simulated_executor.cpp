@@ -2150,6 +2150,18 @@ void SimulatedExecutor::applyReplace(PendingReplace& replace, bool acknowledged)
     {
       emitReplaceRejected(*fired, replace.newOrder, kRejectLateReplaceAfterTrigger);
     }
+    // The replacement before this one has made it an order that waits on its
+    // trigger.
+    else if (Order* waiting = live == nullptr ? findConditionalOrder(id) : nullptr)
+    {
+      if (replace.newOrder.type != waiting->type)
+      {
+        emitReplaceRejected(*waiting, replace.newOrder, kRejectReplaceChangesType);
+        return live;
+      }
+      replace.untriggered = true;
+      live = waiting;
+    }
     return live;
   };
 
@@ -4877,8 +4889,10 @@ void SimulatedExecutor::executeFill(Order& order, Price price, Quantity qty, boo
     };
     if (nothingToReduce)
     {
-      orGiveUp(filled.id, report);
-      finishOrder(filled, OrderEventStatus::CANCELED);
+      Order rest = filled;
+      inHand(rest, report);
+      finishOrder(rest, OrderEventStatus::CANCELED);
+      releaseHeldRequests();
     }
     else
     {
