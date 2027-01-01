@@ -15282,7 +15282,9 @@ bookBus->subscribe(strategy.get());
 execBus->subscribe(strategy.get());
 
 // Add optional subscribers. The second parameter is `required` and
-// defaults to true — pass false to let a slow consumer drop events.
+// defaults to true. Pass false for a consumer the bus can go on without if
+// its handler throws. To let a slow one drop events as well, set
+// `dropBehindOptional` in the bus health config.
 tradeBus->subscribe(logger.get(), /*required=*/false);
 tradeBus->subscribe(metrics.get(), /*required=*/false);
 ```
@@ -17088,6 +17090,8 @@ Optional consumers:
   them jump ahead instead.
 - With `dropBehindOptional`, may miss events if too slow (skipped events are
   counted, never silently lost); without it, they block rather than miss.
+- Stop counting once their handler throws: the bus goes on without them, see
+  [Degradation modes and consumer health](#degradation-modes-and-consumer-health)
 - Useful for monitoring, logging, metrics
 
 ## Batch Publishing
@@ -17281,7 +17285,7 @@ frozen publisher costs money.
 Why a single consumer can stop everything: a required consumer that stops
 advancing blocks the publisher at wrap gating, and an optional one blocks
 it at the reclaim fence, because use-after-free protection waits for every
-consumer before destroying old events. In both cases the publisher spins in
+live consumer before destroying old events. In both cases the publisher spins in
 `publish()` and nothing in the logs says why.
 
 The health layer gives each failure mode a detector and a policy:
@@ -17299,10 +17303,26 @@ The health layer gives each failure mode a detector and a policy:
   blocking the reclaim fence. The skipped count is in
   `stats().droppedBehind`. Required consumers never drop events.
 - Dead consumers. A handler that throws kills its consumer loop and logs an
-  error. Swallowing the exception would keep a broken handler running, and
-  rethrowing would terminate the process, so the consumer dies and the next
-  sweep reports `DEAD`. For a required consumer, `deadPolicy` picks between
-  `ALERT` and `STOP_BUS`.
+  error with the text of the exception. Swallowing the exception would keep a
+  broken handler running, and rethrowing would terminate the process, so the
+  consumer dies and the next sweep reports `DEAD`. What happens to the bus
+  depends on the consumer, and the log line says which:
+    - Optional: the bus goes on. The dead consumer gets no more events, and
+      neither `publish()` nor any other consumer waits for it.
+    - Required: the bus stops with it. `publish()` blocks once the ring is full
+      and `flush()` does not return, because an event that a required consumer
+      has not handled is never overwritten. `deadPolicy` picks between `ALERT`,
+      which leaves the decision to the callback, and `STOP_BUS`, which stops
+      the bus and releases the blocked publishers.
+
+  A dispatcher with an `endOfBatch` hook gets the same treatment. Before the
+  consumer goes out of service, the hook is called once for the events handed
+  over ahead of the failed one, so a listener that batches its writes can still
+  commit them. An exception from the hook itself also takes the consumer out of
+  service, and then no event of that run counts as handled.
+
+  A dead consumer stays dead until the bus is started again. `start()` puts
+  every consumer back in service.
 
 ```cpp
 MyBus::HealthConfig cfg;

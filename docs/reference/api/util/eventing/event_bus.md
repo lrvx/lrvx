@@ -284,23 +284,24 @@ bus.subscribe(&loggingHandler, false);   // optional
 | Aspect | Required Consumer | Optional Consumer |
 |--------|-------------------|-------------------|
 | **Gating** | Blocks `waitConsumed()` and `flush()` | Does not block these methods |
-| **Backpressure** | Can cause publisher to wait | Never causes backpressure |
-| **Event delivery** | Always receives all events | Always receives all events |
-| **Reclaim** | Events reclaimed after processing | Events reclaimed after **all** consumers process |
+| **Backpressure** | A slow one makes the publisher wait | A slow one makes the publisher wait, unless `dropBehindOptional` is set |
+| **Event delivery** | Receives all events | Receives all events. With `dropBehindOptional`, skips ahead when it falls too far behind |
+| **Reclaim** | Events reclaimed after **all** live consumers process | Same |
+| **Handler throws** | The bus stops: `publish()` blocks once the ring is full, `flush()` does not return until `stop()` | The bus goes on without it |
 
 ### Key guarantee
 
-**All consumers (required and optional) are guaranteed to receive every event**, even during ring buffer wrap-around. The bus ensures events are not destroyed until all consumers have processed them.
+**An event is not destroyed until every live consumer, required or optional, has processed it or skipped it under `dropBehindOptional`**, even during ring buffer wrap-around. A consumer whose handler threw is out of service: it gets no more events until the next `start()`, and the log says so. See [Degradation modes and consumer health](../../../../explanation/disruptor.md#degradation-modes-and-consumer-health).
 
 ### Use cases
 
 * **Required**: Strategy handlers, risk managers, order routers - anything that must process every event
-* **Optional**: Logging, metrics, debugging tools - where occasional delays shouldn't block the main flow
+* **Optional**: Logging, metrics, debugging tools - whose failure must not stop the main flow. Set `dropBehindOptional` if their delays must not hold it either
 
 ## Notes
 
 * Capacity must be a power of 2 for efficient masking.
-* Optional consumers don't block `waitConsumed()` or `flush()`, but still receive all events.
+* Optional consumers don't block `waitConsumed()` or `flush()`.
 * `subscribe()` must be called before `start()` - returns false otherwise.
 * `enableDrainOnStop()` should be called before `start()` if drain behavior is needed.
 * CPU affinity features require `LRVX_CPU_AFFINITY_ENABLED` compile flag.
