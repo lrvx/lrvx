@@ -2930,6 +2930,10 @@ class Runner:
         """
     def attach_trace_recorder(self, recorder: typing.Any) -> None:
         ...
+    def correct_position(self, strategy: Strategy, symbol: typing.Any, position: typing.SupportsFloat | typing.SupportsIndex, avg_entry_price: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        Replace what `strategy` holds in `symbol` with the position of the account, after a time in which fills were not reported to this runner. `position` is signed (negative for a short) and `avg_entry_price` its average entry; with 0.0, a position of the same side keeps the entry it had. The realized PnL stays as it is and no callback runs. ValueError for a strategy that is not attached to this runner and for a position or an entry price that is not a finite number.
+        """
     def drain(self) -> None:
         """
         Return once every strategy has been handed everything published so far (trades, books, bars, order events, the market data kept during a replace_strategy) and whatever those callbacks published in turn. A synchronous runner has nothing queued but what a replace_strategy kept, and returns at once otherwise, as does a runner that is not started. Stop the feed first: while it publishes faster than the callbacks run, there is always something left to wait for. Never call it from a strategy callback.

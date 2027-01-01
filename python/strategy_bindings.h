@@ -1324,6 +1324,12 @@ struct PyStrategyHost final : public BridgeStrategy,
     BridgeStrategy::onOrderEvent(event);
   }
 
+  void onPositionSet(SymbolId symbol, std::optional<Price> entry) override
+  {
+    const auto held = enter(symbol);
+    BridgeStrategy::onPositionSet(symbol, entry);
+  }
+
  protected:
   void onSymbolTrade(SymbolContext& c, const TradeEvent& event) override
   {
@@ -1562,22 +1568,27 @@ class PyRunner
   {
     requireFinite("Runner.seed_position", {{"position", position},
                                            {"avg_entry_price", avg_entry_price}});
-    const auto host = std::find_if(_hosts.begin(), _hosts.end(),
-                                   [strat](const auto& h)
-                                   { return h->strategy.load(std::memory_order_acquire) == strat; });
-    if (host == _hosts.end())
-    {
-      throw py::value_error("Runner.seed_position: the strategy is not attached to this runner");
-    }
+    const IStrategy& host = hostOf(strat, "seed_position");
     try
     {
-      liveHost().seedPosition(**host, symbol, Quantity::fromDouble(position),
+      liveHost().seedPosition(host, symbol, Quantity::fromDouble(position),
                               Price::fromDouble(avg_entry_price));
     }
     catch (const std::invalid_argument& e)
     {
       throw py::value_error(std::string("Runner.seed_position: ") + e.what());
     }
+  }
+
+  // The position `strat` has after fills that were not reported to this runner.
+  void correct_position(PyStrategyBase* strat, uint32_t symbol, double position,
+                        double avg_entry_price)
+  {
+    requireFinite("Runner.correct_position", {{"position", position},
+                                              {"avg_entry_price", avg_entry_price}});
+    liveHost().correctPosition(hostOf(strat, "correct_position"), symbol,
+                               Quantity::fromDouble(position),
+                               Price::fromDouble(avg_entry_price));
   }
 
   // A synchronous runner has delivered everything by the time a call returns.
@@ -2006,6 +2017,20 @@ class PyRunner
   }
 
  private:
+  // Throws ValueError for a strategy that `method` of this runner cannot serve.
+  const IStrategy& hostOf(const PyStrategyBase* strat, const char* method) const
+  {
+    const auto host = std::find_if(_hosts.begin(), _hosts.end(),
+                                   [strat](const auto& h)
+                                   { return h->strategy.load(std::memory_order_acquire) == strat; });
+    if (host == _hosts.end())
+    {
+      throw py::value_error(std::string("Runner.") + method +
+                            ": the strategy is not attached to this runner");
+    }
+    return **host;
+  }
+
   LiveHost& liveHost() { return _live ? static_cast<LiveHost&>(*_live) : *_sync; }
   SignalPath& signals() { return liveHost().signals(); }
 
@@ -3990,6 +4015,14 @@ inline void bindStrategy(py::module_& m)
            "strategy, so name the one the position belongs to. ValueError for a strategy that "
            "is not attached to this runner and for one that already holds a position in the "
            "symbol: a position is seeded once. 0 is accepted and changes nothing.")
+      .def("correct_position", [](PyRunner& r, PyStrategyBase* strategy, py::object sym, double position, double avg_entry_price)
+           { r.correct_position(strategy, symId(sym, r.registry()), position, avg_entry_price); }, py::arg("strategy"), py::arg("symbol"), py::arg("position"), py::arg("avg_entry_price") = 0.0,
+           "Replace what `strategy` holds in `symbol` with the position of the account, after a "
+           "time in which fills were not reported to this runner. `position` is signed (negative "
+           "for a short) and `avg_entry_price` its average entry; with 0.0, a position of the same "
+           "side keeps the entry it had. The realized PnL stays as it is and no callback runs. "
+           "ValueError for a strategy that is not attached to this runner and for a position or an "
+           "entry price that is not a finite number.")
       .def("drain", &PyRunner::drain,
            "Return once every strategy has been handed everything published so far (trades, "
            "books, bars, order events, the market data kept during a replace_strategy) and "

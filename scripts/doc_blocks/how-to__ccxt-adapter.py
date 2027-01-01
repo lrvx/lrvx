@@ -81,3 +81,5 @@ AFTER = {
     "asyncio.run(main())": strategy_bought_and_sold,
     "class BybitBroker(CcxtBroker):": stop_has_the_extra_parameter,
 }
+SKIP = {'contract = broker.exchange.market("DOGE/USDT:USDT")["contractSize"]  # 1000.0':
+        "needs a connected exchange and a strategy"}

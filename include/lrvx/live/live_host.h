@@ -76,6 +76,14 @@ class LiveHost
   void seedPosition(const IStrategy& strategy, SymbolId symbol, Quantity position,
                     Price avgEntry);
 
+  /// What the strategy holds after a time in which fills were not reported
+  /// here: the position of the account takes the place of the one it has, and
+  /// its realized PnL stays. With an average entry price of zero, one of the
+  /// same side keeps the entry it had. Throws std::invalid_argument for a
+  /// strategy that is not attached.
+  void correctPosition(const IStrategy& strategy, SymbolId symbol, Quantity position,
+                       Price avgEntry);
+
   /// The positions of an attached strategy; nullptr for any other.
   std::shared_ptr<MultiModePositionTracker> positionsOf(const IStrategy& strategy) const;
 
@@ -129,6 +137,15 @@ class LiveHost
   virtual void startFeed() {}
   virtual void stopFeed() {}
 
+  struct Positions
+  {
+    IStrategy* strategy;
+    std::shared_ptr<MultiModePositionTracker> tracker;
+  };
+
+  /// Throws std::invalid_argument for a strategy that is not attached.
+  const Positions& attached(const IStrategy& strategy) const;
+
   void startParts();
   void started();
   void endRun();
@@ -136,11 +153,6 @@ class LiveHost
   SignalPath _signals;
   std::vector<IStrategy*> _strategies;
   std::vector<std::unique_ptr<ISignalHandler>> _handlers;
-  struct Positions
-  {
-    const IStrategy* strategy;
-    std::shared_ptr<MultiModePositionTracker> tracker;
-  };
   // Written while strategies are attached, before any event is reported.
   std::unordered_map<SubscriberId, Positions> _positions;
   std::atomic<RunState> _state{RunState::STOPPED};
