@@ -13,6 +13,7 @@
 #include "lrvx/engine/abstract_subsystem.h"
 #include "lrvx/position/position_valuator.h"
 #include "lrvx/strategy/symbol_state_map.h"
+#include "lrvx/util/base/int64_fits.h"
 
 #include <array>
 #include <atomic>
@@ -80,7 +81,10 @@ class AggregatedPositionTracker : public ISubsystem
     total.costBasis = Volume::fromRaw(totalCostRaw);
     if (totalQtyRaw != 0)
     {
-      total.avgEntryPrice = total.costBasis / total.quantity;
+      // Of a hedge that is almost closed the cost is large and the quantity is
+      // not, so their quotient may be past the range of a price.
+      total.avgEntryPrice =
+          Price::fromRaw(mulDivSaturatedI64(totalCostRaw, Price::Scale, totalQtyRaw));
     }
     return total;
   }
@@ -103,9 +107,10 @@ class AggregatedPositionTracker : public ISubsystem
     {
       return Volume{};
     }
-    // PnL = qty * (current - avg)
-    Price diff = currentPrice - pos.avgEntryPrice;
-    return pos.quantity * diff;
+    // What the position is worth less what it cost, both signed as the quantity
+    // is. Through the average price the rounding of that price would be counted
+    // once for every unit held.
+    return pos.quantity * currentPrice - pos.costBasis;
   }
 
   void onFill(ExchangeId exchangeId, SymbolId symbol, Quantity filledQty, Price fillPrice)
@@ -147,10 +152,12 @@ class AggregatedPositionTracker : public ISubsystem
         const int64_t absPos = qty.raw() > 0 ? qty.raw() : -qty.raw();
         const int64_t reduceRaw = absFill < absPos ? absFill : absPos;
 
-        const Price avgEntry = cost / qty;
         const Quantity reduceSigned =
             Quantity::fromRaw(qty.raw() > 0 ? reduceRaw : -reduceRaw);
-        cost = cost - (reduceSigned * avgEntry);
+        // The share of the cost itself. Through the average price, which is
+        // rounded, a large position in a cheap coin lost part of its cost at
+        // every reduction.
+        cost = Volume::fromRaw(mulDivI64(cost.raw(), absPos - reduceRaw, absPos));
         qty = qty - reduceSigned;
 
         const int64_t flipRaw = absFill - reduceRaw;

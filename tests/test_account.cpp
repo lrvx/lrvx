@@ -10,8 +10,13 @@
 #include "lrvx/backtest/account.h"
 #include "lrvx/backtest/fee_schedule.h"
 #include "lrvx/backtest/liquidation_engine.h"
+#include "lrvx/util/base/scale_check.h"
 
 #include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstdint>
+#include <limits>
 
 using namespace lrvx;
 
@@ -776,3 +781,437 @@ TEST(Account, LongOptionDoesNotShieldMarginedLeg)
   }
   EXPECT_TRUE(optStillOpen);
 }
+
+// === Notionals past the range of a Volume, which ends at 92233720368.54775807 ===
+
+namespace
+{
+constexpr int64_t kLargest = std::numeric_limits<int64_t>::max();
+constexpr int64_t kLowest = std::numeric_limits<int64_t>::min();
+
+// For a number that was past the range on the way, which is counted in doubles.
+void expectClose(Volume value, double expected)
+{
+  EXPECT_NEAR(value.toDouble(), expected, std::abs(expected) * 1e-12);
+}
+}  // namespace
+
+TEST(Account, ANotionalPastTheRangeReadsAsTheLargestVolume)
+{
+  Account oneLeg(1, 0.0);
+  oneLeg.openPosition(BTC, -1.8e6, 53'000.0);  // 9.54e10
+  EXPECT_EQ(oneLeg.totalNotional().raw(), kLargest);
+  EXPECT_EQ(oneLeg.marginNotional().raw(), kLargest);
+
+  Account byTheSum(1, 0.0);
+  byTheSum.openPosition(BTC, 1e6, 50'000.0);
+  EXPECT_EQ(byTheSum.totalNotional().toDouble(), 5e10);
+  EXPECT_EQ(byTheSum.marginNotional().toDouble(), 5e10);
+  byTheSum.openPosition(ETH, -2e7, 2'500.0);
+  EXPECT_EQ(byTheSum.totalNotional().raw(), kLargest);
+  EXPECT_EQ(byTheSum.marginNotional().raw(), kLargest);
+  byTheSum.openPosition(ES, 1.0, 4'000.0);
+  EXPECT_EQ(byTheSum.totalNotional().raw(), kLargest);
+  EXPECT_EQ(byTheSum.marginNotional().raw(), kLargest);
+
+  Account byTheMultiplier(1, 0.0);
+  byTheMultiplier.openPosition(ES, 500'000.0, 4'000.0, 0.0, 50.0);  // 2e9 x 50
+  EXPECT_EQ(byTheMultiplier.totalNotional().raw(), kLargest);
+  EXPECT_EQ(byTheMultiplier.marginNotional().raw(), kLargest);
+}
+
+TEST(Account, AMultiplierBelowOneBringsALegBackIntoTheRange)
+{
+  for (const double side : {1.0, -1.0})
+  {
+    SCOPED_TRACE(side > 0 ? "long" : "short");
+    Account a(1, 2e10);
+    a.openPosition(BTC, side * 3e6, 50'000.0, 0.0, 0.1);
+    expectClose(a.totalNotional(), 1.5e10);  // 1.5e11 x 0.1
+    expectClose(a.marginNotional(), 1.5e10);
+    expectClose(a.crossHeadroom(0.005), 2e10 - 7.5e7);
+
+    a.setMark(BTC, 90'000.0);
+    expectClose(a.totalNotional(), 2.7e10);  // 2.7e11 x 0.1
+    expectClose(a.totalUnrealisedPnl(), side * 1.2e10);
+    expectClose(a.marginUnrealisedPnl(), side * 1.2e10);
+    expectClose(a.crossHeadroom(0.005), 2e10 + side * 1.2e10 - 1.35e8);
+  }
+
+  Account uneven(1, 0.0);
+  uneven.openPosition(BTC, 3'000'000.12345678, 50'000.12345678, 0.0, 0.12345678);
+  EXPECT_NEAR(uneven.marginNotional().toDouble(), 18'518'563'486.81029197, 1e-4);
+}
+
+TEST(Account, TheRequirementOfOneLegPastTheRangeIsCountedInFull)
+{
+  Account a(1, 6e9);
+  a.openPosition(BTC, -1.8e6, 50'000.0);
+  a.setMark(BTC, 53'000.0);
+  // 6e9 - 3000 x 1.8e6 - 9.54e10 x 0.005. From the largest Volume the
+  // requirement would be 461168601.84 instead of 477000000.
+  expectClose(a.crossHeadroom(0.005), 1.23e8);
+
+  // A price above the quantity, and nothing that divides evenly.
+  Account uneven(1, 0.0);
+  uneven.openPosition(BTC, 1'234'567.12345678, 87'654.32109876);
+  const double required = 1'234'567.12345678 * 87'654.32109876 * 0.0123456;
+  expectClose(uneven.crossHeadroom(0.0123456), -required);
+
+  Account dear(1, 0.0);
+  dear.openPosition(BTC, 1'234.56789012, 87'654'321.09876543);
+  const double requiredOfDear = 1'234.56789012 * 87'654'321.09876543 * 0.0123456;
+  expectClose(dear.crossHeadroom(0.0123456), -requiredOfDear);
+}
+
+TEST(Account, TheRequirementOfLegsWhoseSumIsPastTheRangeIsCountedInFull)
+{
+  Account a(1, 1e9);
+  a.openPosition(BTC, 8e5, 50'000.0);   // 4e10
+  a.openPosition(ETH, -1e7, 3'000.0);   // 3e10
+  a.openPosition(ES, 1.25e7, 4'000.0);  // 5e10
+  // 1e9 - 1.2e11 x 0.005
+  expectClose(a.crossHeadroom(0.005), 4e8);
+
+  a.setMark(ETH, 3'010.0);
+  // The short loses 1e8, and 1e8 more of notional requires 5e5.
+  expectClose(a.crossHeadroom(0.005), 2.995e8);
+}
+
+TEST(Account, TheMultiplierIsInTheRequirementPastTheRange)
+{
+  Account above(1, 1e9);
+  above.openPosition(ES, 500'000.0, 4'000.0, 0.0, 50.0);  // 1e11
+  expectClose(above.crossHeadroom(0.005), 5e8);
+
+  Account below(1, 1e9);
+  below.openPosition(BTC, -3e7, 50'000.0, 0.0, 0.1);  // 1.5e12 x 0.1
+  expectClose(below.crossHeadroom(0.005), 2.5e8);
+
+  Account both(1, 0.0);
+  both.openPosition(ES, 7'654'321.12345678, 4'321.09876543, 0.0, 12.3456789);
+  both.openPosition(BTC, 76'543'210.12345678, 43'210.98765432, 0.0, 0.0345678);
+  const double required = (7'654'321.12345678 * 4'321.09876543 * 12.3456789 +
+                           76'543'210.12345678 * 43'210.98765432 * 0.0345678) *
+                          0.0123456;
+  expectClose(both.crossHeadroom(0.0123456), -required);
+}
+
+TEST(Account, ALongOptionPastTheRangeChangesNothingOfTheMargin)
+{
+  // 1e6 options x 100 are 2e11 at 2000. At 5000 they win 3e11, at 500 they lose
+  // 1.5e11.
+  for (const double optionMark : {5'000.0, 500.0})
+  {
+    // The perp is in the range with the first quantity and past it with the
+    // second.
+    for (const double perp : {-12'345.12345678, -1'800'000.0})
+    {
+      for (const bool optionFirst : {true, false})
+      {
+        SCOPED_TRACE(::testing::Message() << "option at " << optionMark << ", perp " << perp
+                                          << (optionFirst ? ", option first" : ", perp first"));
+        Account without(1, 1.5e10);
+        without.openPosition(BTC, perp, 50'000.0);
+        without.setMark(BTC, 53'210.98765432);
+
+        Account with(1, 1.5e10);
+        const auto openOption = [&]
+        { with.openPosition(OPT, 1e6, 2'000.0, 0.0, 100.0, /*isLongOption=*/true); };
+        if (optionFirst)
+        {
+          openOption();
+        }
+        with.openPosition(BTC, perp, 50'000.0);
+        if (!optionFirst)
+        {
+          openOption();
+        }
+        with.setMark(BTC, 53'210.98765432);
+        with.setMark(OPT, optionMark);
+
+        EXPECT_EQ(with.totalUnrealisedPnl().raw(), optionMark > 2'000.0 ? kLargest : kLowest);
+        EXPECT_EQ(with.marginNotional().raw(), without.marginNotional().raw());
+        EXPECT_EQ(with.marginUnrealisedPnl().raw(), without.marginUnrealisedPnl().raw());
+        EXPECT_EQ(with.crossHeadroom(0.005).raw(), without.crossHeadroom(0.005).raw());
+      }
+    }
+  }
+
+  Account alone(1, 1e9);
+  alone.openPosition(OPT, 1e6, 2'000.0, 0.0, 100.0, /*isLongOption=*/true);
+  EXPECT_EQ(alone.totalNotional().raw(), kLargest);
+  EXPECT_EQ(alone.marginNotional().raw(), 0);
+  EXPECT_EQ(alone.crossHeadroom(0.005).toDouble(), 1e9);
+}
+
+TEST(Account, TheRequirementGoesOnAcrossTheEndOfTheRange)
+{
+  // One coin, so the price is the notional. 0.005 of the end of the range is
+  // 46116860184273879.04 raws.
+  for (const int64_t notional : {kLargest - 1, kLargest})
+  {
+    SCOPED_TRACE(notional);
+    Account a(1, 0.0);
+    a.openPosition(BTC, Quantity::fromDouble(1.0), Price::fromRaw(notional));
+    EXPECT_EQ(a.marginNotional().raw(), notional);
+    EXPECT_EQ(a.crossHeadroom(0.005).raw(), -46'116'860'184'273'879);
+  }
+}
+
+TEST(Account, InsideTheRangeTheRequirementIsRoundedOnceForAllLegs)
+{
+  Account a(1, 0.0);
+  a.openPosition(BTC, Quantity::fromDouble(1.0), Price::fromRaw(150));
+  a.openPosition(ETH, Quantity::fromDouble(-1.0), Price::fromRaw(150));
+  // 300 x 0.005 is 1.5, and 150 x 0.005 is below one.
+  EXPECT_EQ(a.marginNotional().raw(), 300);
+  EXPECT_EQ(a.crossHeadroom(0.005).raw(), -1);
+}
+
+TEST(Account, APnlOfOneLegPastTheRangeIsTheNearestVolume)
+{
+  struct Case
+  {
+    const char* name;
+    double quantity;
+    double entry;
+    double mark;
+    double multiplier;
+  };
+  // 60000 x 1.8e6 is 1.08e11, and so is 60 x 3.6e7 x 50.
+  const Case cases[] = {
+      {"a short loses", -1.8e6, 50'000.0, 110'000.0, 1.0},
+      {"a long loses", 1.8e6, 110'000.0, 50'000.0, 1.0},
+      {"a short loses by its multiplier", -3.6e7, 50.0, 110.0, 50.0},
+      {"a long wins", 1.8e6, 50'000.0, 110'000.0, 1.0},
+      {"a short wins", -1.8e6, 110'000.0, 50'000.0, 1.0},
+      {"a long wins by its multiplier", 3.6e7, 50.0, 110.0, 50.0},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    const bool wins = (c.mark > c.entry) == (c.quantity > 0);
+    Account a(1, 1.5e10);
+    a.openPosition(BTC, c.quantity, c.entry, 0.0, c.multiplier);
+    a.setMark(BTC, c.mark);
+    EXPECT_EQ(a.totalUnrealisedPnl().raw(), wins ? kLargest : kLowest);
+    EXPECT_EQ(a.marginUnrealisedPnl().raw(), wins ? kLargest : kLowest);
+    EXPECT_EQ(a.crossHeadroom(0.1).raw() > 0, wins);
+  }
+}
+
+TEST(Account, APnlOfLegsWhoseSumIsPastTheRangeIsTheNearestVolume)
+{
+  for (const double side : {1.0, -1.0})
+  {
+    SCOPED_TRACE(side > 0 ? "longs win" : "shorts lose");
+    Account a(1, 1.5e10);
+    a.openPosition(BTC, side * 1e6, 50'000.0);
+    a.openPosition(ETH, side * 1e7, 3'000.0);
+    a.setMark(BTC, 100'000.0);
+    EXPECT_EQ(a.totalUnrealisedPnl().toDouble(), side * 5e10);
+    a.setMark(ETH, 8'000.0);  // 5e10 more
+    EXPECT_EQ(a.totalUnrealisedPnl().raw(), side > 0 ? kLargest : kLowest);
+    EXPECT_EQ(a.marginUnrealisedPnl().raw(), side > 0 ? kLargest : kLowest);
+    EXPECT_EQ(a.crossHeadroom(0.1).raw() > 0, side > 0);
+  }
+}
+
+TEST(Account, AHeadroomPastTheRangeIsTheNearestVolume)
+{
+  // The PnL of -9.18e10 fits, and the requirement of 1.818e10 goes past the end:
+  // 1.5e10 - 9.18e10 - 1.818e10 is -9.498e10.
+  Account under(1, 1.5e10);
+  under.openPosition(BTC, -1.8e6, 50'000.0);
+  under.setMark(BTC, 101'000.0);
+  EXPECT_EQ(under.marginUnrealisedPnl().toDouble(), -9.18e10);
+  EXPECT_EQ(under.crossHeadroom(0.1).raw(), kLowest);
+
+  // 9e10 + 5e10, and nothing is required.
+  Account above(1, 9e10);
+  above.openPosition(BTC, 1e6, 50'000.0);
+  above.setMark(BTC, 100'000.0);
+  EXPECT_EQ(above.crossHeadroom(0.0).raw(), kLargest);
+}
+
+TEST(Account, LegsPastTheRangeThatOffsetEachOtherAreSummedInFull)
+{
+  // The leg at 130000 moved by 1.44e11 and the other one by 9.36e10, both past
+  // the range. Their notional is 4.176e11.
+  for (const double side : {1.0, -1.0})
+  {
+    for (const bool largerFirst : {true, false})
+    {
+      SCOPED_TRACE(::testing::Message() << (side > 0 ? "the long" : "the short")
+                                        << " moved further, "
+                                        << (largerFirst ? "first" : "second"));
+      Account a(1, 2e10);
+      a.openPosition(largerFirst ? BTC : ETH, largerFirst ? side * 1.8e6 : -side * 1.8e6, 50'000.0);
+      a.openPosition(largerFirst ? ETH : BTC, largerFirst ? -side * 1.8e6 : side * 1.8e6, 50'000.0);
+      a.setMark(BTC, 130'000.0);
+      a.setMark(ETH, 102'000.0);
+      expectClose(a.totalUnrealisedPnl(), side * 5.04e10);
+      expectClose(a.marginUnrealisedPnl(), side * 5.04e10);
+      expectClose(a.crossHeadroom(0.005), 2e10 + side * 5.04e10 - 2.088e9);
+    }
+  }
+}
+
+TEST(Account, ThePnlOfLegsDoesNotDependOnTheirOrder)
+{
+  for (const double side : {1.0, -1.0})
+  {
+    for (const SymbolId opposite : {BTC, ETH, ES})
+    {
+      SCOPED_TRACE(::testing::Message() << "side " << side << ", opposite leg " << opposite);
+      Account a(1, 1e10);
+      for (const SymbolId symbol : {BTC, ETH, ES})
+      {
+        a.openPosition(symbol, symbol == opposite ? -side * 1e6 : side * 1e6, 50'000.0);
+        a.setMark(symbol, 100'000.0);
+      }
+      expectClose(a.totalUnrealisedPnl(), side * 5e10);
+      expectClose(a.marginUnrealisedPnl(), side * 5e10);
+      // The notional is 3e11.
+      expectClose(a.crossHeadroom(0.005), 1e10 + side * 5e10 - 1.5e9);
+    }
+  }
+}
+
+TEST(Account, AHeadroomIsCountedInFullWhenOnlyItsSumIsPastTheRange)
+{
+  // A notional of 2e10 and a PnL of 1e10. The equity and the PnL are 1e11.
+  Account above(1, 9e10);
+  above.openPosition(BTC, 2e5, 50'000.0);
+  above.setMark(BTC, 100'000.0);
+  EXPECT_EQ(above.marginNotional().toDouble(), 2e10);
+  EXPECT_EQ(above.marginUnrealisedPnl().toDouble(), 1e10);
+  expectClose(above.crossHeadroom(0.5), 9e10);
+  EXPECT_EQ(above.crossHeadroom(0.005).raw(), kLargest);
+
+  Account below(1, -9e10);
+  below.openPosition(BTC, 2e5, 100'000.0);
+  EXPECT_EQ(below.crossHeadroom(0.5).raw(), kLowest);
+  // -9e10 - 1e8 fits.
+  EXPECT_EQ(below.crossHeadroom(0.005).raw(), -9'010'000'000'000'000'000);
+
+  // Only the requirement of 5e10 x 2 is past the range.
+  Account required(1, 2e10);
+  required.openPosition(BTC, 1e6, 50'000.0);
+  expectClose(required.crossHeadroom(2.0), -8e10);
+}
+
+TEST(Account, TheMultiplierIsInThePnlOfLegsThatOffsetEachOther)
+{
+  for (const double side : {1.0, -1.0})
+  {
+    SCOPED_TRACE(side > 0 ? "the long moved further" : "the short moved further");
+    Account a(1, 1e10);
+    a.openPosition(ES, side * 3.6e7, 50.0, 0.0, 50.0);
+    a.openPosition(OPT, -side * 3.6e7, 50.0, 0.0, 50.0);
+    a.setMark(ES, 110.0);  // 60 x 3.6e7 x 50 is 1.08e11
+    a.setMark(OPT, 80.0);  // and half of it back
+    expectClose(a.totalUnrealisedPnl(), side * 5.4e10);
+    expectClose(a.marginUnrealisedPnl(), side * 5.4e10);
+    // The notional is 3.42e11.
+    expectClose(a.crossHeadroom(0.005), 1e10 + side * 5.4e10 - 1.71e9);
+  }
+}
+
+TEST(Account, AMultiplierNextToOneCountsToTheRaw)
+{
+  // Three coins from 1 to 2 are 6 at the mark and have won 3.
+  for (const int64_t more : {-1, 0, 1})
+  {
+    SCOPED_TRACE(more);
+    Account a(1, 0.0);
+    a.openPosition(BTC, Quantity::fromDouble(3.0), Price::fromDouble(1.0), Volume{},
+                   Quantity::fromRaw(Quantity::Scale + more));
+    a.setMark(BTC, Price::fromDouble(2.0));
+    EXPECT_EQ(a.totalNotional().raw(), 600'000'000 + 6 * more);
+    EXPECT_EQ(a.marginNotional().raw(), 600'000'000 + 6 * more);
+    EXPECT_EQ(a.totalUnrealisedPnl().raw(), 300'000'000 + 3 * more);
+    EXPECT_EQ(a.marginUnrealisedPnl().raw(), 300'000'000 + 3 * more);
+  }
+}
+
+TEST(Account, APriceMovePastTheRangeStillGivesASmallPnl)
+{
+  // From -9e10 to 9e10: the move is past the range of a Price, its thousandth is not.
+  for (const int64_t side : {1, -1})
+  {
+    SCOPED_TRACE(side > 0 ? "long" : "short");
+    Account a(1, 1e9);
+    a.openPosition(BTC, Quantity::fromRaw(side * 100'000), Price::fromDouble(-9e10));
+    a.setMark(BTC, Price::fromDouble(9e10));
+    const double pnl = static_cast<double>(side) * 1.8e8;
+    expectClose(a.totalUnrealisedPnl(), pnl);
+    expectClose(a.marginUnrealisedPnl(), pnl);
+    expectClose(a.crossHeadroom(0.005), 1e9 + pnl - 4.5e5);
+  }
+}
+
+TEST(Account, TheLargestPriceMoveThatFitsCountsToTheRaw)
+{
+  const Price mark = Price::fromDouble(9e10);
+  for (const int64_t side : {1, -1})
+  {
+    SCOPED_TRACE(side > 0 ? "long" : "short");
+    Account a(1, 0.0);
+    a.openPosition(BTC, Quantity::fromRaw(side * 100'000), Price::fromRaw(mark.raw() - kLargest));
+    a.setMark(BTC, mark);
+    EXPECT_EQ(a.totalUnrealisedPnl().raw(), side * (kLargest / 1000));
+    EXPECT_EQ(a.marginUnrealisedPnl().raw(), side * (kLargest / 1000));
+    // 1e-8 of a tier on a notional of 9e7 is 0.9.
+    EXPECT_EQ(a.crossHeadroom(1e-8).raw(), side * (kLargest / 1000) - 90'000'000);
+  }
+}
+
+TEST(Account, TheLowestQuantityCountsWithoutItsSign)
+{
+  Account a(1, 0.0);
+  a.openPosition(BTC, Quantity::fromRaw(std::numeric_limits<int64_t>::min()),
+                 Price::fromDouble(0.5));
+  a.setMark(BTC, Price::fromDouble(0.5));
+  EXPECT_EQ(a.totalNotional().raw(), int64_t{1} << 62);
+  EXPECT_EQ(a.marginNotional().raw(), int64_t{1} << 62);
+
+  for (const double mark : {1.0, 1.00000001, 3.0})
+  {
+    SCOPED_TRACE(mark);
+    a.setMark(BTC, Price::fromDouble(mark));
+    EXPECT_EQ(a.totalNotional().raw(), kLargest);
+    EXPECT_EQ(a.marginNotional().raw(), kLargest);
+  }
+}
+
+TEST(Account, TheTierIsRoundedToTheScalePastTheRangeToo)
+{
+  // A notional of 1.5e11, of which 1e-8 is 1500.
+  const auto headroomOf = [](double equity, double tier)
+  {
+    Account a(1, equity);
+    a.openPosition(BTC, 3e6, 50'000.0);
+    return a.crossHeadroom(tier).toDouble();
+  };
+  // Down to 0.005, which requires 750000000. As given it would require 600 more.
+  EXPECT_NEAR(headroomOf(750'000'100.0, 0.005000004), 100.0, 1e-3);
+  // Up to 0.00500001, which requires 750001500. As given it would require 450 less.
+  EXPECT_NEAR(headroomOf(750'001'400.0, 0.005000007), -100.0, 1e-3);
+}
+
+#if LRVX_SCALE_CHECKS
+TEST(AccountDeathTest, ClosingAtAPnlPastTheRangeTrapsWhenChecksAreOn)
+{
+  ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+  for (const double side : {1.0, -1.0})
+  {
+    SCOPED_TRACE(side > 0 ? "a long wins" : "a short loses");
+    Account a(1, 0.0);
+    a.openPosition(BTC, side * 1.8e6, 50'000.0);
+    a.setMark(BTC, 110'000.0);
+    EXPECT_DEATH(a.closePosition(BTC), "overflow");
+  }
+}
+#endif

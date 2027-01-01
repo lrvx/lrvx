@@ -16,6 +16,7 @@
 #include "lrvx/execution/events/order_event.h"
 #include "lrvx/execution/order_tracker.h"
 #include "lrvx/position/abstract_position_manager.h"
+#include "lrvx/position/average_cost.h"
 #include "lrvx/strategy/abstract_signal_handler.h"
 #include "lrvx/strategy/abstract_strategy.h"
 #include "lrvx/strategy/own_orders.h"
@@ -758,14 +759,14 @@ class Strategy : public IStrategy
   void followEntry(SymbolContext& c, SymbolId sym, const PositionSnapshot& snap,
                    const Price* fillPrice) noexcept
   {
-    int64_t& followed = slotFor(sym).followedPositionRaw;
-    const int64_t prev = followed;
+    SymbolSlot& slot = slotFor(sym);
+    const int64_t prev = slot.followedPositionRaw;
     const int64_t now = snap.position.raw();
     if (now == prev && (now == 0 || c.entryPrice))
     {
       return;
     }
-    followed = now;
+    slot.followedPositionRaw = now;
     if (now == 0)
     {
       c.entryPrice.reset();
@@ -777,30 +778,37 @@ class Strategy : public IStrategy
     {
       c.barsInPosition = 0;
       c.entryPrice = fillPrice ? std::optional<Price>(*fillPrice) : snap.avgEntryPrice;
+      slot.entryRest = 0;
       return;
     }
-    const int64_t prevAbs = prev > 0 ? prev : -prev;
-    const int64_t nowAbs = now > 0 ? now : -now;
-    if (nowAbs > prevAbs || !c.entryPrice)
+    resizeEntry(c, slot.entryRest, Quantity::fromRaw(prev > 0 ? prev : -prev),
+                Quantity::fromRaw(now > 0 ? now : -now), snap, fillPrice);
+  }
+
+  // The part of followEntry() for a position that grew or shrank. Apart from
+  // it, so that a bar or a trade that leaves the position alone does not pay
+  // for it.
+  LRVX_NO_INLINE static void resizeEntry(SymbolContext& c, int64_t& rest, Quantity before,
+                                         Quantity after, const PositionSnapshot& snap,
+                                         const Price* fillPrice) noexcept
+  {
+    if (!c.entryPrice || (after > before && !fillPrice))
     {
-      if (fillPrice && c.entryPrice && nowAbs > prevAbs)
-      {
-#if LRVX_HAS_NATIVE_INT128
-        const __int128_t cost = static_cast<__int128_t>(c.entryPrice->raw()) * prevAbs +
-                                static_cast<__int128_t>(fillPrice->raw()) * (nowAbs - prevAbs);
-        c.entryPrice = Price::fromRaw(static_cast<int64_t>(cost / nowAbs));
-#else
-        const long double cost =
-            static_cast<long double>(c.entryPrice->raw()) * prevAbs +
-            static_cast<long double>(fillPrice->raw()) * (nowAbs - prevAbs);
-        c.entryPrice = Price::fromRaw(static_cast<int64_t>(cost / nowAbs));
-#endif
-      }
-      else
-      {
-        c.entryPrice = snap.avgEntryPrice;
-      }
+      c.entryPrice = snap.avgEntryPrice;
+      rest = 0;
+      return;
     }
+    detail::AverageCost entry{*c.entryPrice, rest};
+    if (after > before)
+    {
+      entry.add(before, after - before, *fillPrice);
+      c.entryPrice = entry.price;
+    }
+    else
+    {
+      entry.reduce(before, before - after);
+    }
+    rest = entry.rest;
   }
 
   // Caller holds the symbol lock and has refreshed the position for a bar.
@@ -997,6 +1005,9 @@ class Strategy : public IStrategy
     // The position SymbolContext::entryPrice and barsInPosition were last
     // brought up to (followEntry). Written under the lock only.
     int64_t followedPositionRaw{0};
+    // What the rounding of SymbolContext::entryPrice leaves out
+    // (detail::AverageCost). Written under the lock only.
+    int64_t entryRest{0};
   };
   static_assert(sizeof(SymbolSlot) == 64);
 

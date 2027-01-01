@@ -418,6 +418,44 @@ TEST(OpenPositionAtEnd, EntryIsTheAverageAfterAddsAndAPartialClose)
   EXPECT_NEAR(r.computeStats().unrealizedPnl, 4.5, kEps);
 }
 
+// A million coins at 0.00001234 and three at 0.00001300 have cost 51.34, which
+// is 0.02 more than four millions at the entry price shown, 0.00001283. The
+// open position is valued by what it has cost.
+TEST(OpenPositionAtEnd, IsValuedByTheWholeCostAndNotByTheEntryPriceShown)
+{
+  for (const SymbolId sym : {kSym, kBig})
+  {
+    for (const Side side : {Side::BUY, Side::SELL})
+    {
+      SCOPED_TRACE((side == Side::BUY ? "long of symbol " : "short of symbol ") +
+                   std::to_string(sym));
+      const Side closing = side == Side::BUY ? Side::SELL : Side::BUY;
+      const int64_t sign = side == Side::BUY ? 1 : -1;
+      BacktestResult r(makeConfig(0.0));
+      r.recordFill(fill(sym, side, 0.00001234, 1e6, kT0));
+      r.recordFill(fill(sym, side, 0.00001300, 3e6, kT0 + kSec));
+      r.markPrice(sym, Price::fromRaw(1310));
+      ASSERT_EQ(r.openPositions().size(), 1u);
+      EXPECT_EQ(r.openPositions()[0].entryPrice.raw(), 1283);
+      // 52.40 - 51.34
+      EXPECT_EQ(r.openPositions()[0].unrealizedPnl.raw(), sign * 106'000'000);
+      EXPECT_NEAR(r.computeStats().finalEquity, 10'000.0 + sign * 1.06, kEps);
+
+      // Half of it leaves with half of the cost: 26.00 - 25.67 are won, and
+      // 26.20 - 25.67 are open.
+      r.recordFill(fill(sym, closing, 0.00001300, 2e6, kT0 + 2 * kSec));
+      r.markPrice(sym, Price::fromRaw(1310));
+      ASSERT_EQ(r.openPositions().size(), 1u);
+      EXPECT_EQ(r.openPositions()[0].entryPrice.raw(), 1283);
+      EXPECT_EQ(r.openPositions()[0].unrealizedPnl.raw(), sign * 53'000'000);
+      const auto s = r.computeStats();
+      EXPECT_NEAR(s.totalPnl, sign * 0.33, kEps);
+      EXPECT_NEAR(s.unrealizedPnl, sign * 0.53, kEps);
+      EXPECT_NEAR(s.finalEquity, 10'000.0 + sign * 0.86, kEps);
+    }
+  }
+}
+
 TEST(OpenPositionAtEnd, UnmarkedSymbolIsValuedAtItsLastFill)
 {
   BacktestResult r(makeConfig(0.0));

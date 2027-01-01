@@ -28,9 +28,13 @@
 #include "lrvx/execution/order.h"
 #include "lrvx/position/position_tracker.h"
 
+#include "support/cost_model.h"
+
 #include <gtest/gtest.h>
 
 #include <limits>
+#include <random>
+#include <string>
 #include <type_traits>
 
 using namespace lrvx;
@@ -101,8 +105,8 @@ TEST(PositionTrackerFixedPoint, RealizedPnlIsExactAcrossAThousandLots)
   EXPECT_EQ(tracker.getTotalRealizedPnl().raw(), expected);
 }
 
-// AVERAGE cost basis re-derives the running average on every fill, so the
-// rounding compounds instead of being confined to one step.
+// AVERAGE cost basis keeps one running average, which every fill goes into. The
+// rounding of it must not build up from fill to fill.
 TEST(PositionTrackerFixedPoint, AverageCostBasisStaysExactAcrossAThousandFills)
 {
   PositionTracker tracker(1, CostBasisMethod::AVERAGE);
@@ -292,3 +296,118 @@ TEST(PositionTrackerFixedPoint, ModestPriceRoundTripIsExactToday)
   EXPECT_EQ(tracker.getPosition(SYM).raw(), 0);
   EXPECT_EQ(tracker.getRealizedPnl(SYM).raw(), 1'800'000'000);  // 18.0
 }
+
+// A million coins at 0.00001234, then a thousand times as many at 0.00001300.
+// Each of the small buys moves the average by less than the last decimal of a
+// price: 1 * 1234 + 1000 * 1300 = 1001 * 1299 + 935.
+TEST(PositionTrackerFixedPoint, SmallFillsMoveTheAverageOfACheapCoin)
+{
+  constexpr int64_t million = 100'000'000'000'000;
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    SCOPED_TRACE(side == Side::BUY ? "long" : "short");
+    PositionTracker tracker(1, CostBasisMethod::AVERAGE);
+    fill(tracker, side, 1234, million);
+    for (int i = 0; i < 1000; ++i)
+    {
+      fill(tracker, side, 1300, million);
+    }
+    EXPECT_EQ(tracker.getAvgEntryPrice(SYM).raw(), 1299);
+
+    // 1001 * 2000 - 1301234 = 700766 raws for each million.
+    fill(tracker, side == Side::BUY ? Side::SELL : Side::BUY, 2000, 1001 * million);
+    EXPECT_EQ(tracker.getPosition(SYM).raw(), 0);
+    EXPECT_EQ(tracker.getRealizedPnl(SYM).raw(),
+              side == Side::BUY ? 700'766'000'000 : -700'766'000'000);
+  }
+}
+
+// 4 million coins have cost 5134 for each million, and 4 * 1283 = 5132. The
+// two left over are shared out between the halves.
+TEST(PositionTrackerFixedPoint, TheHalvesOfAnAveragePositionBringWhatTheWholeDoes)
+{
+  constexpr int64_t million = 100'000'000'000'000;
+  PositionTracker tracker(1, CostBasisMethod::AVERAGE);
+  fill(tracker, Side::BUY, 1234, million);
+  fill(tracker, Side::BUY, 1300, 3 * million);
+  EXPECT_EQ(tracker.getAvgEntryPrice(SYM).raw(), 1283);
+
+  fill(tracker, Side::SELL, 1300, 2 * million);
+  EXPECT_EQ(tracker.getAvgEntryPrice(SYM).raw(), 1283);
+  EXPECT_EQ(tracker.getRealizedPnl(SYM).raw(), 33'000'000);
+  fill(tracker, Side::SELL, 1300, 2 * million);
+  EXPECT_EQ(tracker.getRealizedPnl(SYM).raw(), 66'000'000);
+}
+
+// The short that a large sell leaves was sold at the price of that sell alone.
+TEST(PositionTrackerFixedPoint, AFlipLeavesNothingOfTheOldAverage)
+{
+  constexpr int64_t million = 100'000'000'000'000;
+  PositionTracker tracker(1, CostBasisMethod::AVERAGE);
+  fill(tracker, Side::BUY, 1234, million);
+  fill(tracker, Side::BUY, 1300, 3 * million);
+
+  fill(tracker, Side::SELL, 1300, 6 * million);
+  EXPECT_EQ(tracker.getPosition(SYM).raw(), -2 * million);
+  EXPECT_EQ(tracker.getAvgEntryPrice(SYM).raw(), 1300);
+  EXPECT_EQ(tracker.getRealizedPnl(SYM).raw(), 66'000'000);
+
+  // 2 * 1300 + 1301 = 3 * 1300 + 1, bought back at 1290.
+  fill(tracker, Side::SELL, 1301, million);
+  EXPECT_EQ(tracker.getAvgEntryPrice(SYM).raw(), 1300);
+  fill(tracker, Side::BUY, 1290, 3 * million);
+  EXPECT_EQ(tracker.getRealizedPnl(SYM).raw(), 66'000'000 + 31'000'000);
+}
+
+#if LRVX_HAS_NATIVE_INT128
+
+namespace
+{
+
+// Every answer after every fill, against the position as the model has it.
+template <class Model>
+void expectFillsToAgree(CostBasisMethod method, const Model& start)
+{
+  for (const test_cost::FillSizes& sizes : test_cost::kFillSizes)
+  {
+    for (uint64_t seed = 1; seed <= 20; ++seed)
+    {
+      SCOPED_TRACE(std::string(sizes.name) + ", seed " + std::to_string(seed));
+      std::mt19937_64 rng(seed);
+      PositionTracker tracker(1, method);
+      Model model = start;
+      test_cost::PositionCost size;
+      int64_t realized = 0;
+      for (int step = 0; step < 300; ++step)
+      {
+        const test_cost::CostFill next = test_cost::someFill(rng, sizes, size);
+        size.fill(next.side, next.price, next.quantity);
+        realized += model.fill(next.side, next.price, next.quantity);
+        fill(tracker, next.side, next.price, next.quantity);
+
+        ASSERT_EQ(tracker.getPosition(SYM).raw(), model.position()) << "step " << step;
+        ASSERT_EQ(tracker.getAvgEntryPrice(SYM).raw(), model.average()) << "step " << step;
+        ASSERT_EQ(tracker.getRealizedPnl(SYM).raw(), realized) << "step " << step;
+
+        const PositionSnapshot pair = tracker.positionSnapshot(SYM);
+        ASSERT_EQ(pair.position.raw(), model.position()) << "step " << step;
+        ASSERT_EQ(pair.avgEntryPrice.value_or(Price{}).raw(), model.average()) << "step " << step;
+      }
+    }
+  }
+}
+
+}  // namespace
+
+TEST(PositionTrackerFixedPoint, AverageModeIsTheWholeCostOfThePosition)
+{
+  expectFillsToAgree(CostBasisMethod::AVERAGE, test_cost::PositionCost{});
+}
+
+TEST(PositionTrackerFixedPoint, LotsAreClosedAtTheirOwnPrices)
+{
+  expectFillsToAgree(CostBasisMethod::FIFO, test_cost::PositionLots{.newestFirst = false});
+  expectFillsToAgree(CostBasisMethod::LIFO, test_cost::PositionLots{.newestFirst = true});
+}
+
+#endif  // LRVX_HAS_NATIVE_INT128
