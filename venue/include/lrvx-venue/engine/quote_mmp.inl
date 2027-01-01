@@ -81,6 +81,9 @@ void MatchingEngine<Book>::onQuoteLadder(const QuoteLadder& l)
 // an id that is not free. onNew refuses such a leg too, but by then the quote it
 // replaces is gone.
 //
+// The size of a reduce-only leg is the position's when the position cuts it, so
+// the one the quote gave is not read then. Everything else about the leg is.
+//
 // Not here is what depends on the moment: a post-only leg that would cross, a
 // leg the position or the collateral does not cover, the open-order cap, an
 // external risk owner's answer. Those refuse one leg, and the other is quoted:
@@ -104,15 +107,19 @@ RejectReason MatchingEngine<Book>::quoteRefusal(const std::array<NewOrder, 2>& l
       credit_.countAdmissionReject();
       return r;
     }
-    if (cfg_.linearPerp)
+    bool cut = false;
+    if (cfg_.linearPerp && leg.reduceOnly)
     {
-      NewOrder cut = leg;
-      if (perpRiskGate(cut) != RejectReason::None || cut.quantity != leg.quantity)
-      {
-        continue;  // refused or cut to size by the position
-      }
+      NewOrder sized = leg;
+      (void)perpRiskGate(sized);
+      cut = sized.quantity != leg.quantity;
     }
-    if (const RejectReason r = validateTerms(leg); r != RejectReason::None)
+    if (cut && leg.lastLook && matcher_.policy() == MatchPolicy::ProRata)
+    {
+      return RejectReason::LastLookUnsupported;
+    }
+    if (const RejectReason r = cut ? priceRefusal(leg.price) : validateTerms(leg);
+        r != RejectReason::None)
     {
       return r;
     }
@@ -177,7 +184,12 @@ void MatchingEngine<Book>::applyQuote(const Quote& q, bool clOrdIdChecked)
   // whole book by design (SessionEffect::CancelBookAfter), so there is nothing
   // left for the quote to protect. It is refused here anyway, for the same
   // reason the other two are -- the legs would be refused below.
-  if (const RejectReason r = instrumentStateRefusal(); r != RejectReason::None)
+  //
+  // A quote that places nothing is a cancel, and a cancel is taken in every
+  // state: a maker must be able to leave a book it cannot trade in.
+  const bool places = q.bidQty.raw() > 0 || q.askQty.raw() > 0;
+  if (const RejectReason r = places ? instrumentStateRefusal() : RejectReason::None;
+      r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
     return;

@@ -44,6 +44,7 @@ LRVX_INDICATOR(CHOP,              chop,                BarInput,     (size_t per
 LRVX_INDICATOR(Stochastic,        stochastic,          BarInput,     (size_t k_period, size_t d_period))
 
 // ---- High/Low only -------------------------------------------------------
+LRVX_INDICATOR(Aroon,             aroon,               HighLowInput, (size_t period))
 LRVX_INDICATOR(ParkinsonVol,      parkinson_vol,       HighLowInput, (size_t period))
 
 // ---- OHLC ---------------------------------------------------------------

@@ -129,9 +129,11 @@ struct Metrics
 // thread concurrently, unlike Metrics which lives on the engine thread.
 struct GatewayCounters
 {
-  std::atomic<uint64_t> slowConsumerDisconnects{0};  // outbound queue overflow -> session dropped
-  std::atomic<uint64_t> idleDisconnects{0};          // liveness timeout -> session dropped
-  std::atomic<uint64_t> resendServed{0};             // ResendRequest served from the session log
+  // Session dropped because its client does not read: the outbound queue
+  // overflowed, or no byte was taken for the idle timeout.
+  std::atomic<uint64_t> slowConsumerDisconnects{0};
+  std::atomic<uint64_t> idleDisconnects{0};  // liveness timeout -> session dropped
+  std::atomic<uint64_t> resendServed{0};     // ResendRequest served from the session log
 };
 
 // Market-data feed counters. Atomics: sendDrops is bumped on the matching

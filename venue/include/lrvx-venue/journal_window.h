@@ -25,10 +25,11 @@
  *    worth anything. A digest over the window alone would agree with a run
  *    that diverged before the window opened and converged again inside it.
  *
- *  - a foreign format version throws, by name, from the load underneath. Not
- *    caught here: an operator investigating a dispute must not be handed a
- *    short history that looks complete. That is the same refusal recovery
- *    makes, for the same reason.
+ *  - a foreign format version throws, by name, from the load underneath, and
+ *    so does a missing file or one damaged in the middle. Not caught here: an
+ *    operator investigating a dispute must not be handed a short history that
+ *    looks complete. That is the same refusal recovery makes, for the same
+ *    reason.
  *
  * Replay is engine-side: no sockets, no gateway, nothing from the perimeter.
  */
@@ -40,7 +41,10 @@
 #include "lrvx-venue/messages.h"
 
 #include <cstdint>
+#include <filesystem>
+#include <stdexcept>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace lrvx::venue
@@ -61,6 +65,10 @@ struct WindowResult
   uint64_t recordsReplayed{0};
   uint64_t eventsTotal{0};     // before the window and account filters
   uint64_t eventsInWindow{0};  // after the window, before the account filter
+  // Where the last segment ends in a record that is not all there, which is how
+  // it reads after a crash or while its writer is in the middle of one. Empty
+  // when every record of every file was replayed.
+  std::string tornTail;
 };
 
 struct WindowQuery
@@ -105,7 +113,9 @@ inline uint64_t accountOf(const OutboundEvent& e) noexcept
 // collect what falls inside the query.
 //
 // Throws JournalFormatError from the load underneath when any file carries a
-// format version this build does not read.
+// format version this build does not read, and JournalDamageError when the
+// history has a hole. Only the last segment may end in a torn record: that is
+// how a live file reads while its writer is in the middle of one.
 template <class Book = MatchingBook>
 WindowResult replayWindow(const SymbolConfig& cfg, const std::string& snapshot,
                           const std::vector<std::string>& segments, const WindowQuery& q)
@@ -130,7 +140,17 @@ WindowResult replayWindow(const SymbolConfig& cfg, const std::string& snapshot,
 
   if (!snapshot.empty())
   {
-    for (const auto& [ts, cmd] : Journal::loadTimed(snapshot))
+    if (!std::filesystem::exists(snapshot))
+    {
+      throw std::runtime_error("snapshot '" + snapshot + "' does not exist");
+    }
+    const Journal::LoadReport file = Journal::loadReported(snapshot);
+    if (file.records.empty() || !std::holds_alternative<SnapshotEnd>(file.records.back().second))
+    {
+      throw JournalDamageError("snapshot '" + snapshot + "' ends without its last record, so what " +
+                               "it holds is not a whole state");
+    }
+    for (const auto& [ts, cmd] : file.records)
     {
       eventTs = ts;
       eng.applySnapshotRecord(cmd, ts);
@@ -139,7 +159,21 @@ WindowResult replayWindow(const SymbolConfig& cfg, const std::string& snapshot,
   }
   for (const std::string& seg : segments)
   {
-    for (const auto& [ts, cmd] : Journal::loadTimed(seg))
+    if (!std::filesystem::exists(seg))
+    {
+      throw std::runtime_error("journal segment '" + seg + "' does not exist");
+    }
+    const Journal::LoadReport file = Journal::loadReported(seg);
+    if (file.tail != Journal::Tail::Intact)
+    {
+      const std::string where = Journal::stopMessage(seg, file);
+      if (file.tail == Journal::Tail::Corrupt || &seg != &segments.back())
+      {
+        throw JournalDamageError(where);
+      }
+      out.tornTail = where;
+    }
+    for (const auto& [ts, cmd] : file.records)
     {
       eventTs = ts;
       eng.submit(cmd, ts);

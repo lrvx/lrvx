@@ -61,6 +61,12 @@ shape is the same aggregated outcome dict.
 outcome = eng.on_marks([(1, 49_500.0), (2, 2_900.0)], ts_ns=now_ns)
 ```
 
+A price that is not a positive finite number (`NaN`, infinity, zero or
+below) is no mark. `on_mark` and `on_marks` skip it: the symbol keeps its
+last mark with its timestamp, and nothing is liquidated at that price. A
+gap in a mark series can therefore go in as `NaN`. To see that a mark got
+old, use `account.has_stale_marks(...)`.
+
 ## Fill price of a liquidation
 
 `set_liquidation_slippage_bps(bps)` sets how far through the mark a

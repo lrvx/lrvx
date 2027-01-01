@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -63,6 +64,8 @@ class FakeBook
   engine::LastLookConfig cfg{SYM, DurationNs{1000}, 0, false};
   int64_t reference{0};
   bool allowed{true};
+  bool refuses{false};
+  std::set<OrderId> ended;  // every other order is live
   uint64_t tradeSeq{0};
 
   // ---- the seam ----
@@ -93,9 +96,14 @@ class FakeBook
     return std::nullopt;
   }
 
-  // A vector has no band and no pool, so this fake always takes the order.
+  // A vector has no band and no pool: this fake takes the order unless a test
+  // says otherwise.
   bool reinsertTail(Side side, const RestingOrder& o)
   {
+    if (refuses)
+    {
+      return false;
+    }
     RestingOrder copy = o;
     copy.side = side;
     resting.push_back(copy);
@@ -156,9 +164,19 @@ class FakeBook
   {
     calls.push_back("stp:" + std::to_string(id));
   }
+  void rememberSession(OrderId id, uint32_t session)
+  {
+    calls.push_back("session:" + std::to_string(id) + ":" + std::to_string(session));
+  }
   void adoptRestingTaker(const Held& h)
   {
     calls.push_back("adopt:" + std::to_string(h.taker));
+  }
+  bool isLive(OrderId id) const { return ended.count(id) == 0; }
+  void endOrder(OrderId id)
+  {
+    ended.insert(id);
+    calls.push_back("end:" + std::to_string(id));
   }
 
   // ---- what the assertions read ----
@@ -975,6 +993,77 @@ TEST(VenueEngineLastLook, CheckpointSurfaceRoundTrips)
   EXPECT_EQ(clone.seq(), 2U);
   EXPECT_EQ(clone.sortedIds(), (std::vector<uint64_t>{2}));
   EXPECT_TRUE(clone.stats().empty());  // diagnostics stay with the live engine
+}
+
+// A book that does not take the quantity back ends the order. The host is asked to
+// let go of everything but the holds still open, before the owner is told, and is
+// not asked again to put the order on the book.
+TEST(VenueEngineLastLook, AnOrderTheBookRefusedIsOverForItsOtherHoldsToo)
+{
+  FakeBook b;
+  LastLook ll;
+  b.resting.push_back(maker(10, Side::SELL, 100.0, 5.0, 1));
+  ll.create(b, b.resting[0], qty(2.0), ioc(taker(20, Side::BUY, 100.0, 2.0, 2)), ns(0));
+  b.reserve(10, qty(2.0));
+  ll.create(b, b.resting[0], qty(3.0), ioc(taker(21, Side::BUY, 100.0, 3.0, 2)), ns(0));
+  b.reserve(10, qty(3.0));
+  ASSERT_TRUE(b.queue().empty());
+  const std::vector<FillHeld> holds = b.all<FillHeld>();
+  ASSERT_EQ(holds.size(), 2U);
+
+  b.refuses = true;
+  b.calls.clear();
+  ll.onDecision(b, LastLookDecision{holds[0].heldId, SYM, false, {}, 1});
+  ASSERT_FALSE(b.calls.empty());
+  EXPECT_EQ(b.calls[0], "end:10");
+
+  b.refuses = false;
+  b.events.clear();
+  ll.onDecision(b, LastLookDecision{holds[1].heldId, SYM, false, {}, 1});
+  EXPECT_TRUE(b.queue().empty());
+  EXPECT_EQ(b.count<OrderModified>(), 0);
+  const std::vector<OrderCanceled> gone = b.all<OrderCanceled>();
+  ASSERT_EQ(gone.size(), 2U);  // the maker's part, and the taker's
+  EXPECT_EQ(gone[0].id, 10U);
+  EXPECT_EQ(gone[0].reason, CancelReason::BookRefused);
+  EXPECT_EQ(gone[0].leavesQty, qty(3.0));
+}
+
+// The same when a part of each order was still resting. That part is off the book
+// by the time the book answers, so it is reported gone with the held quantity, and
+// the reserve of an iceberg with it.
+TEST(VenueEngineLastLook, ARefusalEndsAnOrderThatWasStillResting)
+{
+  FakeBook b;
+  LastLook ll;
+  b.resting.push_back(maker(10, Side::SELL, 100.0, 5.0, 1));
+  NewOrder t = taker(20, Side::BUY, 100.0, 9.0, 2);
+  t.visibleQuantity = qty(3.0);
+  ll.create(b, b.resting[0], qty(2.0), t, ns(0));
+  b.reserve(10, qty(2.0));
+  b.resting.push_back(maker(20, Side::BUY, 100.0, 3.0, 2));
+  for (RestingOrder& o : b.resting)
+  {
+    o.peak = qty(3.0);
+    o.hidden = qty(4.0);
+  }
+  const FillHeld* held = b.first<FillHeld>();
+  ASSERT_NE(held, nullptr);
+  const uint64_t hold = held->heldId;
+
+  b.refuses = true;
+  b.events.clear();
+  ll.onDecision(b, LastLookDecision{hold, SYM, false, {}, 1});
+  EXPECT_TRUE(b.queue().empty());
+  EXPECT_EQ(b.count<OrderModified>(), 0);
+  const std::vector<OrderCanceled> gone = b.all<OrderCanceled>();
+  ASSERT_EQ(gone.size(), 2U);
+  for (const size_t i : {0, 1})
+  {
+    EXPECT_EQ(gone[i].id, i == 0 ? 10U : 20U);
+    EXPECT_EQ(gone[i].reason, CancelReason::BookRefused);
+    EXPECT_EQ(gone[i].leavesQty, qty(9.0));
+  }
 }
 
 // Not a unit test: the cost of one hold/resolve cycle through the real engine,
