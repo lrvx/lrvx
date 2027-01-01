@@ -27,6 +27,8 @@ twap = TWAPExecutor(
     target_qty=10.0, side="buy", symbol=1,
     duration_ns=3_600_000_000_000,
     slice_count=12,
+    first_order_id=1_000_000,   # ids that nothing else on this executor uses
+    lot_size=0.001,             # the quantity step of the symbol
 )
 
 def on_tick(now_ns):
@@ -38,26 +40,28 @@ def on_fill(qty):
     twap.report_fill(qty)
 ```
 
-The same pattern works for the other three algos. The only differences are the constructor arguments and what each one needs to know to make its decisions.
+The same pattern works for the other three algos. The only differences are the constructor arguments and what each one needs to know to make its decisions. All four need `first_order_id` and `lot_size`, and neither has a default: only you know which ids are free and what step your exchange takes.
 
 In C++ (`lrvx/execution/algos.h`) you submit the children yourself: `step(now_ns)` puts them into `pending()`, you send them and call `clearPending()`. Pass on the `type` of each child: an iceberg slice is meant to rest at its limit price.
 
 ## Order ids
 
-An algo numbers its children one after another, from 1 unless you say otherwise. Two algos on one executor need ranges of their own, away from the ids of the orders you send yourself: `first_order_id` in Python, the last constructor argument in C++.
+An algo numbers its children one after another, from `first_order_id` up. Two algos on one executor need ranges of their own, away from the ids of the orders you send yourself. With an id that is taken, a cancel can hit the order of the other algo.
 
 ```python
 buy = TWAPExecutor(
     target_qty=10.0, side="buy", symbol=1,
     duration_ns=3_600_000_000_000, slice_count=12,
-    first_order_id=1_000_000,
+    first_order_id=1_000_000, lot_size=0.001,
 )
 sell = TWAPExecutor(
     target_qty=10.0, side="sell", symbol=2,
     duration_ns=3_600_000_000_000, slice_count=12,
-    first_order_id=2_000_000,
+    first_order_id=2_000_000, lot_size=0.001,
 )
 ```
+
+Leave room between the ranges: a child that is sent again after a reject or a cancel gets a new id.
 
 The simulator refuses an order whose id belongs to one that is still working: it is `REJECTED` with the reason `duplicate_order_id`.
 
@@ -72,18 +76,18 @@ btc = registry.add_symbol("binance", "BTCUSDT", tick_size=0.01, lot_size=0.001)
 twap = TWAPExecutor(
     target_qty=10.0, side="buy", symbol=btc,
     duration_ns=3_600_000_000_000, slice_count=12,
-    lot_size=registry.lot_size(btc),
+    first_order_id=1_000_000, lot_size=registry.lot_size(btc),
 )
 # 0.833, 0.833, 0.834, 0.833, ... 10.0 in all
 ```
 
-Without `lot_size` children are cut to 1e-8, the finest quantity lrvx has. An exchange with a larger step rejects them, and so does the simulator when the registry names the step: `REJECTED` with the reason `quantity_off_lot`.
+`lot_size=None` or 0 says that the symbol has no step. Children are then cut to 1e-8, the finest quantity lrvx has. An exchange with a larger step rejects all of them, and so does the simulator when the registry names the step: `REJECTED` with the reason `quantity_off_lot`.
 
 - A target that is not a whole number of lots is rounded down to one. The rest stays in `remaining_qty`.
 - A target or an iceberg's `visible_qty` of less than one lot raises `ValueError`.
 - A slice with less than one lot to send is skipped: 0.005 BTC in 12 slices goes out as five children of 0.001.
 
-In C++ `lot_size` is the last constructor argument, after `first_order_id`.
+In C++ `first_order_id` and `lot_size` are the last two constructor arguments, and a `lot_size` of 0 means no step.
 
 ## Rejected and cancelled children
 
@@ -95,6 +99,7 @@ from lrvx.execution_algos import IcebergExecutor
 ice = IcebergExecutor(
     target_qty=100.0, side="sell", symbol=2,
     visible_qty=10.0, type="limit", price=68_500.0,
+    first_order_id=3_000_000, lot_size=0.001,
 )
 [child] = ice.step(now_ns, sim)     # submits 10.0
 
@@ -135,6 +140,7 @@ twap = TWAPExecutor(
     target_qty=10.0, side="buy", symbol=1,
     duration_ns=3_600_000_000_000, slice_count=12,
     start_time_ns=session_open_ns,
+    first_order_id=4_000_000, lot_size=0.001,
 )
 ```
 
@@ -154,6 +160,7 @@ curve = [
 vwap = VWAPExecutor(
     target_qty=100.0, side="buy", symbol=1,
     volume_curve=curve,
+    first_order_id=5_000_000, lot_size=0.001,
 )
 ```
 
@@ -161,7 +168,7 @@ Use a historical 5-day average curve as a starting point. If you have a live vol
 
 ## Iceberg fill loop
 
-`IcebergExecutor` only emits a new child when the previous one is fully filled. The user app must call `report_fill(qty)` so the algo knows when to step again. Name `lot_size` here too: an exchange that cuts a child to its own step fills less than the algo sent, and the algo waits for the rest.
+`IcebergExecutor` only emits a new child when the previous one is fully filled. The user app must call `report_fill(qty)` so the algo knows when to step again. With a `lot_size` finer than the real one, an exchange that cuts a child to its own step fills less than the algo sent, and the algo waits for the rest.
 
 ```python
 from lrvx.execution_algos import IcebergExecutor
@@ -169,6 +176,7 @@ from lrvx.execution_algos import IcebergExecutor
 ice = IcebergExecutor(
     target_qty=100.0, side="sell", symbol=1,
     visible_qty=10.0, type="limit", price=68_500.0,
+    first_order_id=6_000_000, lot_size=0.001,
 )
 ice.step(now_ns, sim)         # submits 10.0
 # ... fill observed ...
@@ -190,6 +198,7 @@ pov = POVExecutor(
     target_qty=50.0, side="buy", symbol=1,
     participation_rate=0.05,    # 5 percent
     min_slice_qty=0.5,           # do not submit anything smaller
+    first_order_id=7_000_000, lot_size=0.001,
 )
 
 def on_trade(ts_ns, sym, price, qty, is_buy):

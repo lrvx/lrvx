@@ -49,6 +49,7 @@ lrvx-venue/metrics.h
 lrvx-venue/metrics_server.h
 lrvx-venue/prometheus.h
 lrvx-venue/shard_events.h
+lrvx-venue/symbol_scales.h
 
 # FIX initiator
 lrvx/connector/fix/fix_initiator.h

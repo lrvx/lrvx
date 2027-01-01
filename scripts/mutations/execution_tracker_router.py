@@ -254,8 +254,8 @@ MUTATIONS: list[Mutation] = [
     return false;
   }
 
-  auto [it, inserted] = _orders.try_emplace(order.id);""",
-            new="""  auto [it, inserted] = _orders.try_emplace(order.id);""",
+  const auto it = _orders.find(order.id);""",
+            new="""  const auto it = _orders.find(order.id);""",
         )],
     ),
     Mutation(

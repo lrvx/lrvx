@@ -1360,6 +1360,1209 @@ TEST(SimulatorRequestOrder, WhatAnOutageHoldsForTheOldIdReachesTheNewOne)
   }
 }
 
+// === The order a replacement brings ===
+
+TEST(SimulatorRequestOrder, ACancelOfTheNewIdComesAfterTheReplacement)
+{
+  for (const auto& kind : workingOrderKinds())
+  {
+    for (const int64_t latency : {0, 20, 40, 100})
+    {
+      SCOPED_TRACE(std::string(kind.name) + ", cancel latency " + std::to_string(latency));
+      Simulator sim;
+      setLatencies(sim, 0, latency, 50);
+      sim.book(100.0, 101.0);
+      sim.exec.submitOrder(kind.make(1));
+      sim.exec.replaceOrder(1, kind.make(2));
+      sim.take();
+      sim.at(10).exec.cancelOrder(2);
+      EXPECT_EQ(sim.take(), Trail{"PENDING_CANCEL 2"});
+      EXPECT_FALSE(sim.listed(2));
+
+      sim.at(49).book(100.0, 101.0);
+      EXPECT_EQ(sim.take(), Trail{});
+      sim.at(50).book(100.0, 101.0);
+      Trail expected{"REPLACE_ACCEPTED 1->2", "REPLACED 1->2"};
+      if (latency > 40)
+      {
+        EXPECT_EQ(sim.take(), expected);
+        EXPECT_TRUE(sim.listed(2));
+        expected.clear();
+        sim.at(110).book(100.0, 101.0);
+      }
+      expected.push_back("CANCELED 2");
+      EXPECT_EQ(sim.take(), expected);
+      EXPECT_FALSE(sim.listed(1));
+      EXPECT_FALSE(sim.listed(2));
+    }
+  }
+}
+
+TEST(SimulatorRequestOrder, ACancelOfTheNewIdSaysWhenTheOrderWasSent)
+{
+  Simulator sim;
+  setLatencies(sim, 0, 20, 50);
+  sim.at(5).book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  sim.exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 94.0));
+  sim.at(10).exec.cancelOrder(2);
+  ASSERT_EQ(sim.events.back().status, OrderEventStatus::PENDING_CANCEL);
+  EXPECT_EQ(sim.events.back().exchangeTsNs, UnixNanos::fromRaw(10));
+  EXPECT_EQ(sim.events.back().order.price, Price::fromDouble(94.0));
+  EXPECT_EQ(sim.events.back().timestamps.submittedAtNs, UnixNanos::fromRaw(5));
+}
+
+TEST(SimulatorRequestOrder, ACancelOfTheNewIdWaitsForTheOrderThatIsReplaced)
+{
+  Simulator sim;
+  setLatencies(sim, 50, 0, 0);
+  sim.book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  sim.at(5).exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 94.0));
+  sim.at(6).exec.cancelOrder(2);
+  EXPECT_EQ(sim.take(), (Trail{"SUBMITTED 1", "REPLACE_SUBMITTED 1->2", "PENDING_CANCEL 2"}));
+  sim.at(50).book(100.0, 101.0);
+  EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"ACCEPTED 1", "REPLACED 1->2", "CANCELED 2"}));
+}
+
+TEST(SimulatorRequestOrder, ACancelOfTheNewIdIsLateForAReplacementThatTrades)
+{
+  Simulator sim;
+  setLatencies(sim, 0, 20, 50);
+  sim.book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  sim.exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 101.0));
+  sim.at(10).exec.cancelOrder(2);
+  sim.take();
+  sim.at(50).book(100.0, 101.0);
+  EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 1->2", "FILLED 2 1@101 taker",
+                                                   "REJECTED 2 late_cancel_after_fill"}));
+}
+
+// The refusal of the replacement answers the cancel too, and the next order
+// under the id has nothing to do with it.
+TEST(SimulatorRequestOrder, ACancelOfTheNewIdGoesWithTheReplacementThatDoesNotCome)
+{
+  struct Case
+  {
+    const char* name;
+    Order order;
+    std::function<void(Simulator&)> happens;  // at 20
+    Trail expected;
+    bool goesOn;
+  };
+  const Order resting = limit(1, Side::BUY, 1.0, 95.0);
+  const std::vector<Case> cases{
+      {"fill", resting, [](Simulator& s)
+       { s.trade(94.0, 100.0, Side::SELL); },
+       {"FILLED 1 1@95 maker", "REPLACE_REJECTED 1 late_replace_after_fill"},
+       false},
+      {"cancel", resting, [](Simulator& s)
+       {
+         s.exec.setCancelAckLatency(0, 0);
+         s.exec.cancelOrder(1); },
+       {"CANCELED 1"},
+       false},
+      {"expiry", goodTill(resting, 19), [](Simulator& s)
+       { s.trade(101.0, 1.0, Side::BUY); },
+       {"EXPIRED 1"},
+       false},
+      {"trigger", conditional(1, OrderType::STOP_LIMIT, Side::SELL, 1.0, 97.0, 99.0), [](Simulator& s)
+       { s.trade(96.0, 1.0, Side::SELL); },
+       {"TRIGGERED 1", "REPLACE_REJECTED 1 late_replace_after_trigger"},
+       true},
+      {"another order takes the id", resting, [](Simulator&) {}, {"REPLACE_REJECTED 1 duplicate_order_id"}, true},
+  };
+  for (const auto& c : cases)
+  {
+    for (const int64_t latency : {0, 60})
+    {
+      SCOPED_TRACE(std::string(c.name) + ", cancel latency " + std::to_string(latency));
+      Simulator sim;
+      sim.exec.setQueueModel(QueueModel::TOB, 1);
+      sim.book(94.0, 101.0);
+      sim.exec.submitOrder(c.order);
+      setLatencies(sim, 0, latency, 50);
+      Order moved = c.order;
+      moved.id = 2;
+      moved.quantity = Quantity::fromDouble(2.0);
+      sim.exec.replaceOrder(1, moved);
+      sim.at(10).exec.cancelOrder(2);
+      sim.take();
+
+      c.happens(sim.at(20));
+      sim.exec.submitOrder(limit(2, Side::BUY, 1.0, 80.0));
+      sim.at(50).book(94.0, 101.0);
+      sim.at(200).book(94.0, 101.0);
+      EXPECT_EQ(without(sim.take(), {"SUBMITTED", "ACCEPTED"}), c.expected);
+      EXPECT_EQ(sim.listed(1), c.goesOn);
+      EXPECT_DOUBLE_EQ(sim.left(2), 1.0);
+    }
+  }
+}
+
+// An order that had the id meanwhile and ended leaves the request to the order
+// the replacement brings.
+TEST(SimulatorRequestOrder, ARequestAboutTheNewIdOutlivesAnotherOrderThatHadIt)
+{
+  const std::vector<std::pair<const char*, std::function<void(Simulator&)>>> ends{
+      {"cancel", [](Simulator& s)
+       { s.exec.cancelOrder(2); }},
+      {"fill", [](Simulator& s)
+       { s.trade(98.0, 100.0, Side::SELL); }},
+      {"another id", [](Simulator& s)
+       {
+         s.exec.setReplaceAckLatency(0, 0);
+         s.exec.replaceOrder(2, limit(3, Side::BUY, 1.0, 98.0)); }}};
+  for (const auto& [name, end] : ends)
+  {
+    for (const bool cancels : {true, false})
+    {
+      SCOPED_TRACE(std::string(name) + (cancels ? ", cancel" : ", replace"));
+      Simulator sim;
+      sim.exec.setQueueModel(QueueModel::TOB, 1);
+      setLatencies(sim, 0, 0, 50);
+      sim.book(98.0, 101.0, 0.0);
+      sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+      sim.exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 94.0));
+      if (cancels)
+      {
+        sim.at(10).exec.cancelOrder(2);
+      }
+      else
+      {
+        sim.exec.replaceOrder(2, limit(5, Side::BUY, 1.0, 93.0));
+      }
+      sim.at(10).exec.submitOrder(limit(2, Side::BUY, 1.0, 98.0));
+      end(sim.at(20));
+      sim.take();
+      sim.at(50).book(98.0, 101.0, 0.0);
+      EXPECT_EQ(without(sim.take(), kInFlight),
+                (Trail{"REPLACED 1->2", cancels ? "CANCELED 2" : "REPLACED 2->5"}));
+      EXPECT_EQ(sim.listed(3), std::string(name) == "another id");
+      EXPECT_EQ(sim.listed(5), !cancels);
+    }
+  }
+}
+
+TEST(SimulatorRequestOrder, ACancelOfAnIdTwoReplacementsBringGoesWithTheFirst)
+{
+  Simulator sim;
+  sim.book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  sim.exec.submitOrder(limit(2, Side::BUY, 1.0, 94.0));
+  setLatencies(sim, 0, 0, 100);
+  sim.exec.replaceOrder(1, limit(3, Side::BUY, 1.0, 93.0));
+  sim.exec.setReplaceAckLatency(50, 0);
+  sim.exec.replaceOrder(2, limit(3, Side::BUY, 1.0, 92.0));
+  sim.exec.cancelOrder(3);
+  sim.take();
+  sim.at(50).book(100.0, 101.0);
+  EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 2->3", "CANCELED 3"}));
+  sim.at(100).book(100.0, 101.0);
+  EXPECT_EQ(without(sim.take(), kInFlight), Trail{"REPLACED 1->3"});
+  EXPECT_TRUE(sim.listed(3));
+}
+
+TEST(SimulatorRequestOrder, ACancelOfAnIdTwoReplacementsBringAtOnceGoesWithTheOneSentFirst)
+{
+  Simulator sim;
+  sim.book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  sim.exec.submitOrder(limit(2, Side::BUY, 1.0, 94.0));
+  setLatencies(sim, 0, 0, 50);
+  sim.exec.replaceOrder(1, limit(3, Side::BUY, 1.0, 93.0));
+  sim.exec.replaceOrder(2, limit(3, Side::BUY, 1.0, 92.0));
+  sim.exec.cancelOrder(3);
+  sim.take();
+  sim.at(50).book(100.0, 101.0);
+  EXPECT_EQ(without(sim.take(), kInFlight),
+            (Trail{"REPLACED 1->3", "REPLACE_REJECTED 2 duplicate_order_id", "CANCELED 3"}));
+  EXPECT_FALSE(sim.listed(3));
+}
+
+TEST(SimulatorRequestOrder, ACancelOfTheNewIdDoesNotOvertakeAReplacementThatWaitsForABook)
+{
+  Simulator sim;
+  sim.exec.setVenueAvailability(&sim.venue);
+  sim.venue.scheduleOutageEx(20, 20, OutageType::Total, OnOutage::HOLD);
+  sim.book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  setLatencies(sim, 0, 0, 30);
+  sim.exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 94.0));
+  sim.at(10).exec.cancelOrder(2);
+  sim.take();
+  sim.at(45).trade(101.0, 1.0, Side::BUY);
+  EXPECT_EQ(sim.take(), Trail{});
+  sim.at(50).book(100.0, 101.0);
+  EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 1->2", "CANCELED 2"}));
+}
+
+TEST(SimulatorRequestOrder, ACancelOfTheNewIdDoesNotOvertakeAReplacementThatWaitsForTheNextEvent)
+{
+  for (const int64_t latency : {0, 5})
+  {
+    for (const bool sameWindow : {true, false})
+    {
+      SCOPED_TRACE("cancel latency " + std::to_string(latency) +
+                   (sameWindow ? ", same window" : ", later"));
+      Simulator sim;
+      sim.exec.setCancelAckLatency(latency, 0);
+      sim.book(100.0, 101.0);
+      sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+      {
+        const SimulatedExecutor::NextEventScope window(sim.exec);
+        sim.at(10).exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 102.0));
+        if (sameWindow)
+        {
+          sim.exec.cancelOrder(2);
+        }
+      }
+      if (!sameWindow)
+      {
+        sim.at(11).exec.cancelOrder(2);
+      }
+      sim.take();
+      sim.at(20).book(103.0, 104.0);
+      EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 1->2", "CANCELED 2"}));
+    }
+  }
+}
+
+TEST(SimulatorRequestOrder, ACancelAnOutageHoldsBehindAReplacementReachesItsOrder)
+{
+  for (const int64_t latency : {0, 20, 80})
+  {
+    SCOPED_TRACE("cancel latency " + std::to_string(latency));
+    Simulator sim;
+    takeDown(sim, OutageType::Total);
+    sim.book(100.0, 101.0);
+    sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+    setLatencies(sim, 0, latency, 50);
+    sim.at(110).exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 94.0));
+    sim.exec.cancelOrder(2);
+    sim.take();
+    sim.at(200).book(100.0, 101.0);
+    EXPECT_EQ(sim.take(), (Trail{"REPLACE_SUBMITTED 1->2", "PENDING_CANCEL 2"}));
+    sim.at(300).book(100.0, 101.0);
+    EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 1->2", "CANCELED 2"}));
+  }
+}
+
+TEST(SimulatorRequestOrder, ACancelOfTheNewIdFromTheEventsOfTheReplacementReachesItsOrder)
+{
+  for (const auto& kind : workingOrderKinds())
+  {
+    for (const char* event : {"REPLACE_SUBMITTED 1->2", "REPLACE_ACCEPTED 1->2", "REPLACED 1->2"})
+    {
+      for (const int64_t latency : {0, 20})
+      {
+        SCOPED_TRACE(std::string(kind.name) + ", " + event + ", cancel latency " +
+                     std::to_string(latency));
+        Simulator sim;
+        setLatencies(sim, 0, latency, 50);
+        sim.book(100.0, 101.0);
+        sim.exec.submitOrder(kind.make(1));
+        sim.on(event, [&]
+               { sim.exec.cancelOrder(2); });
+        sim.exec.replaceOrder(1, kind.make(2));
+        sim.take();
+        sim.at(50).book(100.0, 101.0);
+        sim.at(70).book(100.0, 101.0);
+        EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 1->2", "CANCELED 2"}));
+        EXPECT_FALSE(sim.listed(2));
+      }
+    }
+  }
+}
+
+TEST(SimulatorRequestOrder, ACancelOfTheNewIdStandsWhateverTheAcceptanceCallbackSends)
+{
+  for (const auto& kind : workingOrderKinds())
+  {
+    SCOPED_TRACE(kind.name);
+    Simulator sim;
+    setLatencies(sim, 0, 50, 50);
+    sim.book(100.0, 101.0);
+    sim.exec.submitOrder(kind.make(1));
+    sim.exec.replaceOrder(1, kind.make(2));
+    sim.exec.cancelOrder(2);
+    sim.on("REPLACE_ACCEPTED 1->2", [&]
+           { sim.exec.submitOrder(limit(9, Side::BUY, 1.0, 90.0)); });
+    sim.take();
+    sim.at(50).book(100.0, 101.0);
+    EXPECT_EQ(sim.take(), (Trail{"REPLACE_ACCEPTED 1->2", "SUBMITTED 9", "ACCEPTED 9",
+                                 "REPLACED 1->2", "CANCELED 2"}));
+    EXPECT_FALSE(sim.listed(2));
+  }
+}
+
+TEST(SimulatorRequestOrder, ARequestAboutTheNewIdStandsWhenTheAcceptanceCallbackFeedsABook)
+{
+  for (const bool cancels : {true, false})
+  {
+    SCOPED_TRACE(cancels ? "cancel" : "replace");
+    Simulator sim;
+    setLatencies(sim, 0, 50, 50);
+    sim.book(100.0, 101.0);
+    sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 99.0));
+    sim.exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 98.0));
+    if (cancels)
+    {
+      sim.exec.cancelOrder(2);
+    }
+    else
+    {
+      sim.exec.replaceOrder(2, limit(3, Side::BUY, 1.0, 97.0));
+    }
+    sim.on("REPLACE_ACCEPTED 1->2", [&]
+           { sim.book(100.0, 101.0); });
+    sim.take();
+    sim.at(50).book(100.0, 101.0);
+    sim.at(60).book(100.0, 101.0);
+    EXPECT_EQ(without(sim.take(), kInFlight),
+              (Trail{"REPLACED 1->2", cancels ? "CANCELED 2" : "REPLACED 2->3"}));
+    EXPECT_FALSE(sim.listed(2));
+    EXPECT_EQ(sim.listed(3), !cancels);
+  }
+}
+
+// The book comes from the callback of an event about one order, and meets the
+// other orders as their requests left them.
+TEST(SimulatorRequestOrder, ABookFromACallbackComesAfterTheRequestsAboutOtherOrders)
+{
+  struct Case
+  {
+    const char* name;
+    const char* event;
+    std::function<void(Simulator&)> sends;
+    Trail before;  // in the callback, up to the book
+  };
+  const std::vector<Case> cases{
+      {"a cancel", "ACCEPTED 1", [](Simulator& s)
+       {
+         s.exec.submitOrder(limit(1, Side::BUY, 1.0, 90.0));
+         s.exec.cancelOrder(9); },
+       {"ACCEPTED 1", "CANCELED 9"}},
+      {"a replacement of an order that did not come", "ACCEPTED 2", [](Simulator& s)
+       {
+         s.exec.replaceOrder(7, limit(2, Side::BUY, 1.0, 90.0));
+         s.exec.replaceOrder(2, limit(3, Side::BUY, 1.0, 90.0));
+         setLatencies(s, 40, 0, 0);
+         s.exec.submitOrder(limit(2, Side::BUY, 1.0, 90.0)); },
+       {"ACCEPTED 2", "REPLACE_REJECTED 7 duplicate_order_id", "REPLACE_REJECTED 2 unknown_order"}},
+      {"the same while another is accepted", "REPLACE_ACCEPTED 7->8", [](Simulator& s)
+       {
+         s.exec.replaceOrder(9, limit(2, Side::BUY, 1.0, 90.0));
+         s.exec.replaceOrder(2, limit(3, Side::BUY, 1.0, 90.0));
+         s.exec.setCancelAckLatency(0, 0);
+         s.exec.cancelOrder(9);
+         s.exec.setReplaceAckLatency(45, 0);
+         s.exec.replaceOrder(7, limit(8, Side::BUY, 1.0, 90.0)); },
+       {"REPLACE_ACCEPTED 7->8", "REPLACE_REJECTED 2 unknown_order"}},
+  };
+  for (const auto& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    Simulator sim;
+    sim.book(100.0, 101.0);
+    sim.exec.submitOrder(limit(7, Side::BUY, 1.0, 90.0));
+    sim.exec.submitOrder(limit(9, Side::BUY, 1.0, 90.0));
+    setLatencies(sim, 50, 50, 50);
+    Trail before;
+    sim.on(c.event, [&]
+           {
+             sim.book(100.0, 101.0);
+             before = sim.trail(); });
+    c.sends(sim);
+    sim.take();
+    sim.at(50).book(100.0, 101.0);
+    EXPECT_EQ(before, c.before);
+  }
+}
+
+// It has the id, and the replacement of the order to come is not about it.
+TEST(SimulatorRequestOrder, ACancelOfTheOrderThatHasTheIdNowWaitsForNoReplacement)
+{
+  Simulator sim;
+  sim.exec.setVenueAvailability(&sim.venue);
+  sim.venue.scheduleOutageEx(20, 20, OutageType::Total, OnOutage::HOLD);
+  sim.book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  setLatencies(sim, 0, 30, 30);
+  sim.exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 94.0));
+  sim.exec.replaceOrder(2, limit(3, Side::BUY, 1.0, 93.0));
+  sim.at(10).exec.submitOrder(limit(2, Side::BUY, 1.0, 92.0));
+  sim.exec.cancelOrder(2);
+  sim.take();
+  sim.at(45).trade(101.0, 1.0, Side::BUY);
+  EXPECT_EQ(sim.take(), Trail{"CANCELED 2"});
+  sim.at(50).book(100.0, 101.0);
+  EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 1->2", "REPLACED 2->3"}));
+}
+
+TEST(SimulatorRequestOrder, AnOrderIsAskedForAsItsOwnReplacementsLeaveIt)
+{
+  Simulator sim;
+  setLatencies(sim, 0, 0, 50);
+  sim.book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  sim.exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 94.0));
+  sim.exec.replaceOrder(2, limit(2, Side::BUY, 1.0, 93.0));
+  sim.exec.submitOrder(limit(2, Side::BUY, 1.0, 92.0));
+  const std::optional<Order> asked = sim.exec.orderAsRequested(2);
+  ASSERT_TRUE(asked.has_value());
+  EXPECT_EQ(asked->price, Price::fromDouble(92.0));
+}
+
+TEST(SimulatorRequestOrder, AReplacementOfTheNewIdFromTheAcceptanceReachesItsOrder)
+{
+  for (const auto& kind : workingOrderKinds())
+  {
+    SCOPED_TRACE(kind.name);
+    Simulator sim;
+    setLatencies(sim, 0, 0, 50);
+    sim.book(100.0, 101.0);
+    sim.exec.submitOrder(kind.make(1));
+    sim.on("REPLACE_ACCEPTED 1->2", [&]
+           { sim.exec.replaceOrder(2, kind.make(5)); });
+    sim.exec.replaceOrder(1, kind.make(2));
+    sim.take();
+    sim.at(50).book(100.0, 101.0);
+    EXPECT_EQ(sim.take(),
+              (Trail{"REPLACE_ACCEPTED 1->2", "REPLACED 1->2", "REPLACE_SUBMITTED 2->5"}));
+    sim.at(100).book(100.0, 101.0);
+    EXPECT_EQ(sim.take(), (Trail{"REPLACE_ACCEPTED 2->5", "REPLACED 2->5"}));
+    EXPECT_TRUE(sim.listed(5));
+  }
+}
+
+// The event finds the order in no book, and the callback feeds one right then.
+TEST(SimulatorRequestOrder, ARequestThatIsDueStandsWhenTheEventOfItsOrderFeedsABook)
+{
+  struct Case
+  {
+    const char* event;
+    int64_t submitNs;
+    bool isReplaced;
+    OrderId id;
+  };
+  for (const Case& c : {Case{"ACCEPTED 1", 50, false, 1}, Case{"REPLACED 1->1", 0, true, 1},
+                        Case{"REPLACED 1->2", 0, true, 2}})
+  {
+    for (const auto& kind : workingOrderKinds())
+    {
+      for (const bool cancels : {true, false})
+      {
+        SCOPED_TRACE(std::string(kind.name) + ", " + c.event + (cancels ? ", cancel" : ", replace"));
+        Simulator sim;
+        setLatencies(sim, c.submitNs, 50, 50);
+        sim.book(100.0, 101.0);
+        size_t fed = 0;
+        sim.on(c.event, [&]
+               {
+                 if (++fed == 1)
+                 {
+                   sim.book(100.0, 101.0);
+                 } });
+        sim.exec.submitOrder(kind.make(1));
+        if (c.isReplaced)
+        {
+          sim.exec.replaceOrder(1, kind.make(c.id));
+        }
+        if (cancels)
+        {
+          sim.exec.cancelOrder(1);
+        }
+        else
+        {
+          sim.exec.replaceOrder(1, kind.make(5));
+        }
+        sim.take();
+        sim.at(50).book(100.0, 101.0);
+        const std::string id = std::to_string(c.id);
+        EXPECT_EQ(without(sim.take(), kInFlight),
+                  (Trail{c.event, cancels ? "CANCELED " + id : "REPLACED " + id + "->5"}));
+        EXPECT_EQ(sim.listed(5), !cancels);
+        EXPECT_FALSE(sim.listed(c.id));
+        EXPECT_EQ(fed, 1u);
+      }
+    }
+  }
+}
+
+// The callback starts the next run in the middle of the acceptance.
+TEST(SimulatorRequestOrder, ANewRunFromTheAcceptanceOfAReplacementKeepsNothingOfIt)
+{
+  const Trail requests{"SUBMITTED 1", "ACCEPTED 1", "REPLACE_SUBMITTED 1->2", "PENDING_CANCEL 2",
+                       "SUBMITTED 3", "ACCEPTED 3"};
+  Simulator sim;
+  setLatencies(sim, 0, 10, 50);
+  sim.book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 99.0));
+  const auto ask = [&]
+  {
+    sim.exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 98.0));
+    sim.exec.cancelOrder(2);
+  };
+  sim.on("REPLACE_ACCEPTED 1->2", [&]
+         {
+           sim.exec.reset();
+           sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 99.0));
+           ask();
+           sim.exec.submitOrder(limit(3, Side::BUY, 1.0, 97.0)); });
+  ask();
+  sim.take();
+  sim.at(50).book(100.0, 101.0);
+  EXPECT_EQ(sim.take(), concat({{"REPLACE_ACCEPTED 1->2"}, requests}));
+  sim.at(100).book(100.0, 101.0);
+  EXPECT_EQ(sim.take(), (Trail{"REPLACE_ACCEPTED 1->2", "REPLACED 1->2", "CANCELED 2"}));
+  EXPECT_TRUE(sim.listed(3));
+}
+
+// Only a request about the order the replacement brings waits for it.
+TEST(SimulatorRequestOrder, OtherRequestsFromTheAcceptanceOfAReplacementGoAtOnce)
+{
+  struct Case
+  {
+    const char* name;
+    std::function<void(Simulator&)> request;
+    Trail expected;
+  };
+  const Order taker = limit(2, Side::BUY, 1.0, 90.0);
+  const std::vector<Case> cases{
+      {"an order takes the id", [&](Simulator& s)
+       { s.exec.submitOrder(taker); },
+       {"SUBMITTED 2", "ACCEPTED 2", "REPLACE_REJECTED 1 duplicate_order_id"}},
+      {"and gives it back", [&](Simulator& s)
+       {
+         s.exec.submitOrder(taker);
+         s.exec.cancelOrder(2); },
+       {"SUBMITTED 2", "ACCEPTED 2", "CANCELED 2", "REPLACED 1->2"}},
+      {"an id nobody has", [](Simulator& s)
+       { s.exec.replaceOrder(8, limit(9, Side::BUY, 1.0, 90.0)); },
+       {"REPLACE_REJECTED 8 unknown_order", "REPLACED 1->2"}},
+  };
+  for (const auto& c : cases)
+  {
+    for (const auto& kind : workingOrderKinds())
+    {
+      SCOPED_TRACE(std::string(c.name) + ", " + kind.name);
+      Simulator sim;
+      setLatencies(sim, 0, 0, 50);
+      sim.book(100.0, 101.0);
+      sim.exec.submitOrder(kind.make(1));
+      sim.exec.replaceOrder(1, kind.make(2));
+      sim.on("REPLACE_ACCEPTED 1->2", [&]
+             { c.request(sim); });
+      sim.take();
+      sim.at(50).book(100.0, 101.0);
+      Trail expected{"REPLACE_ACCEPTED 1->2"};
+      expected.insert(expected.end(), c.expected.begin(), c.expected.end());
+      EXPECT_EQ(sim.take(), expected);
+      EXPECT_TRUE(sim.listed(2));
+    }
+  }
+}
+
+TEST(SimulatorRequestOrder, AReplacementOfTheNewIdComesAfterTheFirst)
+{
+  for (const auto& kind : workingOrderKinds())
+  {
+    for (const int64_t latency : {0, 20, 40, 100})
+    {
+      SCOPED_TRACE(std::string(kind.name) + ", second latency " + std::to_string(latency));
+      Simulator sim;
+      setLatencies(sim, 0, 0, 50);
+      sim.book(100.0, 101.0);
+      sim.exec.submitOrder(kind.make(1));
+      sim.exec.replaceOrder(1, kind.make(2));
+      sim.take();
+      sim.exec.setReplaceAckLatency(latency, 0);
+      sim.at(10).exec.replaceOrder(2, kind.make(3));
+      EXPECT_EQ(sim.take(), Trail{"REPLACE_SUBMITTED 2->3"});
+
+      sim.at(50).book(100.0, 101.0);
+      Trail expected{"REPLACE_ACCEPTED 1->2", "REPLACED 1->2"};
+      if (latency > 40)
+      {
+        EXPECT_EQ(sim.take(), expected);
+        EXPECT_TRUE(sim.listed(2));
+        expected.clear();
+        sim.at(110).book(100.0, 101.0);
+      }
+      expected.insert(expected.end(), {"REPLACE_ACCEPTED 2->3", "REPLACED 2->3"});
+      EXPECT_EQ(sim.take(), expected);
+      EXPECT_FALSE(sim.listed(1));
+      EXPECT_FALSE(sim.listed(2));
+      EXPECT_TRUE(sim.listed(3));
+    }
+  }
+}
+
+TEST(SimulatorRequestOrder, ARequestAboutAnyIdOfARunOfReplacementsWaitsForItsOwn)
+{
+  for (const auto& kind : workingOrderKinds())
+  {
+    SCOPED_TRACE(kind.name);
+    Simulator sim;
+    setLatencies(sim, 0, 0, 50);
+    sim.at(5).book(100.0, 101.0);
+    sim.exec.submitOrder(kind.make(1));
+    for (OrderId id = 1; id < 5; ++id)
+    {
+      sim.exec.replaceOrder(id, kind.make(id + 1));
+    }
+    sim.at(10).exec.cancelOrder(5);
+    ASSERT_EQ(sim.events.back().status, OrderEventStatus::PENDING_CANCEL);
+    EXPECT_EQ(sim.events.back().timestamps.submittedAtNs, UnixNanos::fromRaw(5));
+    sim.take();
+    sim.at(60).book(100.0, 101.0);
+    EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 1->2", "REPLACED 2->3",
+                                                     "REPLACED 3->4", "REPLACED 4->5",
+                                                     "CANCELED 5"}));
+    EXPECT_FALSE(sim.listed(5));
+  }
+}
+
+// What fills after a replacement was asked for counts against it, whatever id
+// the order has by then.
+TEST(SimulatorRequestOrder, AFillCountsAgainstEveryReplacementOnItsWay)
+{
+  for (const bool held : {false, true})
+  {
+    SCOPED_TRACE(held ? "held by an outage" : "on their way");
+    Simulator sim;
+    sim.exec.setQueueModel(QueueModel::TOB, 1);
+    if (held)
+    {
+      takeDown(sim, OutageType::SubmitOnlyDown);
+    }
+    else
+    {
+      setLatencies(sim, 0, 0, 100);
+    }
+    sim.book(95.0, 101.0, 0.0);
+    sim.exec.submitOrder(limit(1, Side::BUY, 10.0, 95.0));
+    sim.at(110).exec.replaceOrder(1, limit(2, Side::BUY, 8.0, 94.0));
+    sim.at(120).trade(95.0, 1.0, Side::SELL);
+    sim.at(130).exec.replaceOrder(2, limit(3, Side::BUY, 6.0, 93.0));
+    sim.at(140).trade(95.0, 2.0, Side::SELL);
+    sim.at(150).exec.replaceOrder(3, limit(4, Side::BUY, 5.0, 92.0));
+    EXPECT_DOUBLE_EQ(sim.left(1), 7.0);
+    sim.take();
+    sim.at(210).book(95.0, 101.0);
+    if (!held)
+    {
+      EXPECT_DOUBLE_EQ(sim.left(2), 5.0);
+      sim.at(230).book(95.0, 101.0);
+      EXPECT_DOUBLE_EQ(sim.left(3), 4.0);
+      sim.at(250).book(95.0, 101.0);
+    }
+    EXPECT_EQ(without(sim.take(), kInFlight),
+              (Trail{"REPLACED 1->2", "REPLACED 2->3", "REPLACED 3->4"}));
+    EXPECT_DOUBLE_EQ(sim.left(4), 5.0);
+  }
+}
+
+// One that an outage holds follows one that is on its way.
+TEST(SimulatorRequestOrder, AFillCountsAgainstAHeldReplacementBehindOneOnItsWay)
+{
+  Simulator sim;
+  sim.exec.setQueueModel(QueueModel::TOB, 1);
+  takeDown(sim, OutageType::SubmitOnlyDown);
+  setLatencies(sim, 0, 0, 200);
+  sim.book(95.0, 101.0, 0.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 10.0, 95.0));
+  sim.at(90).exec.replaceOrder(1, limit(2, Side::BUY, 8.0, 94.0));
+  sim.at(110).exec.replaceOrder(2, limit(3, Side::BUY, 6.0, 93.0));
+  sim.at(120).trade(95.0, 2.0, Side::SELL);
+  sim.take();
+  sim.at(290).book(95.0, 101.0);
+  EXPECT_DOUBLE_EQ(sim.left(2), 6.0);
+  sim.at(490).book(95.0, 101.0);
+  EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 1->2", "REPLACED 2->3"}));
+  EXPECT_DOUBLE_EQ(sim.left(3), 4.0);
+}
+
+// An order that has the id a replacement is going to bring is another one.
+TEST(SimulatorRequestOrder, AFillCountsForTheOrderThatHasTheIdNow)
+{
+  struct Case
+  {
+    const char* name;
+    int64_t firstNs;
+    int64_t secondNs;
+  };
+  for (const Case& c : {Case{"both on their way", 80, 85}, Case{"the second held", 90, 110},
+                        Case{"both held", 110, 110}})
+  {
+    SCOPED_TRACE(c.name);
+    Simulator sim;
+    sim.exec.setQueueModel(QueueModel::TOB, 1);
+    takeDown(sim, OutageType::SubmitOnlyDown);
+    setLatencies(sim, 0, 0, 200);
+    sim.book(96.0, 101.0, 0.0);
+    sim.exec.submitOrder(limit(1, Side::BUY, 10.0, 95.0));
+    sim.exec.submitOrder(limit(2, Side::BUY, 10.0, 96.0));
+    sim.at(c.firstNs).exec.replaceOrder(1, limit(2, Side::BUY, 10.0, 94.0));
+    sim.at(c.secondNs).exec.replaceOrder(2, limit(3, Side::BUY, 6.0, 93.0));
+    sim.at(120).trade(96.0, 2.0, Side::SELL);
+    sim.take();
+    sim.at(200).book(96.0, 101.0, 0.0);
+    sim.at(500).book(96.0, 101.0);
+    EXPECT_EQ(without(sim.take(), kInFlight),
+              (Trail{"REPLACE_REJECTED 1 duplicate_order_id", "REPLACED 2->3"}));
+    EXPECT_DOUBLE_EQ(sim.left(1), 10.0);
+    EXPECT_DOUBLE_EQ(sim.left(3), 4.0);
+  }
+}
+
+// Order 1 is 5 by the time the second replacement is sent, and order 2 comes
+// to that id after it.
+TEST(SimulatorRequestOrder, AFillCountsAgainstAHeldReplacementOfTheOrderThatHadTheIdBeforeIt)
+{
+  Simulator sim;
+  sim.exec.setQueueModel(QueueModel::TOB, 1);
+  takeDown(sim, OutageType::SubmitOnlyDown);
+  sim.book(96.0, 101.0, 0.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 10.0, 96.0));
+  sim.exec.submitOrder(limit(2, Side::BUY, 10.0, 90.0));
+  sim.at(110).exec.replaceOrder(1, limit(5, Side::BUY, 8.0, 95.0));
+  sim.exec.replaceOrder(5, limit(6, Side::BUY, 6.0, 94.0));
+  sim.exec.replaceOrder(2, limit(5, Side::BUY, 10.0, 90.0));
+  sim.at(120).trade(96.0, 2.0, Side::SELL);
+  sim.take();
+  sim.at(200).book(96.0, 101.0, 0.0);
+  EXPECT_EQ(without(sim.take(), kInFlight),
+            (Trail{"REPLACED 1->5", "REPLACED 5->6", "REPLACED 2->5"}));
+  EXPECT_DOUBLE_EQ(sim.left(6), 4.0);
+  EXPECT_DOUBLE_EQ(sim.left(5), 10.0);
+}
+
+// Every replacement gets an answer: the second one names an order that never
+// came.
+TEST(SimulatorRequestOrder, AReplacementOfTheNewIdIsRefusedWhenTheFirstDoesNotCome)
+{
+  struct Case
+  {
+    const char* name;
+    std::function<void(Simulator&)> happens;  // at 20
+    Trail first;
+    bool goesOn;
+  };
+  const std::vector<Case> cases{
+      {"fill", [](Simulator& s)
+       { s.trade(94.0, 100.0, Side::SELL); },
+       {"FILLED 1 1@95 maker", "REPLACE_REJECTED 1 late_replace_after_fill"},
+       false},
+      {"cancel", [](Simulator& s)
+       { s.exec.cancelOrder(1); },
+       {"CANCELED 1"},
+       false},
+      {"another order takes the id", [](Simulator& s)
+       { s.exec.submitOrder(limit(2, Side::BUY, 1.0, 80.0)); },
+       {"REPLACE_REJECTED 1 duplicate_order_id"},
+       true},
+  };
+  for (const auto& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    Simulator sim;
+    sim.exec.setQueueModel(QueueModel::TOB, 1);
+    setLatencies(sim, 0, 0, 50);
+    sim.book(95.0, 101.0, 0.0);
+    sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+    sim.exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 94.0));
+    sim.at(10).exec.replaceOrder(2, limit(3, Side::BUY, 1.0, 93.0));
+    sim.exec.cancelOrder(3);
+    sim.take();
+    c.happens(sim.at(20));
+    sim.at(50).book(95.0, 101.0);
+    EXPECT_EQ(without(sim.take(), {"SUBMITTED", "ACCEPTED"}), c.first);
+    sim.at(60).book(95.0, 101.0);
+    EXPECT_EQ(sim.take(), Trail{"REPLACE_REJECTED 2 unknown_order"});
+    EXPECT_EQ(sim.listed(1), c.goesOn);
+    EXPECT_FALSE(sim.listed(3));
+  }
+}
+
+TEST(SimulatorRequestOrder, AReplacementOfTheNewIdKnowsWhatWaitsOnItsTrigger)
+{
+  const Order stop = conditional(1, OrderType::STOP_LIMIT, Side::SELL, 1.0, 97.0, 99.0);
+  const auto as = [](OrderId id, Order order)
+  {
+    order.id = id;
+    return order;
+  };
+  for (const bool wasStop : {true, false})
+  {
+    SCOPED_TRACE(wasStop ? "a stop from the start" : "the first replacement makes it a stop");
+    const auto start = [&](Simulator& sim)
+    {
+      setLatencies(sim, 0, 0, 50);
+      sim.book(100.0, 101.0);
+      sim.exec.submitOrder(wasStop ? stop : limit(1, Side::SELL, 1.0, 110.0));
+      sim.exec.replaceOrder(1, as(2, stop));
+    };
+    {
+      Simulator sim;
+      start(sim);
+      sim.take();
+      sim.exec.replaceOrder(2, limit(3, Side::SELL, 1.0, 110.0));
+      EXPECT_EQ(sim.take(), Trail{"REPLACE_REJECTED 2 replace_changes_order_type"});
+    }
+    {
+      Simulator sim;
+      start(sim);
+      sim.at(10).exec.replaceOrder(2, as(3, stop));
+      sim.take();
+      sim.at(60).book(100.0, 101.0);
+      EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 1->2", "REPLACED 2->3"}));
+      sim.at(70).trade(96.0, 1.0, Side::SELL);
+      EXPECT_EQ(countOf(sim.take(), "TRIGGERED 3"), 1u);
+    }
+    {
+      Simulator sim;
+      start(sim);
+      sim.at(10).exec.replaceOrder(2, as(3, stop));
+      sim.take();
+      sim.at(50).book(100.0, 101.0);
+      sim.at(55).trade(96.0, 1.0, Side::SELL);
+      sim.at(60).book(95.0, 96.0);
+      EXPECT_EQ(without(sim.take(), kInFlight),
+                (Trail{"REPLACED 1->2", "TRIGGERED 2",
+                       "REPLACE_REJECTED 2 late_replace_after_trigger"}));
+      EXPECT_TRUE(sim.listed(2));
+    }
+  }
+}
+
+// A stop that triggered works in the book, and so does what replaces it.
+TEST(SimulatorRequestOrder, AReplacementOfTheNewIdOfATriggeredStopFindsItInTheBook)
+{
+  const auto stop = [](OrderId id)
+  { return conditional(id, OrderType::STOP_LIMIT, Side::SELL, 1.0, 97.0, 99.0); };
+  for (const bool staysAStop : {true, false})
+  {
+    SCOPED_TRACE(staysAStop ? "by a stop" : "by a limit order");
+    Simulator sim;
+    setLatencies(sim, 0, 0, 50);
+    sim.book(100.0, 101.0);
+    sim.exec.submitOrder(stop(1));
+    sim.at(10).trade(96.0, 1.0, Side::SELL);
+    sim.at(20).book(95.0, 96.0);
+    ASSERT_EQ(countOf(sim.take(), "TRIGGERED 1"), 1u);
+    ASSERT_TRUE(sim.listed(1));
+    sim.exec.replaceOrder(1, stop(2));
+    sim.at(30).exec.replaceOrder(2, staysAStop ? stop(3) : limit(3, Side::SELL, 1.0, 99.0));
+    sim.take();
+    sim.at(80).book(95.0, 96.0);
+    EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 1->2", "REPLACED 2->3"}));
+    EXPECT_TRUE(sim.listed(3));
+    EXPECT_FALSE(sim.listed(2));
+  }
+}
+
+TEST(SimulatorRequestOrder, AReplacementAnOutageHoldsBehindAnotherReachesItsOrder)
+{
+  for (const auto& kind : workingOrderKinds())
+  {
+    for (const int64_t latency : {0, 50})
+    {
+      SCOPED_TRACE(std::string(kind.name) + ", latency " + std::to_string(latency));
+      Simulator sim;
+      takeDown(sim, OutageType::Total);
+      sim.book(100.0, 101.0);
+      sim.exec.submitOrder(kind.make(1));
+      setLatencies(sim, 0, 0, latency);
+      sim.at(110).exec.replaceOrder(1, kind.make(2));
+      sim.exec.replaceOrder(2, kind.make(3));
+      sim.at(200).book(100.0, 101.0);
+      sim.at(300).book(100.0, 101.0);
+      EXPECT_EQ(without(sim.trail(), kInFlight),
+                (Trail{"SUBMITTED 1", "ACCEPTED 1", "REPLACED 1->2", "REPLACED 2->3"}));
+      EXPECT_TRUE(sim.listed(3));
+    }
+  }
+}
+
+// The outage is over at 200, but nothing went out since, so a request made at
+// 210 still stands behind the ones made before it.
+TEST(SimulatorRequestOrder, TheFirstRequestAfterAnOutageStandsBehindTheHeldOnes)
+{
+  using Request = std::function<void(Simulator&, const OrderKind&)>;
+  struct Case
+  {
+    const char* name;
+    Request held;
+    Request request;
+    Trail expected;
+  };
+  const std::vector<Case> cases{
+      {"a cancel behind a replacement", [](Simulator& s, const OrderKind& kind)
+       { s.exec.replaceOrder(1, kind.make(2)); },
+       [](Simulator& s, const OrderKind&)
+       { s.exec.cancelOrder(1); },
+       {"REPLACED 1->2", "CANCELED 2"}},
+      {"a replacement behind a replacement", [](Simulator& s, const OrderKind& kind)
+       { s.exec.replaceOrder(1, kind.make(2)); },
+       [](Simulator& s, const OrderKind& kind)
+       { s.exec.replaceOrder(1, kind.make(3)); },
+       {"REPLACED 1->2", "REPLACED 2->3"}},
+      {"an event that cancels what the replacement brings", [](Simulator& s, const OrderKind& kind)
+       {
+         s.on("SUBMITTED 5", [&s]
+              { s.exec.cancelOrder(2); });
+         s.exec.submitOrder(kind.make(5)); },
+       [](Simulator& s, const OrderKind& kind)
+       { s.exec.replaceOrder(1, kind.make(2)); },
+       {"SUBMITTED 5", "ACCEPTED 5", "REPLACED 1->2", "CANCELED 2"}},
+      {"an event that replaces what the replacement brings", [](Simulator& s, const OrderKind& kind)
+       {
+         s.on("SUBMITTED 5", [&s, kind]
+              { s.exec.replaceOrder(2, kind.make(3)); });
+         s.exec.submitOrder(kind.make(5)); },
+       [](Simulator& s, const OrderKind& kind)
+       { s.exec.replaceOrder(1, kind.make(2)); },
+       {"SUBMITTED 5", "ACCEPTED 5", "REPLACED 1->2", "REPLACED 2->3"}},
+      {"a submit from an event after a cancel of all orders", [](Simulator& s, const OrderKind& kind)
+       {
+         s.on("SUBMITTED 5", [&s, kind]
+              { s.exec.submitOrder(kind.make(6)); });
+         s.exec.submitOrder(kind.make(5)); },
+       [](Simulator& s, const OrderKind&)
+       { s.exec.cancelAllOrders(SYM); },
+       {"SUBMITTED 5", "ACCEPTED 5", "CANCELED 1", "CANCELED 5", "SUBMITTED 6", "ACCEPTED 6"}},
+  };
+  for (const auto& c : cases)
+  {
+    for (const auto& kind : workingOrderKinds())
+    {
+      for (const int64_t madeNs : {190, 210})
+      {
+        SCOPED_TRACE(std::string(c.name) + ", " + kind.name + ", made at " +
+                     std::to_string(madeNs));
+        Simulator sim;
+        takeDown(sim, OutageType::Total);
+        sim.book(100.0, 101.0);
+        sim.exec.submitOrder(kind.make(1));
+        sim.take();
+        c.held(sim.at(110), kind);
+        c.request(sim.at(madeNs), kind);
+        sim.at(220).book(100.0, 101.0);
+        sim.at(230).book(100.0, 101.0);
+        EXPECT_EQ(without(sim.take(), kInFlight), c.expected);
+      }
+    }
+  }
+}
+
+// What the held one trades when it goes out was not known yet when the
+// replacement was asked for.
+TEST(SimulatorRequestOrder, AFillOfAHeldRequestCountsAgainstTheReplacementMadeAfterTheOutage)
+{
+  for (const int64_t madeNs : {190, 210})
+  {
+    SCOPED_TRACE("made at " + std::to_string(madeNs));
+    Simulator sim;
+    takeDown(sim, OutageType::SubmitOnlyDown);
+    sim.book(95.0, 101.0, 5.0, 2.0);
+    sim.exec.submitOrder(limit(1, Side::BUY, 10.0, 95.0));
+    sim.at(110).exec.replaceOrder(1, limit(1, Side::BUY, 10.0, 101.0));
+    sim.at(madeNs).exec.replaceOrder(1, limit(2, Side::BUY, 6.0, 93.0));
+    sim.at(220).book(95.0, 101.0, 5.0, 2.0);
+    EXPECT_DOUBLE_EQ(sim.filled(1), 2.0);
+    EXPECT_DOUBLE_EQ(sim.left(2), 4.0);
+  }
+}
+
+// Order 1 becomes 2 while the outage holds an order that takes the id it had.
+TEST(SimulatorRequestOrder, ARequestAboutAnIdReachesTheOrderThatTookItLast)
+{
+  struct Case
+  {
+    const char* name;
+    std::function<void(Simulator&, const OrderKind&)> happens;  // in the outage
+    Trail between;
+    std::string taker;    // the id the order that `1` names then has
+    bool isAlwaysBehind;  // so is a cancel of `1` while only submits are refused
+  };
+  const std::vector<Case> cases{
+      {"a submit takes it", [](Simulator& s, const OrderKind& kind)
+       { s.exec.submitOrder(kind.make(1)); },
+       {"SUBMITTED 1", "ACCEPTED 1"},
+       "1",
+       true},
+      {"a replacement takes it", [](Simulator& s, const OrderKind& kind)
+       { s.exec.replaceOrder(7, kind.make(1)); },
+       {"REPLACED 7->1"},
+       "1",
+       false},
+      {"nobody takes it", [](Simulator& s, const OrderKind& kind)
+       { s.exec.submitOrder(kind.make(8)); },
+       {"SUBMITTED 8", "ACCEPTED 8"},
+       "2",
+       false},
+  };
+  for (const auto& c : cases)
+  {
+    for (const OutageType type : {OutageType::Total, OutageType::SubmitOnlyDown})
+    {
+      for (const auto& kind : workingOrderKinds())
+      {
+        SCOPED_TRACE(std::string(c.name) + ", " + kind.name + ", outage " +
+                     std::to_string(static_cast<int>(type)));
+        const auto held = [&](const std::function<void(Simulator&)>& request)
+        {
+          Simulator sim;
+          takeDown(sim, type);
+          sim.book(100.0, 101.0);
+          setLatencies(sim, 0, 0, 50);
+          sim.exec.submitOrder(kind.make(1));
+          sim.exec.submitOrder(kind.make(7));
+          sim.at(90).exec.replaceOrder(1, kind.make(2));
+          setLatencies(sim, 0, 0, 0);
+          sim.take();
+          c.happens(sim.at(110), kind);
+          request(sim);
+          sim.at(150).book(100.0, 101.0);
+          sim.at(200).book(100.0, 101.0);
+          sim.at(210).book(100.0, 101.0);
+          return without(sim.take(), kInFlight);
+        };
+        const auto after = [&](const std::string& last)
+        {
+          Trail trail{"REPLACED 1->2"};
+          trail.insert(trail.end(), c.between.begin(), c.between.end());
+          trail.push_back(last);
+          return trail;
+        };
+        EXPECT_EQ(held([&](Simulator& sim)
+                       { sim.exec.replaceOrder(1, kind.make(3)); }),
+                  after("REPLACED " + c.taker + "->3"));
+        if (type == OutageType::Total || c.isAlwaysBehind)
+        {
+          EXPECT_EQ(held([](Simulator& sim)
+                         { sim.exec.cancelOrder(1); }),
+                    after("CANCELED " + c.taker));
+        }
+      }
+    }
+  }
+}
+
+TEST(SimulatorRequestOrder, CancelAllReachesTheOrderThatChangesItsIdAndTheOneThatTakesIt)
+{
+  for (const OutageType type : {OutageType::Total, OutageType::SubmitOnlyDown})
+  {
+    for (const auto& kind : workingOrderKinds())
+    {
+      SCOPED_TRACE(std::string(kind.name) + ", outage " + std::to_string(static_cast<int>(type)));
+      Simulator sim;
+      takeDown(sim, type);
+      sim.book(100.0, 101.0);
+      setLatencies(sim, 0, 0, 50);
+      sim.exec.submitOrder(kind.make(1));
+      sim.at(90).exec.replaceOrder(1, kind.make(2));
+      sim.at(110).exec.submitOrder(kind.make(1));
+      sim.exec.cancelAllOrders(SYM);
+      sim.at(150).book(100.0, 101.0);
+      sim.at(200).book(100.0, 101.0);
+      const Trail trail = sim.take();
+      // While only submits are refused the first order is cancelled at once.
+      const bool isRenamed = type == OutageType::Total;
+      EXPECT_EQ(countOf(trail, "CANCELED 1"), isRenamed ? 1u : 2u);
+      EXPECT_EQ(countOf(trail, "CANCELED 2"), isRenamed ? 1u : 0u);
+      EXPECT_FALSE(sim.listed(1));
+      EXPECT_FALSE(sim.listed(2));
+    }
+  }
+}
+
+TEST(SimulatorRequestOrder, AReplacementOfTheNewIdDoesNotOvertakeOneThatWaitsForABook)
+{
+  Simulator sim;
+  sim.exec.setVenueAvailability(&sim.venue);
+  sim.venue.scheduleOutageEx(20, 20, OutageType::Total, OnOutage::HOLD);
+  sim.book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  setLatencies(sim, 0, 0, 30);
+  sim.exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 94.0));
+  sim.exec.setReplaceAckLatency(0, 0);
+  sim.at(10).exec.replaceOrder(2, limit(3, Side::BUY, 1.0, 93.0));
+  sim.take();
+  sim.at(45).trade(101.0, 1.0, Side::BUY);
+  EXPECT_EQ(sim.take(), Trail{});
+  sim.at(50).book(100.0, 101.0);
+  EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 1->2", "REPLACED 2->3"}));
+}
+
+TEST(SimulatorRequestOrder, AReplacementOfTheNewIdDoesNotOvertakeOneThatWaitsForTheNextEvent)
+{
+  for (const int64_t latency : {0, 5})
+  {
+    for (const bool sameWindow : {true, false})
+    {
+      SCOPED_TRACE("second latency " + std::to_string(latency) +
+                   (sameWindow ? ", same window" : ", later"));
+      Simulator sim;
+      sim.book(100.0, 101.0);
+      sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+      {
+        const SimulatedExecutor::NextEventScope window(sim.exec);
+        sim.at(10).exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 94.0));
+        sim.exec.setReplaceAckLatency(latency, 0);
+        if (sameWindow)
+        {
+          sim.exec.replaceOrder(2, limit(3, Side::BUY, 1.0, 93.0));
+        }
+      }
+      if (!sameWindow)
+      {
+        sim.at(11).exec.replaceOrder(2, limit(3, Side::BUY, 1.0, 93.0));
+      }
+      sim.take();
+      sim.at(20).book(103.0, 104.0);
+      EXPECT_EQ(without(sim.take(), kInFlight), (Trail{"REPLACED 1->2", "REPLACED 2->3"}));
+    }
+  }
+}
+
+TEST(SimulatorRequestOrder, AReplacementOfTheNewIdOverTheRateLimitLeavesTheFirstAlone)
+{
+  Simulator sim;
+  sim.exec.setRateLimitPolicy(budget(4, 1000));
+  setLatencies(sim, 0, 0, 50);
+  sim.book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  sim.exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 94.0));
+  ASSERT_EQ(spent(sim), 3u);
+  sim.take();
+  sim.exec.replaceOrder(2, limit(3, Side::BUY, 1.0, 93.0));
+  EXPECT_EQ(sim.take(), Trail{"REJECTED_RATE_LIMIT 2"});
+  sim.at(50).book(100.0, 101.0);
+  EXPECT_EQ(without(sim.take(), kInFlight), Trail{"REPLACED 1->2"});
+  EXPECT_TRUE(sim.listed(2));
+}
+
+TEST(SimulatorRequestOrder, ACancelOfTheNewIdOverTheRateLimitLeavesTheReplacementAlone)
+{
+  Simulator sim;
+  sim.exec.setRateLimitPolicy(budget(3, 1000));
+  sim.exec.setReplaceAckLatency(50, 0);
+  sim.at(100).book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  sim.exec.replaceOrder(1, limit(2, Side::BUY, 1.0, 94.0));
+  ASSERT_EQ(spent(sim), 3u);
+  sim.take();
+  sim.exec.cancelOrder(2);
+  EXPECT_EQ(sim.take(), Trail{"REJECTED_RATE_LIMIT 2"});
+  sim.at(150).book(100.0, 101.0);
+  EXPECT_EQ(without(sim.take(), kInFlight), Trail{"REPLACED 1->2"});
+  EXPECT_TRUE(sim.listed(2));
+}
+
 // Order 1 has reported where it stands, and order 2 stands in the same place.
 TEST(SimulatorRequestOrder, AReplacementThatKeepsItsPlaceReportsNoChangeOfIt)
 {

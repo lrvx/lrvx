@@ -97,7 +97,8 @@ constexpr const char* kCommandName[] = {"NewOrder",
                                         "SetRiskLimits",
                                         "AdjustPosition",
                                         "QuoteLadder",
-                                        "SetAccountRiskLimits"};
+                                        "SetAccountRiskLimits",
+                                        "ReleaseSession"};
 
 static_assert(std::size(kCommandName) == std::variant_size_v<InboundCommand>,
               "a new InboundCommand alternative needs its name here, or a record of it would be "
@@ -294,10 +295,10 @@ const std::vector<std::string> kRecordedLayout = {
     "RestoreOrder", "RestoreOrder", "RestoreOrder", "RestoreOrder",
     "RestoreOrder", "RestoreOrder",
     "RestoreStop", "RestoreStop",            // the stop book, by order id
-    "RestorePeg",                            // pegs: must reference a restored order
     "RestoreOrderStp",                       // per-order STP modes
     "RestorePosition", "RestorePosition",    // clearing: positions and margin
     "RestoreHeld",                           // last look: the unprinted fill
+    "RestorePeg",                            // pegs: the order rests or is held whole
     "RestoreReservation", "RestoreReservation", "RestoreReservation",
     "RestoreReservation", "RestoreReservation", "RestoreReservation",
     "RestoreReservation",

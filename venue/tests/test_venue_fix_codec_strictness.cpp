@@ -57,7 +57,7 @@ std::string field(int tag, const std::string& v)
 // two-argument decode the codec needs:
 //
 //   needs: static std::optional<InboundCommand>
-//          FixCodec::decode(const std::string& msg, std::string* reason);
+//          FixCodec::decode(const SymbolScales& scales, const std::string& msg, std::string* reason);
 //
 // `*reason` is set on every refusal and names the refused field as
 // "<FixFieldName>(<tag>)" -- "TimeInForce(59)", "ClOrdID(11)". Detected
@@ -68,7 +68,7 @@ struct HasDecodeWithReason : std::false_type
 {
 };
 template <typename C>
-struct HasDecodeWithReason<C, std::void_t<decltype(C::decode(std::declval<const std::string&>(),
+struct HasDecodeWithReason<C, std::void_t<decltype(C::decode(std::declval<const SymbolScales&>(), std::declval<const std::string&>(),
                                                              std::declval<std::string*>()))>>
     : std::true_type
 {
@@ -82,11 +82,11 @@ std::optional<InboundCommand> decodeWithReason(const std::string& msg, std::stri
   reason.clear();
   if constexpr (HasDecodeWithReason<C>::value)
   {
-    return C::decode(msg, &reason);
+    return C::decode(SymbolScales{}, msg, &reason);
   }
   else
   {
-    return C::decode(msg);
+    return C::decode(SymbolScales{}, msg);
   }
 }
 
@@ -870,8 +870,8 @@ TEST(FixCodecOverloads, TheOneArgumentDecodeRefusesEverythingTheTwoArgumentOneDo
   for (const auto& [what, msg] : malformedCorpus())
   {
     std::string reason;
-    const auto withReason = FixCodec::decode(msg, &reason);
-    const auto bare = FixCodec::decode(msg);
+    const auto withReason = FixCodec::decode(SymbolScales{}, msg, &reason);
+    const auto bare = FixCodec::decode(SymbolScales{}, msg);
     EXPECT_FALSE(withReason.has_value()) << what;
     EXPECT_FALSE(reason.empty()) << what << ": refused with no reason";
     EXPECT_FALSE(bare.has_value())
@@ -885,8 +885,8 @@ TEST(FixCodecOverloads, TheTwoOverloadsAgreeOnEveryMessageTheyAccept)
   for (const auto& [what, msg] : acceptedCorpus())
   {
     std::string reason;
-    const auto withReason = FixCodec::decode(msg, &reason);
-    const auto bare = FixCodec::decode(msg);
+    const auto withReason = FixCodec::decode(SymbolScales{}, msg, &reason);
+    const auto bare = FixCodec::decode(SymbolScales{}, msg);
     ASSERT_TRUE(withReason.has_value()) << what << ": " << reason;
     ASSERT_TRUE(bare.has_value()) << what;
     EXPECT_TRUE(reason.empty()) << what << ": accepted with a reason \"" << reason << "\"";

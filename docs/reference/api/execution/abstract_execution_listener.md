@@ -97,13 +97,13 @@ Backtest only — live exchanges do not publish queue position.
 
 ## Replace-in-Flight Events
 
-Backtest only — live venues have their own replace semantics.
+The first two come from a backtest only. A live executor also publishes the third, when the venue or the executor refuses a replace.
 
 | Method | Triggered On |
 | ------ | ------------ |
 | `onOrderReplaceSubmitted` | Fires immediately on `replaceOrder()`. |
 | `onOrderReplaceAccepted` | Fires after the ack latency on a successful replacement. |
-| `onOrderReplaceRejected` | The replace could not complete, typically because the original filled inside the ack window. |
+| `onOrderReplaceRejected` | The replace could not complete. In a backtest, typically because the original filled inside the ack window. |
 
 The terminal `REPLACED` status still arrives through `onOrderReplaced()`.
 

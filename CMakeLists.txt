@@ -172,6 +172,11 @@ endif()
 # 128-bit value in an assertion fails to link on a symbol neither project got
 # wrong. Building GoogleTest from source with the same compiler removes the
 # disagreement rather than working around it.
+#
+# On Windows it is also what makes the tests run. There gmock is built with a
+# copy of GoogleTest inside it, and in the DLLs of vcpkg (x64-windows) each
+# copy keeps a list of tests of its own: the tests register with one, main()
+# runs the other, which is empty, and the program succeeds having run nothing.
 option(LRVX_FETCH_GTEST "Build GoogleTest from source instead of finding a prebuilt one" OFF)
 if(LRVX_BUILD_TESTS AND LRVX_FETCH_GTEST)
   include(FetchContent)
@@ -189,6 +194,14 @@ if(LRVX_BUILD_TESTS AND LRVX_FETCH_GTEST)
   FetchContent_MakeAvailable(googletest)
   message(STATUS "LRVX_FETCH_GTEST: GoogleTest built here, by this compiler")
 endif()
+
+# Registers a GoogleTest program with ctest. One that finds no tests exits with
+# 0, so that has to be made a failure.
+function(lrvx_register_gtest name)
+  add_test(NAME ${name} COMMAND ${name})
+  set_tests_properties(${name} PROPERTIES
+    FAIL_REGULAR_EXPRESSION "Running 0 tests from 0 test suites")
+endfunction()
 
 option(LRVX_BUILD_VENUE "Build the venue module (matching engine, clearing, venue risk)" ON)
 

@@ -134,6 +134,18 @@ Where is the close relative to the recent high-low range?
 
 Ranges 0–100. Common levels: 80 overbought, 20 oversold. The %D line smooths %K. Main signals are the %K/%D crossover and divergence between price and the indicator.
 
+### Aroon
+
+How long ago were the highest high and the lowest low? The window is the current bar and the `period` bars before it.
+
+```
+up         = 100 × (period − bars since the highest high) / period
+down       = 100 × (period − bars since the lowest low) / period
+oscillator = up − down
+```
+
+`up` and `down` range 0–100: 100 when the current bar holds the extreme, 0 when the oldest bar of the window does. Of two equal highs or lows the later one counts. An `up` near 100 with a `down` near 0 points to an uptrend, and the reverse to a downtrend. All three lines are NaN for the first `period` bars and while a NaN is in the window of the highs or of the lows. The smallest period is 1.
+
 ### CCI
 
 Distance of the typical price from its SMA, divided by mean absolute deviation.
@@ -215,6 +227,30 @@ ATR        = RMA(true_range, period)
 Not directional. Standard use: position sizing (stop = N × ATR from entry) and filtering signals by volatility regime.
 
 A NaN true range (from a NaN `high`, `low` or previous `close`) restarts the warm-up until `period` consecutive valid true ranges arrive. After warm-up it leaves state unchanged and repeats the last value. On a missing bar with NaN `close`, the bar immediately after it also has a NaN previous close and therefore a NaN true range.
+
+### Donchian channel
+
+The highest high and the lowest low of the last `period` bars, the current one included.
+
+```
+upper  = highest high of the last period bars
+lower  = lowest low of the same bars
+middle = (upper + lower) / 2
+```
+
+The classic use is a breakout. The current bar is part of the channel, so a close is never above `upper`: compare it with `upper` of the bar before. All three lines are NaN for the first `period − 1` bars and while a NaN is in the window of the highs or of the lows. Default period 20, smallest 1.
+
+### Keltner channel
+
+An EMA of the close with bands at a multiple of the ATR.
+
+```
+middle = EMA(close, period)                      [default: 20]
+upper  = middle + multiplier × ATR(atr_period)   [default: 2, 10]
+lower  = middle − multiplier × ATR(atr_period)
+```
+
+Like Bollinger Bands, but the width follows the average range of the bars and not the standard deviation of the close, so it moves more smoothly. All three lines start on the same bar, where both the EMA and the ATR have a value. A NaN does what it does in the EMA and the ATR: during the warm-up it starts that part again, and after that the part repeats its last value.
 
 ### Parkinson volatility
 

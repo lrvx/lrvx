@@ -2697,7 +2697,7 @@ void tradeBtc(HyperliquidOrderExecutor& executor, hl::InfoClient& info, SymbolId
   }
   executor.submitOrders(ladder);
 
-  // A modify: the replacement carries an engine id of its own.
+  // A modify. The replacement can keep the id of the order or, as here, take a new one.
   Order moved = bid;
   moved.id = 1003;
   moved.price = Price::fromDouble(59900.0);
@@ -2732,7 +2732,7 @@ What to expect:
 - A modify whose answer was lost is not refused either. The executor asks the venue about the old order and its replacement and publishes `REPLACED` or `REPLACE_REJECTED` when it knows, within about 16 seconds by default. Until then `cancelOrder` on the old order cancels whichever of the two is live. The questions need `accountAddress` or `vaultAddress`; without either, or when they bring no usable answer, the user stream settles the modify: `REPLACED` when it reports the replacement, `REPLACE_REJECTED` when it reports the end of the old order alone.
 - A cancel of an id the tracker does not have is `REJECTED`, reason `cancel rejected: unknown_order`.
 - A batch is published as if each order had been sent alone. Trigger and trailing-stop orders cannot be batched: each is rejected and the rest of the batch still goes out. Cancels of trigger orders and cancels by cloid are split into actions of their own.
-- A modify takes a non-trigger order with tif `Alo`, or a `Gtc` that would not execute. To move a trigger order, cancel it and submit a new one.
+- A modify takes a non-trigger order with tif `Alo`, or a `Gtc` that would not execute. To move a trigger order, cancel it and submit a new one. The new size is what the replacement can still fill: what the old order has filled is not subtracted from it.
 - A successful cancel moves the tracker to `CANCELED`. The `CANCELED` event itself comes from the user stream's order update, so run the [user stream](#run-the-user-stream-with-a-shared-ledger) next to the executor.
 - `setLeverage`, `updateIsolatedMargin`, `scheduleCancel` and `cancelTwap` report through a `(bool ok, const std::string& detail)` callback. The callback may destroy the executor.
 - Prices on a spot pair may have up to `8 - szDecimals` decimals (the base token's `szDecimals`), on a perp of either kind `6 - szDecimals`.
@@ -2740,7 +2740,7 @@ What to expect:
 - A coin whose `meta` entry has `isDelisted` takes no new order: submits, batch legs, `placePosTpsl`, modifies and TWAPs on it are refused locally, the reason naming the coin as delisted. Cancels of orders already resting on it still go out.
 - `setLeverage(symbol, n, /*isCross=*/true)` is refused locally on a coin whose `meta` entry allows isolated margin only (`marginMode` `"noCross"` or `"strictIsolated"`, or `onlyIsolated`), which most builder-dex perps are. Pass `isCross = false` for those.
 - `builder.fee` is in tenths of a basis point. The venue allows at most 100 (0.1%) on a perp and 1000 (1%) on a spot pair: an order whose class the fee exceeds is refused locally, the rest of a batch still goes out. A fee above 1000 cannot go on any order.
-- A modify the venue carries out ends the old order with exactly one `REPLACED`, as in a backtest: the event is the old order's, `newOrder` is the replacement, and listeners receive `onOrderReplaced(old, new)`. It reaches the bus before any event of the replacement, from whichever side learned of the replace first: the executor when the modify's answer comes first, the user stream when the venue's `orderUpdates` frame for it does. The tracker has the replacement by then, so the listener that hears `REPLACED` can cancel it. The replacement's `ACCEPTED` and fills come from the user stream. The replacement gets no `SUBMITTED`: its sequence starts with `ACCEPTED` or its fills. Give the replacement an engine id of its own; an id the tracker already holds is refused with `REPLACE_REJECTED`. Replacing an order the tracker does not know, or one that has been replaced already, is `REPLACE_REJECTED` on that id, reason `unknown_order`: name the replacement. A fill of the old order that comes after `REPLACED` is still published under the old id.
+- A modify the venue carries out ends the old order with exactly one `REPLACED`, as in a backtest: the event is the old order's, `newOrder` is the replacement, and listeners receive `onOrderReplaced(old, new)`. It reaches the bus before any event of the replacement, from whichever side learned of the replace first: the executor when the modify's answer comes first, the user stream when the venue's `orderUpdates` frame for it does. The tracker has the replacement by then, so the listener that hears `REPLACED` can cancel it. The replacement's `ACCEPTED` and fills come from the user stream. The replacement gets no `SUBMITTED`: its sequence starts with `ACCEPTED` or its fills. The replacement can keep the id of the order, which is what `emit_modify` of a strategy does, or take a new one; the id of another order is refused with `REPLACE_REJECTED`. Replacing an order the tracker does not know, or one that has been replaced under another id, is `REPLACE_REJECTED` on that id, reason `unknown_order`: name the replacement. So is a second modify while the first is on its way, with a reason that says so. A fill of the old order that comes after `REPLACED` is still published under the old id, as `PARTIALLY_FILLED`.
 
 ## Trailing stop, TWAP and the dead man's switch
 
@@ -4843,27 +4843,29 @@ Set up trading across multiple exchanges with position aggregation and smart rou
 - Multiple exchange connectors configured
 - SymbolRegistry with registered exchanges
 
+The C++ of sections 1, 3, 4 and 5 is from [`cpp_multi_exchange.cpp`](https://github.com/lrvx/lrvx/blob/main/docs/examples/cpp_multi_exchange.cpp), a program that CI builds and runs:
+
+```bash
+cmake -B build -DLRVX_BUILD_DEMO=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target cpp_multi_exchange
+./build/demo/cpp_multi_exchange
+```
+
 ## 1. Register Exchanges and Symbols
 
 ```cpp
-#include "lrvx/engine/symbol_registry.h"
-
-SymbolRegistry registry;
-
-// Register exchanges
-ExchangeId binance = registry.registerExchange("Binance");
-ExchangeId bybit = registry.registerExchange("Bybit");
-ExchangeId kraken = registry.registerExchange("Kraken");
-
-// Register symbols per exchange
-SymbolId btcBinance = registry.registerSymbol(binance, "BTCUSDT");
-SymbolId btcBybit = registry.registerSymbol(bybit, "BTCUSDT");
-SymbolId btcKraken = registry.registerSymbol(kraken, "XBTUSDT");
-
-// Map equivalent symbols
-std::array<SymbolId, 3> btcSymbols = {btcBinance, btcBybit, btcKraken};
-registry.mapEquivalentSymbols(btcSymbols);
+--8<-- "examples/cpp_multi_exchange.cpp:registry"
 ```
+
+BTC on three exchanges is three symbols with three ids, and a connector publishes its books and fills under the id of its own exchange. `CompositeBookMatrix`, `AggregatedPositionTracker` and `OrderRouter` compare exchanges within one id, and they do not read the links that `mapEquivalentSymbols` makes. Books given to them under three ids are three instruments to them: the best bid over all exchanges is then the best bid of one.
+
+So the instrument gets one id for these classes. Here it is the first symbol of its group:
+
+```cpp
+--8<-- "examples/cpp_multi_exchange.cpp:instrument"
+```
+
+On the way in, a book or a fill is moved from the exchange's symbol to that id. On the way out, an order is moved back to the symbol of the exchange it goes to. The next sections do this. The lookup takes the registry's shared lock, so a strategy with a tight latency budget can read the ids once at startup and keep them.
 
 ## 2. Set Up Clock Synchronization
 
@@ -4891,84 +4893,62 @@ if (clockSync.hasReliableSync(binance)) {
 ## 3. Aggregate Order Books
 
 ```cpp
-#include "lrvx/book/composite_book_matrix.h"
-
-CompositeBookMatrix<4> books;
-
-// Subscribe to BookUpdateEvents from all exchanges
-// Each event updates one exchange's slot
-
-// Query best prices (lock-free reads; price and qty are independent atomics,
-// so a reader may see a price from update N with the qty from update N+1 --
-// not a single-quote atomic snapshot). Use for signals, re-check before acting.
-auto bestBid = books.bestBid(btcBinance);  // Best bid across all exchanges
-auto bestAsk = books.bestAsk(btcBinance);  // Best ask across all exchanges
-
-if (bestBid.valid && bestAsk.valid) {
-  int64_t spread = bestAsk.priceRaw - bestBid.priceRaw;
-  // bestBid.exchange, bestAsk.exchange tell you where
-}
-
-// Check for arbitrage
-if (books.hasArbitrageOpportunity(btcBinance)) {
-  // bestBid.priceRaw > bestAsk.priceRaw across different exchanges
-}
+--8<-- "examples/cpp_multi_exchange.cpp:books"
 ```
+
+Subscribe `InstrumentBooks` to the book bus in place of the matrix. Each event must name its exchange in `sourceExchange`; the matrix drops one that does not.
+
+Then ask for the best prices by the instrument's id:
+
+```cpp
+--8<-- "examples/cpp_multi_exchange.cpp:quotes"
+```
+
+With Binance at 50000 / 50010, Bybit at 50100 / 50110 and Kraken at 49900 / 49910 this prints:
+
+```text
+Best bid: 50100 on Bybit
+Best ask: 49910 on Kraken
+Arbitrage: 190
+```
+
+The reads are lock-free. Price and quantity are independent atomics, so a reader may see a price from one update with the quantity from the next. Use them for signals and check again before acting.
 
 ## 4. Track Positions
 
 ```cpp
-#include "lrvx/position/aggregated_position_tracker.h"
+--8<-- "examples/cpp_multi_exchange.cpp:positions"
+```
 
-AggregatedPositionTracker<8> positions;
+Subscribe `InstrumentFills` to the order execution bus. The exchange of a fill is the one its order's symbol is registered on.
 
-// Update on fills (writer thread)
-positions.onFill(binance, btcBinance,
-    Quantity::fromDouble(1.0).raw(),      // Buy 1 BTC
-    Price::fromDouble(50000.0).raw());    // @ $50,000
+Positions are read by the same id, for one exchange or for all of them:
 
-positions.onFill(bybit, btcBybit,
-    Quantity::fromDouble(-0.3).raw(),     // Sell 0.3 BTC
-    Price::fromDouble(50100.0).raw());    // @ $50,100
+```cpp
+--8<-- "examples/cpp_multi_exchange.cpp:total"
+```
 
-// Query positions (reader thread, lock-free)
-auto binancePos = positions.position(binance, btcBinance);
-auto totalPos = positions.totalPosition(btcBinance);  // Aggregated across exchanges
+After a buy of 1 at 49910 on Kraken and a sell of 0.3 at 50100 on Bybit:
 
-Price currentPrice = Price::fromDouble(50200.0);
-int64_t pnlRaw = positions.unrealizedPnlRaw(btcBinance, currentPrice.raw());
-double pnl = Price::fromRaw(pnlRaw).toDouble();  // Convert to readable value
+```text
+Position on Kraken: 1
+Position on all exchanges: 0.7
+PnL at 50200: 260
 ```
 
 ## 5. Configure Order Routing
 
+The router sends through an `IRoutableExecutor` for each exchange. This one puts the exchange's own symbol into the order and hands it to the executor of the connector:
+
 ```cpp
-#include "lrvx/execution/order_router.h"
-
-OrderRouter<4> router;
-
-// Register executors
-router.registerExecutor(binance, &binanceExecutor);
-router.registerExecutor(bybit, &bybitExecutor);
-router.registerExecutor(kraken, &krakenExecutor);
-
-// Configure strategy
-router.setCompositeBook(&books);
-router.setClockSync(&clockSync);
-router.setRoutingStrategy(RoutingStrategy::BestPrice);
-router.setFailoverPolicy(FailoverPolicy::FailoverToBest);
-
-// Route orders
-ExchangeId routed;
-auto err = router.route(btcBinance, Side::BUY, price, quantity, orderId, &routed);
-
-if (err == RoutingError::Success) {
-  // Order sent to 'routed' exchange
-}
-
-// Or route explicitly
-router.routeTo(binance, btcBinance, Side::BUY, price, quantity, orderId);
+--8<-- "examples/cpp_multi_exchange.cpp:orders"
 ```
+
+```cpp
+--8<-- "examples/cpp_multi_exchange.cpp:router"
+```
+
+To let the router pick by `LowestLatency`, give it the clock of section 2 with `router.setClockSync(&clockSync)`.
 
 ## 6. Track Split Orders
 
@@ -6319,6 +6299,8 @@ There is no `by_side` parameter. An "open price for buys" is not a generally use
 ### BookSnapshotBin
 
 Maintains the full ladder per symbol from `BookSnapshot` / `BookDelta` events and, at each bucket boundary, emits the latest state observed inside the closed bucket as up to `levels` rows per side. One row pairs the bid and the ask at the same depth (`level=0` is top of book); the shorter side is zero-padded, so a row can carry a bid and a zero ask. Buckets with no book events for a symbol produce no rows; the state at the end of the walk is emitted as the trailing bucket.
+
+When the reader has a start time (`from_ns`), the walk can begin between two snapshots. A delta only says what changed, so the book of a symbol begins with its first snapshot in the range, and there are no rows for the symbol until then. Start early enough to include a snapshot. Without a start time, a tape that has only deltas is rebuilt from them.
 
 Row fields: `bucket_ts_ns`, `symbol_id`, `level`, `flags`, `bid_price_raw`, `bid_qty_raw`, `ask_price_raw`, `ask_qty_raw`. Rows are sorted by `(bucket_ts_ns, symbol_id, level)` ascending. `flags` bit 0 (`kFlagCrossed`, value 1) marks a bucket where the best bid was `>=` the best ask. A zero price and qty on one side means no level at that depth.
 
@@ -7955,8 +7937,12 @@ brew install cmake ninja lz4
 Uses vcpkg for dependencies:
 
 ```powershell
-vcpkg install lz4:x64-windows gtest:x64-windows benchmark:x64-windows
+vcpkg install lz4:x64-windows benchmark:x64-windows
 ```
+
+Configure with `-DLRVX_FETCH_GTEST=ON`, which builds GoogleTest from source. A
+test linked with the GoogleTest DLLs of vcpkg finds no tests, and ctest then
+reports it as failed.
 
 ## See Also
 
@@ -8375,7 +8361,7 @@ Generated by `scripts/gen_api_index.py` from
 
 Module: `lrvx`
 
-Surface: 123 classes, 90 functions, 62 constants.
+Surface: 126 classes, 93 functions, 62 constants.
 
 ### Constants
 
@@ -8452,6 +8438,7 @@ Surface: 123 classes, 90 functions, 62 constants.
 - `aggregate_tick_bars(timestamps: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], quantities: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], is_buy: typing.Annotated[numpy.typing.ArrayLike, numpy.uint8], tick_count: typing.SupportsInt | typing.SupportsIndex) -> numpy.ndarray[typing.Any, numpy.dtype[numpy.void]]` — Aggregate trades into tick bars
 - `aggregate_time_bars(timestamps: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], quantities: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], is_buy: typing.Annotated[numpy.typing.ArrayLike, numpy.uint8], interval_seconds: typing.SupportsFloat | typing.SupportsIndex) -> numpy.ndarray[typing.Any, numpy.dtype[numpy.void]]` — Aggregate trades into time bars
 - `aggregate_volume_bars(timestamps: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], prices: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], quantities: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], is_buy: typing.Annotated[numpy.typing.ArrayLike, numpy.uint8], volume_threshold: typing.SupportsFloat | typing.SupportsIndex) -> numpy.ndarray[typing.Any, numpy.dtype[numpy.void]]` — Aggregate trades into volume bars
+- `aroon(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> dict`
 - `atr(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]`
 - `autocorrelation(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], window: typing.SupportsInt | typing.SupportsIndex, lag: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]`
 - `bar_returns(signal_long: typing.Annotated[numpy.typing.ArrayLike, numpy.int8], signal_short: typing.Annotated[numpy.typing.ArrayLike, numpy.int8], log_returns: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
@@ -8473,6 +8460,7 @@ Surface: 123 classes, 90 functions, 62 constants.
 - `cvd(open: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], volume: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]`
 - `deflated_sharpe(returns: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], trial_sharpes: typing.Annotated[numpy.typing.ArrayLike, numpy.float64] | None = None) -> dict` — Deflated Sharpe ratio. `returns` is the selected strategy's per-period return series; `trial_sharpes` holds the per-period Sharpe ratio of every trial the selection ran over (None or fewer than two means no selection, so the expected maximum is 0 and dsr is the probabilistic Sharpe ratio against zero). Returns sharpe, skewness, kurtosis (3 for normal returns), expected_max_sharpe and dsr, the probability that the true Sharpe ratio exceeds the expected maximum of that many unskilled trials. NaN with fewer than two periods or a zero return variance.
 - `dema(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]`
+- `donchian(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex = 20) -> dict`
 - `ema(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]`
 - `export_data(input_path: str, output_path: str, format: str = 'csv', from_ns: typing.Any = None, to_ns: typing.Any = None, symbols: typing.Any = None) -> dict`
 - `extract_symbols(input_path: str, output_path: str, symbols: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> int`
@@ -8488,6 +8476,7 @@ Surface: 123 classes, 90 functions, 62 constants.
 - `implied_vol(option_type: OptionType, price: typing.SupportsFloat | typing.SupportsIndex, spot: typing.SupportsFloat | typing.SupportsIndex, strike: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex = 0.0, carry: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> dict` — Implied volatility from an option price via Newton-Raphson with bracketed bisection fallback. Returns dict(vol, converged, iterations); vol is NaN and converged False when the price violates no-arbitrage bounds, or when it does not depend on the volatility and many volatilities fit it.
 - `inspect(data_dir: str) -> dict` — Inspect a data directory and return summary statistics
 - `kama(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex = 10) -> numpy.typing.NDArray[numpy.float64]`
+- `keltner(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex = 20, atr_period: typing.SupportsInt | typing.SupportsIndex = 10, multiplier: typing.SupportsFloat | typing.SupportsIndex = 2.0) -> dict`
 - `kurtosis(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]`
 - `last_error() -> str` — Why the last call that reports failure through its return value
 - `list_indicators() -> list` — Return the list of indicator names registered in this build (both batch compute() and streaming update()/value on each).
@@ -8633,6 +8622,24 @@ Which event kinds an aggregator counts. Trades = TradeRecord only, BooksOnly = b
 - `liquidity(self) -> int | None`
 - `sqrt_price(self) -> int | None`
 - `token_count(self) -> int`
+
+### `class Aroon`
+
+**Constructor**
+
+- `Aroon(period: typing.SupportsInt | typing.SupportsIndex) -> None`
+
+**Members**
+
+- `compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict`
+- `reset(self) -> None`
+- `update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
+- *property* `count: int`
+- *property* `down: float | None`
+- *property* `oscillator: float | None`
+- *property* `ready: bool`
+- *property* `up: float | None`
+- *property* `value: float | None`
 
 ### `class AutoCorrelation`
 
@@ -8967,6 +8974,24 @@ Reverse of DeltaBookEncoder. Maintains current book state per symbol; given a st
 - `apply(self, type: typing.SupportsInt | typing.SupportsIndex, symbol_id: typing.SupportsInt | typing.SupportsIndex, bids: list, asks: list) -> dict`
 - `reset(self, symbol_id: typing.SupportsInt | typing.SupportsIndex) -> None`
 - `reset_all(self) -> None`
+
+### `class Donchian`
+
+**Constructor**
+
+- `Donchian(period: typing.SupportsInt | typing.SupportsIndex = 20) -> None`
+
+**Members**
+
+- `compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict`
+- `reset(self) -> None`
+- `update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
+- *property* `count: int`
+- *property* `lower: float | None`
+- *property* `middle: float | None`
+- *property* `ready: bool`
+- *property* `upper: float | None`
+- *property* `value: float | None`
 
 ### `class EMA`
 
@@ -9339,6 +9364,24 @@ The last `capacity` values of a series, newest first: h[0] is the value pushed l
 - `update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
 - *property* `count: int`
 - *property* `ready: bool`
+- *property* `value: float | None`
+
+### `class Keltner`
+
+**Constructor**
+
+- `Keltner(period: typing.SupportsInt | typing.SupportsIndex = 20, atr_period: typing.SupportsInt | typing.SupportsIndex = 10, multiplier: typing.SupportsFloat | typing.SupportsIndex = 2.0) -> None`
+
+**Members**
+
+- `compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict`
+- `reset(self) -> None`
+- `update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, close: typing.SupportsFloat | typing.SupportsIndex) -> float | None`
+- *property* `count: int`
+- *property* `lower: float | None`
+- *property* `middle: float | None`
+- *property* `ready: bool`
+- *property* `upper: float | None`
 - *property* `value: float | None`
 
 ### `class KillSwitch`
@@ -11316,7 +11359,7 @@ Quantities are checked the same way when the symbol was registered with a quanti
 | `emit_limit_sell_tif(symbol, price, quantity, tif='gtc')` | `int` | Limit sell with an explicit time in force |
 | `emit_cancel(order_id)` | `None` | Cancel order |
 | `emit_cancel_all(symbol)` | `None` | Cancel all orders for symbol |
-| `emit_modify(order_id, new_price, new_quantity)` | `None` | Modify existing order |
+| `emit_modify(order_id, new_price, new_quantity)` | `None` | Change a live order; `new_quantity` is what is left to fill |
 | `emit_stop_market(symbol, side, trigger, quantity)` | `int` | Stop market order |
 | `emit_stop_limit(symbol, side, trigger, limit_price, quantity)` | `int` | Stop limit order |
 | `emit_take_profit_market(symbol, side, trigger, quantity)` | `int` | Take profit market |
@@ -12323,6 +12366,9 @@ for v in stream:
 | `CCI` | `lrvx.CCI(period)` | BarInput |
 | `CHOP` | `lrvx.CHOP(period)` | BarInput |
 | `Stochastic` | `lrvx.Stochastic(k_period, d_period)` | BarInput |
+| `Keltner` | `lrvx.Keltner(period, atr_period, multiplier)` | BarInput |
+| `Aroon` | `lrvx.Aroon(period)` | HighLowInput |
+| `Donchian` | `lrvx.Donchian(period)` | HighLowInput |
 | `ParkinsonVol` | `lrvx.ParkinsonVol(period)` | HighLowInput |
 | `RogersSatchellVol` | `lrvx.RogersSatchellVol(period)` | OhlcInput |
 | `Correlation` | `lrvx.Correlation(period)` | PairInput |
@@ -15296,7 +15342,9 @@ bookBus->subscribe(strategy.get());
 execBus->subscribe(strategy.get());
 
 // Add optional subscribers. The second parameter is `required` and
-// defaults to true — pass false to let a slow consumer drop events.
+// defaults to true. Pass false for a consumer the bus can go on without if
+// its handler throws. To let a slow one drop events as well, set
+// `dropBehindOptional` in the bus health config.
 tradeBus->subscribe(logger.get(), /*required=*/false);
 tradeBus->subscribe(metrics.get(), /*required=*/false);
 ```
@@ -16418,6 +16466,18 @@ Where is the close relative to the recent high-low range?
 
 Ranges 0–100. Common levels: 80 overbought, 20 oversold. The %D line smooths %K. Main signals are the %K/%D crossover and divergence between price and the indicator.
 
+### Aroon
+
+How long ago were the highest high and the lowest low? The window is the current bar and the `period` bars before it.
+
+```
+up         = 100 × (period − bars since the highest high) / period
+down       = 100 × (period − bars since the lowest low) / period
+oscillator = up − down
+```
+
+`up` and `down` range 0–100: 100 when the current bar holds the extreme, 0 when the oldest bar of the window does. Of two equal highs or lows the later one counts. An `up` near 100 with a `down` near 0 points to an uptrend, and the reverse to a downtrend. All three lines are NaN for the first `period` bars and while a NaN is in the window of the highs or of the lows. The smallest period is 1.
+
 ### CCI
 
 Distance of the typical price from its SMA, divided by mean absolute deviation.
@@ -16499,6 +16559,30 @@ ATR        = RMA(true_range, period)
 Not directional. Standard use: position sizing (stop = N × ATR from entry) and filtering signals by volatility regime.
 
 A NaN true range (from a NaN `high`, `low` or previous `close`) restarts the warm-up until `period` consecutive valid true ranges arrive. After warm-up it leaves state unchanged and repeats the last value. On a missing bar with NaN `close`, the bar immediately after it also has a NaN previous close and therefore a NaN true range.
+
+### Donchian channel
+
+The highest high and the lowest low of the last `period` bars, the current one included.
+
+```
+upper  = highest high of the last period bars
+lower  = lowest low of the same bars
+middle = (upper + lower) / 2
+```
+
+The classic use is a breakout. The current bar is part of the channel, so a close is never above `upper`: compare it with `upper` of the bar before. All three lines are NaN for the first `period − 1` bars and while a NaN is in the window of the highs or of the lows. Default period 20, smallest 1.
+
+### Keltner channel
+
+An EMA of the close with bands at a multiple of the ATR.
+
+```
+middle = EMA(close, period)                      [default: 20]
+upper  = middle + multiplier × ATR(atr_period)   [default: 2, 10]
+lower  = middle − multiplier × ATR(atr_period)
+```
+
+Like Bollinger Bands, but the width follows the average range of the bars and not the standard deviation of the close, so it moves more smoothly. All three lines start on the same bar, where both the EMA and the ATR have a value. A NaN does what it does in the EMA and the ATR: during the warm-up it starts that part again, and after that the part repeats its last value.
 
 ### Parkinson volatility
 
@@ -17102,6 +17186,8 @@ Optional consumers:
   them jump ahead instead.
 - With `dropBehindOptional`, may miss events if too slow (skipped events are
   counted, never silently lost); without it, they block rather than miss.
+- Stop counting once their handler throws: the bus goes on without them, see
+  [Degradation modes and consumer health](#degradation-modes-and-consumer-health)
 - Useful for monitoring, logging, metrics
 
 ## Batch Publishing
@@ -17295,7 +17381,7 @@ frozen publisher costs money.
 Why a single consumer can stop everything: a required consumer that stops
 advancing blocks the publisher at wrap gating, and an optional one blocks
 it at the reclaim fence, because use-after-free protection waits for every
-consumer before destroying old events. In both cases the publisher spins in
+live consumer before destroying old events. In both cases the publisher spins in
 `publish()` and nothing in the logs says why.
 
 The health layer gives each failure mode a detector and a policy:
@@ -17313,10 +17399,26 @@ The health layer gives each failure mode a detector and a policy:
   blocking the reclaim fence. The skipped count is in
   `stats().droppedBehind`. Required consumers never drop events.
 - Dead consumers. A handler that throws kills its consumer loop and logs an
-  error. Swallowing the exception would keep a broken handler running, and
-  rethrowing would terminate the process, so the consumer dies and the next
-  sweep reports `DEAD`. For a required consumer, `deadPolicy` picks between
-  `ALERT` and `STOP_BUS`.
+  error with the text of the exception. Swallowing the exception would keep a
+  broken handler running, and rethrowing would terminate the process, so the
+  consumer dies and the next sweep reports `DEAD`. What happens to the bus
+  depends on the consumer, and the log line says which:
+    - Optional: the bus goes on. The dead consumer gets no more events, and
+      neither `publish()` nor any other consumer waits for it.
+    - Required: the bus stops with it. `publish()` blocks once the ring is full
+      and `flush()` does not return, because an event that a required consumer
+      has not handled is never overwritten. `deadPolicy` picks between `ALERT`,
+      which leaves the decision to the callback, and `STOP_BUS`, which stops
+      the bus and releases the blocked publishers.
+
+  A dispatcher with an `endOfBatch` hook gets the same treatment. Before the
+  consumer goes out of service, the hook is called once for the events handed
+  over ahead of the failed one, so a listener that batches its writes can still
+  commit them. An exception from the hook itself also takes the consumer out of
+  service, and then no event of that run counts as handled.
+
+  A dead consumer stays dead until the bus is started again. `start()` puts
+  every consumer back in service.
 
 ```cpp
 MyBus::HealthConfig cfg;

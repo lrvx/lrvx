@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -75,18 +76,34 @@ class CrossMarginManager
   // balance. Null -> quote-only wallet (default).
   void setCollateralSchedule(const CollateralSchedule* sched) noexcept { collat_ = sched; }
 
-  // Circuit breaker: when the mark/index feed is stale or disorderly, the
-  // operator pauses liquidations so a bad price can't mass-liquidate the book.
+  // Circuit breaker: a pause keeps a bad price from mass-liquidating the book.
   // Marks still update (for PnL/equity); only the liquidation sweep is skipped.
-  void setLiquidationsPaused(bool paused) noexcept { liqPaused_ = paused; }
-  bool liquidationsPaused() const noexcept { return liqPaused_; }
+  // This is the operator's switch; no feed changes it.
+  void setLiquidationsPaused(bool paused) noexcept { operatorPaused_ = paused; }
+
+  // The pause of one instrument's price feed, set and lifted by its
+  // MarkFeedDriver. Lift it by hand when that driver no longer runs.
+  void setFeedPaused(SymbolId symbol, bool paused)
+  {
+    if (paused)
+    {
+      pausedFeeds_.insert(symbol);
+    }
+    else
+    {
+      pausedFeeds_.erase(symbol);
+    }
+  }
+
+  // One stale feed pauses every account: portfolio equity depends on all prices.
+  bool liquidationsPaused() const noexcept { return operatorPaused_ || !pausedFeeds_.empty(); }
 
   // Mark update for one symbol; liquidates any account now below maintenance
   // (unless liquidations are paused).
   void setMark(SymbolId s, Price mark)
   {
     marks_[s] = mark.raw();
-    if (!liqPaused_)
+    if (!liquidationsPaused())
     {
       checkLiquidations();
     }
@@ -121,7 +138,7 @@ class CrossMarginManager
       led_.credit(acct, collateral_, pay);  // long pays (rate>0), short receives
       led_.credit(venue_, collateral_, -pay);
     }
-    if (!liqPaused_)
+    if (!liquidationsPaused())
     {
       checkLiquidations();  // funding can push a payer below maintenance
     }
@@ -568,6 +585,11 @@ class CrossMarginManager
   // Liquidate an account's non-quote collateral to cover a quote `deficit`:
   // move coin from the account to the venue (which will offload it externally)
   // and credit the account the haircut value in quote. Balanced per asset.
+  //
+  // The coins sold are rounded up. One raw unit of a coin counted at a coarse
+  // qtyScale is real money -- ten dollars of a $100'000 coin at 1e4 -- and
+  // rounding down would pay the account for a unit it kept. What the last unit
+  // is worth above the deficit comes back to the account in quote.
   void convertCollateral(uint64_t acct, Amount deficit)
   {
     Amount remaining = deficit;
@@ -588,13 +610,14 @@ class CrossMarginManager
           {
             return;
           }
-          const Amount take = remaining < val ? remaining : val;
-          const Amount units = static_cast<Amount>(static_cast<__int128>(bal) * take / val);
+          const Amount take = std::min(remaining, val);
+          const Amount units = collat_->unitsWorth(asset, take);
+          const Amount proceeds = collat_->value(asset, units);
           led_.debit(acct, asset, units);  // sell coin to the venue
           led_.credit(venue_, asset, units);
-          led_.credit(acct, collateral_, take);  // proceeds in quote
-          led_.credit(venue_, collateral_, -take);
-          remaining -= take;
+          led_.credit(acct, collateral_, proceeds);
+          led_.credit(venue_, collateral_, -proceeds);
+          remaining -= proceeds;
         });
   }
 
@@ -619,7 +642,8 @@ class CrossMarginManager
   const CollateralSchedule* collat_{nullptr};
   SymCfg fallbackCfg_{10000, 10000, Price::Scale, Quantity::Scale};
   bool adl_{false};
-  bool liqPaused_{false};
+  bool operatorPaused_{false};
+  std::unordered_set<SymbolId> pausedFeeds_;
   std::unordered_map<SymbolId, SymCfg> cfg_;
   std::unordered_map<SymbolId, int64_t> marks_;
   std::unordered_map<uint64_t, std::unordered_map<SymbolId, Leg>> pos_;

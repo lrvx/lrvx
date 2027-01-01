@@ -127,7 +127,7 @@ struct Desk
   std::string base;
   Ledger led;
   std::unique_ptr<SequencedShard<>> shard;
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   std::vector<InboundCommand> forwarded;
   std::unique_ptr<ControlApi> api;
 
@@ -305,7 +305,7 @@ TEST(VenueControlPositionVerbs, TheThreeVerbsAreListedAsBuiltins)
         << name << " is answered by nothing and reserved by nothing";
   }
 
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   ControlApi api(reg);
   for (const char* name : {"setAccountRiskLimits", "adjustPosition", "forceClosePosition"})
   {
@@ -369,6 +369,46 @@ TEST(VenueControlPositionVerbs, ForceClosePositionRefusesASignedQty)
   const auto* fc = std::get_if<ForceClosePosition>(&d.forwarded.front());
   ASSERT_NE(fc, nullptr);
   EXPECT_EQ(fc->qtyRaw, qty(2.0).raw());
+}
+
+// A named size closes that much. What is left stays open, with its resting
+// order and the counterparty's side untouched.
+TEST(VenueControlPositionVerbs, ForceClosePositionWithAQtyLeavesTheRestOpen)
+{
+  Desk d("venue_cpv_partialclose");
+  d.shard->submit(InboundCommand{limit(3, Side::BUY, 90.0, 1.0, OWNER)});
+  d.shard->flush();
+  const uint64_t before = d.journaled();
+
+  EXPECT_EQ(d.ask(R"({"method":"forceClosePosition","symbol":7,"account":1,"qty":2.0})"),
+            ControlApi::ok());
+  EXPECT_EQ(d.journaled(), before + 1);
+  EXPECT_EQ(d.shard->engine().positionQty(OWNER), qty(3).raw());
+  EXPECT_EQ(d.shard->engine().positionQty(OTHER), -qty(5).raw());
+  EXPECT_EQ(d.shard->engine().snapshotAccount(OWNER).openOrders.size(), 1u);
+
+  // The smallest size the field can carry, then the exact rest.
+  EXPECT_EQ(d.ask(R"({"method":"forceClosePosition","symbol":7,"account":1,"qty":0.00000001})"),
+            ControlApi::ok());
+  EXPECT_EQ(d.shard->engine().positionQty(OWNER), qty(3).raw() - 1);
+  EXPECT_EQ(d.ask(R"({"method":"forceClosePosition","symbol":7,"account":1,"qty":2.99999999})"),
+            ControlApi::ok());
+  EXPECT_EQ(d.shard->engine().positionQty(OWNER), 0);
+  EXPECT_EQ(d.shard->engine().snapshotAccount(OWNER).openOrders.size(), 0u);
+}
+
+// The verb answers for the forwarding, not for the outcome: a size above the
+// position is journaled and refused by the engine.
+TEST(VenueControlPositionVerbs, ForceClosePositionAboveThePositionIsForwardedAndClosesNothing)
+{
+  Desk d("venue_cpv_oversizeclose");
+  const uint64_t before = d.journaled();
+
+  EXPECT_EQ(d.ask(R"({"method":"forceClosePosition","symbol":7,"account":1,"qty":5.00000001})"),
+            ControlApi::ok());
+  EXPECT_EQ(d.forwarded.size(), 1u);
+  EXPECT_EQ(d.journaled(), before + 1);
+  EXPECT_EQ(d.shard->engine().positionQty(OWNER), qty(5).raw());
 }
 
 // A request that names none of the three limit groups asks for nothing. Its

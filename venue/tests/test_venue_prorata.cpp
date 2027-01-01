@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full
  * license information.
  */
+#include "lrvx-venue/ledger.h"
 #include "lrvx-venue/matching_book.h"
 #include "lrvx-venue/matching_engine.h"
 #include "lrvx/book/ladder_book.h"
@@ -205,6 +206,28 @@ void run(const std::function<Book()>& mk, const char* label)
     CHECK(m.skippedLastLookProRata() >= 1);
     CHECK(book.find(1)->leaves == qty(5));
   }
+  {  // defensive: with every firm order of the level at its position limit, the
+     // sweep takes those out and leaves the lastLook order, limited or not
+    Cap cap;
+    Matcher<Book> m(MatchPolicy::ProRata);
+    m.setFillLimitHook([](const RestingOrder&, const NewOrder&, Quantity want)
+                       {
+      FillLimit none;
+      none.takerQty = want;
+      return none; });
+    Book book = mk();
+    RestingOrder ll{1, 1, px(100), qty(5), Side::SELL};
+    ll.lastLook = true;
+    (void)book.addResting(Side::SELL, ll);
+    (void)book.addResting(Side::SELL, RestingOrder{2, 1, px(100), qty(2), Side::SELL});
+    uint64_t seq = 0;
+    const MatchOutcome out = m.cross(limit(9, Side::BUY, 100, 4, 2), book, [&]
+                                     { return ++seq; }, cap.sink());
+    CHECK(cap.trades() == 0);
+    CHECK(out.residualRests);
+    CHECK(book.find(2) == nullptr);
+    CHECK(book.find(1) != nullptr);
+  }
   {  // Self-trade prevention binds under pro-rata exactly as it does under
      // price-time. The allocation is a different way of choosing who fills,
      // not a different set of participants: an account must never be on both
@@ -262,7 +285,187 @@ void run(const std::function<Book()>& mk, const char* label)
   }
 }
 
+// A perp with money behind every account, which is what turns the fill-time
+// position limits on.
+template <class Book>
+struct Perp
+{
+  static constexpr AssetId QUOTE = 1;
+  Cap cap;
+  Ledger ledger;
+  MatchingEngine<Book> eng;
+
+  static SymbolConfig config()
+  {
+    SymbolConfig c = cfg();
+    c.baseAsset = 0;
+    c.quoteAsset = QUOTE;
+    c.linearPerp = true;
+    c.initialMarginBps = 1000;
+    return c;
+  }
+
+  Perp(const std::function<Book()>& mk, MatchPolicy policy)
+      : eng(config(), cap.sink(), mk(), policy)
+  {
+    for (uint64_t acct = 1; acct <= 9; ++acct)
+    {
+      ledger.deposit(acct, QUOTE, amountOf(Volume::fromDouble(1e6)));
+    }
+    eng.setLedger(&ledger, 999);
+  }
+
+  std::vector<OrderCanceled> cancels(OrderId id) const
+  {
+    std::vector<OrderCanceled> out;
+    for (const auto& e : cap.ev)
+    {
+      if (const auto* x = std::get_if<OrderCanceled>(&e); x && x->id == id)
+      {
+        out.push_back(*x);
+      }
+    }
+    return out;
+  }
+
+  bool crossed() const
+  {
+    const auto b = eng.book().bestBid();
+    const auto a = eng.book().bestAsk();
+    return b && a && !(*b < *a);
+  }
+
+  // Leaves account `acct` flat with a reduce-only sell of `q` still resting at
+  // `p`: an order that may not trade at all.
+  void restDeadReduceOnly(OrderId id, double p, double q, uint64_t acct)
+  {
+    eng.submit(limit(1001, Side::SELL, 60, q, 8));
+    eng.submit(limit(1002, Side::BUY, 60, q, acct));
+    NewOrder ro = limit(id, Side::SELL, p, q, acct);
+    ro.reduceOnly = true;
+    eng.submit(ro);
+    eng.submit(limit(1003, Side::BUY, 60, q, 8));
+    eng.submit(limit(1004, Side::SELL, 60, q, acct));
+    CHECK(eng.positionQty(acct) == 0);
+    CHECK(eng.book().find(id) != nullptr);
+    cap.ev.clear();
+  }
+};
+
+template <class Book>
+void limits(const std::function<Book()>& mk, const char* label)
+{
+  g_label = label;
+  std::printf("== pro-rata under position limits: %s ==\n", label);
+  // Limits nobody is near change nothing: whatever the makers' sizes, the level
+  // fills to the end and nothing is left lying across the market.
+  for (const std::vector<double>& asks :
+       {std::vector<double>{0.01, 9.99}, {5, 5}, {2, 3, 5}, {1, 1, 1, 7}})
+  {
+    Perp<Book> v(mk, MatchPolicy::ProRata);
+    for (size_t i = 0; i < asks.size(); ++i)
+    {
+      v.eng.submit(limit(i + 1, Side::SELL, 100, asks[i], 2 + i));
+    }
+    v.eng.submit(limit(50, Side::BUY, 100, 10, 1));
+    CHECK(v.cap.total() == qty(10));
+    CHECK(v.eng.book().empty());
+  }
+  {  // part of the level: the shares are the ones an unlimited symbol gives
+    Perp<Book> v(mk, MatchPolicy::ProRata);
+    v.eng.submit(limit(1, Side::SELL, 100, 2, 2));
+    v.eng.submit(limit(2, Side::SELL, 100, 3, 3));
+    v.eng.submit(limit(3, Side::SELL, 100, 5, 4));
+    v.eng.submit(limit(50, Side::BUY, 100, 5, 1));
+    CHECK(v.cap.forMaker(1) == qty(1.0));
+    CHECK(v.cap.forMaker(2) == qty(1.5));
+    CHECK(v.cap.forMaker(3) == qty(2.5));
+  }
+  {  // The aggressor reaches its own limit part way down. What is left of it is
+     // canceled for that reason, as under price-time, and never rests across the
+     // orders it may not trade with.
+    for (const MatchPolicy policy : {MatchPolicy::PriceTimeFifo, MatchPolicy::ProRata})
+    {
+      Perp<Book> v(mk, policy);
+      SetAccountRiskLimits cap;
+      cap.symbol = SYM;
+      cap.account = 1;
+      cap.fields = AccountRiskMaxPosition;
+      cap.maxPositionQty = qty(5);
+      v.eng.submit(InboundCommand{cap}, 0);
+      v.eng.submit(limit(1, Side::SELL, 100, 3, 2));
+      v.eng.submit(limit(2, Side::SELL, 100, 3, 3));
+      v.eng.submit(limit(3, Side::SELL, 101, 5, 4));
+      v.eng.submit(limit(50, Side::BUY, 101, 8, 1));
+      CHECK(v.cap.total() == qty(5));
+      CHECK(v.eng.positionQty(1) == qty(5).raw());
+      CHECK(!v.crossed());
+      const auto gone = v.cancels(50);
+      CHECK(gone.size() == 1);
+      CHECK(gone.size() == 1 && gone[0].reason == CancelReason::PositionLimitExceeded);
+      CHECK(gone.size() == 1 && gone[0].leavesQty == qty(3));
+      CHECK(gone.size() == 1 && gone[0].cumQty == qty(5));
+      // Nobody on the other side was at fault.
+      CHECK(v.cancels(1).empty() && v.cancels(2).empty() && v.cancels(3).empty());
+    }
+  }
+  {  // A maker its limit forbids to trade is out of the split, and the others
+     // share the whole of the aggressor.
+    Perp<Book> v(mk, MatchPolicy::ProRata);
+    v.restDeadReduceOnly(1, 100, 4, 2);
+    v.eng.submit(limit(2, Side::SELL, 100, 6, 3));
+    v.cap.ev.clear();
+    v.eng.submit(limit(50, Side::BUY, 100, 6, 1));
+    CHECK(v.cap.forMaker(1).isZero());
+    CHECK(v.cap.forMaker(2) == qty(6));
+    CHECK(v.eng.book().find(1) != nullptr);  // the sweep ended before it was alone
+  }
+  {  // Alone on its level it would stop every sweep behind it. It is canceled
+     // for the limit's own reason and the sweep goes on.
+    Perp<Book> v(mk, MatchPolicy::ProRata);
+    v.restDeadReduceOnly(1, 100, 4, 2);
+    v.eng.submit(limit(2, Side::SELL, 100, 6, 3));
+    v.eng.submit(limit(3, Side::SELL, 101, 5, 3));
+    v.cap.ev.clear();
+    v.eng.submit(limit(50, Side::BUY, 101, 9, 1));
+    CHECK(v.cap.forMaker(1).isZero());
+    CHECK(v.cap.forMaker(2) == qty(6));
+    CHECK(v.cap.forMaker(3) == qty(3));
+    const auto gone = v.cancels(1);
+    CHECK(gone.size() == 1);
+    CHECK(gone.size() == 1 && gone[0].reason == CancelReason::ReduceOnlyNotReducing);
+    CHECK(gone.size() == 1 && gone[0].leavesQty == qty(4));
+    CHECK(gone.size() == 1 && gone[0].account == 2);
+    CHECK(v.eng.book().find(1) == nullptr);
+    CHECK(!v.crossed());
+  }
+  {  // The same behind a fill-or-kill: the plan leaves the dead order out, the
+     // sweep meets it, and the promise is kept in full.
+    Perp<Book> v(mk, MatchPolicy::ProRata);
+    v.restDeadReduceOnly(1, 100, 4, 2);
+    v.eng.submit(limit(3, Side::SELL, 101, 5, 3));
+    v.cap.ev.clear();
+    NewOrder fok = limit(50, Side::BUY, 101, 5, 1);
+    fok.tif = TimeInForce::FOK;
+    v.eng.submit(fok);
+    CHECK(v.cap.forMaker(3) == qty(5));
+    CHECK(v.eng.book().find(1) == nullptr);
+  }
+}
+
 }  // namespace
+
+TEST(Prorata, PositionLimitSuite)
+{
+  g_checks = 0;
+  g_failures = 0;
+  limits<MatchingBook>([]
+                       { return MatchingBook{}; }, "map-reference");
+  limits<LadderBook>([]
+                     { return LadderBook{lc()}; }, "ladder-o1");
+  std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
+  EXPECT_EQ(g_failures, 0);
+}
 
 TEST(Prorata, EngineSuite)
 {

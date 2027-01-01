@@ -159,7 +159,7 @@ class MarketDataPublisher
     }
     else if (const auto* x = std::get_if<OrderCanceled>(&e))
     {
-      onCanceled(*x);
+      onGone(x->id);
     }
     else if (const auto* x = std::get_if<OrderModified>(&e))
     {
@@ -186,7 +186,13 @@ class MarketDataPublisher
     // rebuild at the tail) or OrderAccepted (taker residual rests), which the
     // handlers above apply -- so after any hold/accept/reject sequence the
     // published depth equals the matching book.
-    // OrderRejected: no market impact
+    else if (const auto* x = std::get_if<OrderRejected>(&e))
+    {
+      if (x->wasReplace)
+      {
+        onGone(x->id);  // refused as it re-entered. Any other reject never reached the book
+      }
+    }
   }
 
   // lrvx NLevelOrderBook: bestBid/bestAsk, bidAtPrice/askAtPrice, consumeAsks/
@@ -419,7 +425,11 @@ class MarketDataPublisher
     // an iceberg's hidden reserve leaks onto the public feed and a partial peak
     // fill (leavesQty > displayed) would fail to reduce depth / underflow the
     // level. r.leaves tracks the shown size; drive it from displayLeaves.
-    const Quantity shownAfter = x.displayLeaves;
+    // An amended order that trades on its way back in still stands here at its old
+    // price until OrderModified moves it, and its report as the aggressor counts
+    // everything it has left. A fill shows no more of an order than was shown.
+    const Quantity shownAfter =
+        x.aggressor && r.leaves < x.displayLeaves ? r.leaves : x.displayLeaves;
     const int64_t levelDelta = shownAfter.raw() - r.leaves.raw();
     if (levelDelta != 0)
     {
@@ -433,9 +443,9 @@ class MarketDataPublisher
     }
   }
 
-  void onCanceled(const OrderCanceled& c)
+  void onGone(OrderId id)
   {
-    auto it = orders_.find(c.id);
+    auto it = orders_.find(id);
     if (it == orders_.end())
     {
       return;  // pending stop / unknown
@@ -443,7 +453,7 @@ class MarketDataPublisher
     const Resting r = it->second;
     applyLevel(r.side, r.price, atPrice(r.side, r.price) - r.leaves);
     orders_.erase(it);
-    emit(MdMessage{MdType::Cancel, 0, r.symbol, c.id, r.side, r.price, r.leaves, 0});
+    emit(MdMessage{MdType::Cancel, 0, r.symbol, id, r.side, r.price, r.leaves, 0});
   }
 
   void onModified(const OrderModified& m)
@@ -456,9 +466,9 @@ class MarketDataPublisher
     Resting& r = it->second;
     applyLevel(r.side, r.price, atPrice(r.side, r.price) - r.leaves);  // remove old
     r.price = m.price;
-    r.leaves = m.leavesQty;
-    applyLevel(r.side, r.price, atPrice(r.side, r.price) + m.leavesQty);  // add new
-    emit(MdMessage{MdType::Replace, 0, r.symbol, m.id, r.side, m.price, m.leavesQty, 0});
+    r.leaves = m.displayLeaves;
+    applyLevel(r.side, r.price, atPrice(r.side, r.price) + m.displayLeaves);  // add new
+    emit(MdMessage{MdType::Replace, 0, r.symbol, m.id, r.side, m.price, m.displayLeaves, 0});
   }
 
   void onTriggered(const OrderTriggered& t)

@@ -58,6 +58,7 @@
 #include "lrvx-venue/session_registry.h"
 #include "lrvx-venue/shard_events.h"
 #include "lrvx-venue/socket_acceptor.h"
+#include "lrvx-venue/symbol_scales.h"
 #include "lrvx-venue/tcp_gateway.h"
 
 // FIX initiator

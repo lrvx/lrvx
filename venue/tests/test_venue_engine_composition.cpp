@@ -54,6 +54,7 @@ constexpr SymbolId SYM = 7;
 constexpr AssetId BASE = 1;
 constexpr AssetId QUOTE = 2;
 constexpr uint64_t VENUE_ACCT = 999;
+constexpr uint64_t ACCT = 7;
 
 Price px(double v) { return Price::fromDouble(v); }
 Quantity qty(double v) { return Quantity::fromDouble(v); }
@@ -266,8 +267,8 @@ TEST(VenueEngineOco, MembershipIsKeptInBothDirections)
   EXPECT_TRUE(o.empty());
   EXPECT_EQ(o.groupOf(1), 0U);
 
-  o.link(1, 42);
-  o.link(2, 42);
+  o.link(1, ACCT, 42);
+  o.link(2, ACCT, 42);
   EXPECT_FALSE(o.empty());
   EXPECT_EQ(o.groupOf(1), 42U);
   EXPECT_EQ(o.groupOf(2), 42U);
@@ -284,7 +285,7 @@ TEST(VenueEngineOco, UnlinkingSomethingUngroupedIsANoOp)
 {
   OcoBook o;
   o.unlink(1);  // nothing linked at all
-  o.link(1, 42);
+  o.link(1, ACCT, 42);
   o.unlink(1);
   o.unlink(1);  // and again, after it already left
   EXPECT_TRUE(o.empty());
@@ -296,11 +297,11 @@ TEST(VenueEngineOco, UnlinkingSomethingUngroupedIsANoOp)
 TEST(VenueEngineOco, ADepartedLegCannotCancelAReusedId)
 {
   OcoBook o;
-  o.link(10, 1);
-  o.link(11, 1);
+  o.link(10, ACCT, 1);
+  o.link(11, ACCT, 1);
   o.unlink(10);  // id 10 leaves the venue
 
-  o.link(10, 2);  // id 10 is reused, by a different group
+  o.link(10, ACCT, 2);  // id 10 is reused, by a different group
 
   std::vector<OrderId> losers;
   o.noteFill(11, 0);  // group 1 is decided by its other member
@@ -313,9 +314,9 @@ TEST(VenueEngineOco, TheWinnerSurvivesAndTheSiblingsComeOutIdSorted)
 {
   OcoBook o;
   // Linked out of order on purpose: the verdict must not depend on it.
-  o.link(30, 1);
-  o.link(10, 1);
-  o.link(20, 1);
+  o.link(30, ACCT, 1);
+  o.link(10, ACCT, 1);
+  o.link(20, ACCT, 1);
 
   EXPECT_TRUE(o.nothingPending());
   o.noteFill(20, 0);  // id 20 filled as the maker
@@ -331,10 +332,10 @@ TEST(VenueEngineOco, TheWinnerSurvivesAndTheSiblingsComeOutIdSorted)
 TEST(VenueEngineOco, EitherSideOfAPrintWinsItsOwnGroup)
 {
   OcoBook o;
-  o.link(1, 100);
-  o.link(2, 100);
-  o.link(3, 200);
-  o.link(4, 200);
+  o.link(1, ACCT, 100);
+  o.link(2, ACCT, 100);
+  o.link(3, ACCT, 200);
+  o.link(4, ACCT, 200);
 
   o.noteFill(/*maker=*/1, /*taker=*/3);
 
@@ -347,9 +348,9 @@ TEST(VenueEngineOco, EitherSideOfAPrintWinsItsOwnGroup)
 TEST(VenueEngineOco, AGroupDecidedTwiceInOneSubmitResolvesOnce)
 {
   OcoBook o;
-  o.link(1, 100);
-  o.link(2, 100);
-  o.link(3, 100);
+  o.link(1, ACCT, 100);
+  o.link(2, ACCT, 100);
+  o.link(3, ACCT, 100);
 
   o.noteFill(1, 2);  // both legs of the same group printed against each other
 
@@ -360,11 +361,35 @@ TEST(VenueEngineOco, AGroupDecidedTwiceInOneSubmitResolvesOnce)
   EXPECT_EQ(losers, (std::vector<OrderId>{2, 3}));
 }
 
+// The group number is the submitter's own. Two accounts that chose the same
+// one have two groups, and a fill in either leaves the other alone.
+TEST(VenueEngineOco, TheSameNumberOnAnotherAccountIsAnotherGroup)
+{
+  OcoBook o;
+  o.link(1, ACCT, 100);
+  o.link(2, ACCT + 1, 100);
+  o.link(3, ACCT, 100);
+  o.link(4, ACCT + 1, 100);
+  EXPECT_EQ(o.groupOf(1), 100U);
+  EXPECT_EQ(o.groupOf(2), 100U);
+
+  o.noteFill(1, 0);
+  std::vector<OrderId> losers;
+  o.drainLosers(losers);
+  EXPECT_EQ(losers, (std::vector<OrderId>{3}));
+  EXPECT_EQ(o.groupOf(4), 100U);
+
+  o.noteFill(4, 0);
+  o.drainLosers(losers);
+  EXPECT_EQ(losers, (std::vector<OrderId>{2}));
+  EXPECT_TRUE(o.empty());
+}
+
 TEST(VenueEngineOco, DrainingClearsTheCallersBuffer)
 {
   OcoBook o;
-  o.link(1, 5);
-  o.link(2, 5);
+  o.link(1, ACCT, 5);
+  o.link(2, ACCT, 5);
   o.noteFill(1, 0);
 
   std::vector<OrderId> losers{777};  // stale content from a previous sweep

@@ -143,18 +143,20 @@ A single signal can carry several symbol ids because cross-symbol decisions are 
 | 0  | 8 | `run_ts_ns` | Wall-clock when the event was emitted. |
 | 8  | 8 | `feed_ts_ns` | Triggering tape event timestamp; `0` if not applicable. |
 | 16 | 8 | `order_id` | Numeric order id from the executor's registry. |
-| 24 | 8 | `parent_signal_id` | The 64-bit id of the signal that produced this event; `0` if unrooted. The capture listener (`TraceExecutionListener`) writes the order's id here, which is the id of the captured signal that asked for the order, so the two join on it. |
-| 32 | 8 | `price_raw` | Fixed-point price, scale `1e8`. `0` if not applicable. |
+| 24 | 8 | `parent_signal_id` | The 64-bit id of the signal that produced this event; `0` if unrooted. The capture listener (`TraceExecutionListener`) writes the order's id here, which is the id of the captured signal that asked for the order, so the two join on it; in a modify record it writes the id of the order that was replaced, which is the id of the modify signal. |
+| 32 | 8 | `price_raw` | Fixed-point price, scale `1e8`. `0` if not applicable. The order's limit price, except in a modify record: there it is the price the modify moved, the trigger of a stop, take-profit at market or trailing stop, the limit of any other order. |
 | 40 | 8 | `qty_raw` | Fixed-point quantity, scale `1e8`. |
 | 48 | 4 | `symbol_id` | |
 | 52 | 1 | `event_kind` | `1` submit, `2` cancel, `3` modify, `4` ack, `5` reject, `6` expire. |
 | 53 | 1 | `side` | `0` buy, `1` sell. |
-| 54 | 1 | `order_type` | `0` market, `1` limit, `2` stop, `3` stop-limit. |
+| 54 | 1 | `order_type` | `0` market, `1` limit, `2` stop, `3` stop-limit, `4` take-profit at market, `5` take-profit limit, `6` trailing stop, `7` iceberg. These are not the codes of `lrvx.order_type_code()` and `lrvx.order_type_name()`, where `0` is a limit order and `1` a market order. |
 | 55 | 1 | `_pad0` | Zero. |
 | 56 | 4 | `reason_len` | Bytes of UTF-8 reason text in the payload (e.g. for reject). |
-| 60 | 4 | `flags` | Bit `0x01` = post-only, `0x02` = reduce-only, `0x04` = ioc. |
+| 60 | 4 | `flags` | Bit `0x01` = post-only, `0x02` = reduce-only (or closes the position), `0x04` = ioc. |
 
 Followed by `reason_len` bytes of UTF-8 reason text and padding to 8-byte alignment.
+
+`TraceExecutionListener` used to write less than this table says: `order_type` had the first two codes the other way round (`0` for a limit order, `1` for a market order), `flags` was always `0`, and a replaced order had no modify record. Nothing in a trace tells the two apart, so read `order_type` of an old trace of the listener with that in mind. The traces of reproducibility bundles always had `0` for a market order and `1` for a limit order.
 
 ### `FillRecord` (64 bytes, 8-byte aligned, no payload)
 

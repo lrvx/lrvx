@@ -15,7 +15,9 @@
   venue's own SBE order-entry schema, replacing a homegrown record that was
   misleadingly named "OUCH".
 
-  Prices and quantities are the engine's fixed-point raw values (scale 1e-8).
+  Prices and quantities are the engine's fixed-point raw values, at the
+  priceScale and qtyScale of the instrument (1e-8 unless the venue says
+  otherwise). The frames do not carry the scale.
   Enum byte fields (side, ordType, tif, stp, peg, cancel/reject reason) carry
   the engine enum's underlying uint8 value.
 

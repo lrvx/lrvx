@@ -90,6 +90,10 @@ _CONDITIONAL_ORDER_TYPES = frozenset(
 # was packed by _run_strategy_against_tape, where the strategy heard of none
 # of its fills, and its replay goes there again.
 _BACKTEST_SESSION_KEY = "backtest_session"
+# Pack recorded the flags of each order (post-only, reduce-only, ioc) in its
+# order events. A bundle without the key was packed when they were all 0, and
+# its replay records 0.
+_ORDER_FLAGS_KEY = "order_flags_recorded"
 _COMPARED_RECORDS = "signal, order event and fill records"
 _COMPARED_ALL = "signals, order events, fills"
 # The trace record fields two replays of one bundle need not agree on.
@@ -203,8 +207,25 @@ _ORDER_TYPE_CODES = {
         "tp_limit", "trailing_stop",
     ))
 }
+# OrderEventFlags of the .lrvxrun format.
+_FLAG_POST_ONLY = 0x01
+_FLAG_REDUCE_ONLY = 0x02
+_FLAG_IOC = 0x04
 # Order types whose modify moves the trigger; any other order's moves its limit.
 _MODIFY_MOVES_TRIGGER = frozenset({"stop_market", "tp_market", "trailing_stop"})
+
+
+def _order_flags(order: Any) -> int:
+    """The flags of an order event, by the rule of the C++ capture listener
+    (``traceOrderFlags``)."""
+    flags = 0
+    if order.post_only or order.time_in_force == "post_only":
+        flags |= _FLAG_POST_ONLY
+    if order.reduce_only or order.close_position:
+        flags |= _FLAG_REDUCE_ONLY
+    if order.time_in_force == "ioc":
+        flags |= _FLAG_IOC
+    return flags
 
 
 def _make_strategy(strat_cls: type, sym: int) -> Any:
@@ -241,8 +262,10 @@ class _SessionTrace:
     callback raises and carries on. The first one is kept in ``error`` and
     nothing is written after it."""
 
-    def __init__(self, recorder: Any, runner: Any, symbol: int) -> None:
+    def __init__(self, recorder: Any, runner: Any, symbol: int,
+                 record_order_flags: bool = True) -> None:
         self._rec = recorder
+        self._record_order_flags = record_order_flags
         self._runner = runner
         self._symbol = symbol
         self._fills_written = 0
@@ -337,6 +360,7 @@ class _SessionTrace:
                     symbol_id=order.symbol, event_kind=kind,
                     side=0 if order.side == "buy" else 1,
                     order_type=_ORDER_TYPE_CODES[order.order_type],
+                    flags=_order_flags(order) if self._record_order_flags else 0,
                     price_raw=round((order.price if price is None else price) * 1e8),
                     qty_raw=round(order.quantity * 1e8), reason=reason)
 
@@ -368,6 +392,7 @@ def _run_in_backtest_session(
     slippage_model: str = "none",
     slippage_params: Optional[Dict[str, float]] = None,
     lrvxrun_out: Optional[Path] = None,
+    record_order_flags: bool = True,
 ) -> Dict[str, Any]:
     """Run the strategy at ``strategy_path`` over the trades in ``tape_path``
     in a ``BacktestRunner`` session and return the summary ``pack`` records and
@@ -375,7 +400,11 @@ def _run_in_backtest_session(
     trades. ``lrvxrun_out`` is where the run's trace goes.
 
     ``tick_size`` is declared on the symbol, so order prices off it are
-    refused; ``None`` declares no tick and leaves prices unchecked."""
+    refused; ``None`` declares no tick and leaves prices unchecked.
+
+    ``record_order_flags`` writes the flags of an order into its order events;
+    False writes 0, as pack did before the manifest had
+    ``order_flags_recorded``."""
     import lrvx
     from lrvx._lrvx import OrderEventKind, TraceRecorder
     from lrvx.tape import replay_tape
@@ -403,7 +432,7 @@ def _run_in_backtest_session(
             strategy_hash=_sha256_file(strategy_path)[:16],
             run_started_ns=time.time_ns(),
         )
-    trace = _SessionTrace(rec, runner, sym)
+    trace = _SessionTrace(rec, runner, sym, record_order_flags)
     counts = {"cancel_count": 0, "modify_count": 0, "reject_count": 0}
 
     class Listener(lrvx.ExecutionListener):
@@ -869,6 +898,7 @@ def _write_bundle(
         _CANCELS_MODIFIES_KEY: True,
         _TRIGGERS_RECORDED_KEY: True,
         _BACKTEST_SESSION_KEY: True,
+        _ORDER_FLAGS_KEY: True,
         "slippage_model": slippage_model,
         "slippage_params": slippage_params,
     }
@@ -1163,7 +1193,9 @@ def replay_bundle(bundle_path: Path) -> BundleResult:
             lrvxrun_out=actual_lrvxrun,
         )
         if manifest.get(_BACKTEST_SESSION_KEY):
-            actual = _run_in_backtest_session(strat_path, tape_path, **run)
+            actual = _run_in_backtest_session(
+                strat_path, tape_path, **run,
+                record_order_flags=bool(manifest.get(_ORDER_FLAGS_KEY)))
         else:
             actual = _run_strategy_against_tape(
                 strat_path, tape_path, **run,

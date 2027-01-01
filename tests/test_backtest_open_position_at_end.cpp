@@ -886,6 +886,30 @@ TEST(OpenPositionAtEnd, ASecondRunDoesNotKeepAnOverflowMarkItNeverReplayed)
   expectNoMarkCarriedIntoASecondRun(kBig, kBig2);
 }
 
+// A caller can feed the executor itself, as a live session does. The prices it
+// notes value what is open.
+TEST(OpenPositionAtEnd, APriceNotedByTheCallerMarksThePosition)
+{
+  for (const SymbolId sym : {kSym, kBig})
+  {
+    Probe p({sym});
+    BacktestRunner runner(makeConfig(0.0));
+    runner.setStrategy(&p);
+    runner.executor().onTrade(sym, Price::fromDouble(100.0), Quantity::fromDouble(1.0), true);
+    p.emitMarketBuy(sym, Quantity::fromDouble(1.0));
+    EXPECT_EQ(runner.result().computeStats().unrealizedPnl, 0.0);
+
+    for (const double price : {150.0, 90.0})
+    {
+      runner.noteLastPrice(sym, Price::fromDouble(price));
+      const auto open = runner.result().openPositions();
+      ASSERT_EQ(open.size(), 1u);
+      EXPECT_EQ(open[0].markPrice, Price::fromDouble(price));
+      EXPECT_NEAR(open[0].unrealizedPnl.toDouble(), price - 100.0, kEps);
+    }
+  }
+}
+
 // extractResult() moves the fills out instead of copying them; the result is
 // marked the same way result() marks it.
 TEST(OpenPositionAtEnd, ExtractResultIsMarkedLikeResult)

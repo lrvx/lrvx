@@ -78,64 +78,60 @@ inline void bindExecutionAlgos(py::module_& m)
       .def("is_done", &ExecutionAlgo::isDone);
 
   py::class_<TWAPExecutor, ExecutionAlgo>(m, "_TWAPExecutorNative")
-      .def(py::init<double, ExecSide, uint32_t, ExecOrderType, double, int64_t,
-                    uint32_t, int64_t, uint64_t, double>(),
+      .def(py::init([](double target_qty, ExecSide side, uint64_t first_order_id, double lot_size,
+                       uint32_t symbol, ExecOrderType type, double limit_price,
+                       int64_t duration_ns, uint32_t slice_count,
+                       int64_t start_time_ns)
+                    { return std::make_unique<TWAPExecutor>(target_qty, side, symbol, type,
+                                                            limit_price, duration_ns, slice_count,
+                                                            start_time_ns, first_order_id, lot_size); }),
            py::arg("target_qty"), py::arg("side"),
+           py::arg("first_order_id"), py::arg("lot_size"),
            py::arg("symbol") = 0,
            py::arg("type") = ExecOrderType::Market,
            py::arg("limit_price") = 0.0,
            py::arg("duration_ns") = 0,
            py::arg("slice_count") = 0,
-           py::arg("start_time_ns") = 0,
-           py::arg("first_order_id") = 1,
-           py::arg("lot_size") = 0.0);
+           py::arg("start_time_ns") = 0);
 
   py::class_<VWAPExecutor, ExecutionAlgo>(m, "_VWAPExecutorNative")
       .def(py::init([](double target_qty, ExecSide side,
-                       std::vector<std::pair<int64_t, double>> curve,
-                       uint32_t symbol, ExecOrderType type, double limit_price,
-                       uint64_t first_order_id, double lot_size)
+                       std::vector<std::pair<int64_t, double>> curve, uint64_t first_order_id, double lot_size,
+                       uint32_t symbol, ExecOrderType type, double limit_price)
                     { return std::make_unique<VWAPExecutor>(target_qty, side, symbol, type,
                                                             limit_price, std::move(curve),
                                                             first_order_id, lot_size); }),
            py::arg("target_qty"), py::arg("side"),
-           py::arg("volume_curve"),
+           py::arg("volume_curve"), py::arg("first_order_id"), py::arg("lot_size"),
            py::arg("symbol") = 0,
            py::arg("type") = ExecOrderType::Market,
-           py::arg("limit_price") = 0.0,
-           py::arg("first_order_id") = 1,
-           py::arg("lot_size") = 0.0);
+           py::arg("limit_price") = 0.0);
 
   py::class_<IcebergExecutor, ExecutionAlgo>(m, "_IcebergExecutorNative")
-      .def(py::init([](double target_qty, ExecSide side, double visible_qty,
-                       uint32_t symbol, ExecOrderType type, double limit_price,
-                       uint64_t first_order_id, double lot_size)
+      .def(py::init([](double target_qty, ExecSide side, double visible_qty, uint64_t first_order_id, double lot_size,
+                       uint32_t symbol, ExecOrderType type, double limit_price)
                     { return std::make_unique<IcebergExecutor>(target_qty, side, symbol, type,
                                                                limit_price, visible_qty,
                                                                first_order_id, lot_size); }),
            py::arg("target_qty"), py::arg("side"),
-           py::arg("visible_qty"),
+           py::arg("visible_qty"), py::arg("first_order_id"), py::arg("lot_size"),
            py::arg("symbol") = 0,
            py::arg("type") = ExecOrderType::Market,
-           py::arg("limit_price") = 0.0,
-           py::arg("first_order_id") = 1,
-           py::arg("lot_size") = 0.0);
+           py::arg("limit_price") = 0.0);
 
   py::class_<POVExecutor, ExecutionAlgo>(m, "_POVExecutorNative")
-      .def(py::init([](double target_qty, ExecSide side, double participation_rate,
+      .def(py::init([](double target_qty, ExecSide side, double participation_rate, uint64_t first_order_id, double lot_size,
                        uint32_t symbol, ExecOrderType type, double limit_price,
-                       double min_slice_qty, uint64_t first_order_id, double lot_size)
+                       double min_slice_qty)
                     { return std::make_unique<POVExecutor>(target_qty, side, symbol, type,
                                                            limit_price, participation_rate,
                                                            min_slice_qty, first_order_id, lot_size); }),
            py::arg("target_qty"), py::arg("side"),
-           py::arg("participation_rate"),
+           py::arg("participation_rate"), py::arg("first_order_id"), py::arg("lot_size"),
            py::arg("symbol") = 0,
            py::arg("type") = ExecOrderType::Market,
            py::arg("limit_price") = 0.0,
-           py::arg("min_slice_qty") = 0.0,
-           py::arg("first_order_id") = 1,
-           py::arg("lot_size") = 0.0);
+           py::arg("min_slice_qty") = 0.0);
 }
 
 }  // namespace lrvx

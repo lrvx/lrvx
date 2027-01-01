@@ -102,6 +102,10 @@ class CancelWatcher(lrvx.Strategy):
 - An order whose submit is not acknowledged yet can be cancelled:
   `PENDING_CANCEL` comes at once, `CANCELED` after the order's
   `ACCEPTED`.
+- An order that a replacement on its way brings under a new id can be
+  cancelled by that id: `PENDING_CANCEL` comes at once, `CANCELED` after
+  `REPLACED`. See
+  [What the replacement does](order-replace-flow.md#what-the-replacement-does).
 - For `cancelAllOrders(symbol)`, every matching order is enqueued
   separately and receives an independently sampled ack delay. Orders
   held for the open of the next bar come first, then the resting ones,

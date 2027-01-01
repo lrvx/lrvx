@@ -2,7 +2,7 @@
 
 A bracket is a single venue primitive that wraps three legs:
 
-- An **entry** order (limit or stop) that opens the position.
+- An **entry** order (market, limit or a conditional one) that opens the position.
 - A **take-profit** child that closes at a price better than entry.
 - A **stop** child that closes at a price worse than entry.
 
@@ -43,6 +43,32 @@ A complete example:
 
 In C++ the calls are `submitBracket(const BracketOrder&)` and
 `bracketStatus(bracketId)` on `lrvx::SimulatedExecutor`.
+
+## Types and prices of the legs
+
+| leg | types | price argument |
+|-----|-------|----------------|
+| entry | any [order type](../reference/python/backtest.md) but `"trailing_stop"` | `entry_price` |
+| take-profit | `"limit"`, `"iceberg"`, `"tp_market"`, `"tp_limit"` | `tp_price` |
+| stop | `"stop_market"`, `"stop_limit"` | `stop_trigger_price` |
+
+Any other type raises `ValueError`. Each leg has one price, and its type
+says what the price is:
+
+- `"limit"`: the limit price. The order rests in the book.
+- `"iceberg"`: the same. A bracket takes no visible quantity, so the order
+  rests as a limit order of the whole size.
+- `"stop_market"`, `"tp_market"`: the trigger. The order waits for a trade
+  at that price and then fills at the market.
+- `"stop_limit"`, `"tp_limit"`: the trigger and the limit price. If the
+  market jumps over a `"stop_limit"` exit, the order rests at its price and
+  the position stays open. Use `"stop_market"` for an exit that always
+  closes.
+- `"market"`: an entry fills at once, and `entry_price` is not used.
+
+In C++ a `BracketLeg` has both `price` and `triggerPrice`. Set
+`triggerPrice` on every leg of a conditional type: it is never taken from
+`price`.
 
 ## State machine
 
