@@ -590,7 +590,10 @@ void BybitOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldOrderId, const O
   }
   const Order target = state->localOrder;
   // The venue takes a trigger, a price and a size, and keeps the rest of the order.
-  const Order amended = replacementOf(target, newOrder);
+  Order amended = replacementOf(target, newOrder);
+  // A new size is what is left to fill; the venue's counts what has filled too.
+  amended.quantity = newOrder.quantity + state->filled;
+  amended.filledQuantity = state->filled;
   // The order goes on under another id, and the venue would amend it there.
   if (state->status == OrderEventStatus::REPLACED)
   {
@@ -615,9 +618,15 @@ void BybitOrderExecutorT<Policies>::sendReplaceOrder(OrderId oldOrderId, const O
     publishReplaceRejected(target, amended, offTick);
     return;
   }
-  if (const char* offLot = venue_price::offLotReason(amended, *info))
+  if (const char* offLot = venue_price::offLotReason(newOrder, *info))
   {
     publishReplaceRejected(target, amended, offLot);
+    return;
+  }
+  // Nothing left to fill would end a partly filled order.
+  if (newOrder.quantity <= Quantity{})
+  {
+    publishReplaceRejected(target, amended, "order size is not positive");
     return;
   }
 

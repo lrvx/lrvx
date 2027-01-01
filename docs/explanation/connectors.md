@@ -41,10 +41,14 @@ A rejected order publishes `OrderEventStatus::REJECTED` on the venue's `OrderExe
 | | Bybit | Bitget | Hyperliquid |
 |---|---|---|---|
 | At the venue | the order itself gets the new price and size | the order is cancelled, and a new one is placed | the order is cancelled, and a new one is placed |
-| A new size of 2 when 0.3 is filled | 1.7 more can fill | 2 more can fill, as in the simulator | 2 more can fill, as in the simulator |
+| A new size of 2 when 0.3 is filled | 2 more can fill; the venue is sent 2.3, its size of an order counts the fills | 2 more can fill | 2 more can fill |
 | Place in the queue | the venue decides | that of a new order | that of a new order |
 | A second change before the first is answered | sent | sent | `REPLACE_REJECTED`, nothing is sent |
 | A stop or a take-profit | its trigger, limit and size can change | not supported, see the [known gaps](#known-gaps-in-order-handling) | `REPLACE_REJECTED`: cancel it and submit a new one |
+
+The new size is what is left to fill, as in the simulator and in `CcxtBroker`. In the `newOrder` of `REPLACED` that is `quantity - filledQuantity`: 2.3 - 0.3 on Bybit, where the order goes on with its fills, 2 - 0 on the other two, where it is a new one. A size that is not positive is refused: cancel the order instead.
+
+On Bybit a fill can come while the change is on its way. It counts toward the new size, as in the [simulator](../how-to/order-replace-flow.md): if the order of the example trades 0.2 more before the venue has the change, 1.8 is left of the 2. The order never fills more than was asked for.
 
 A stop-market or take-profit-market order on Bybit is sent its trigger with every change. A stop-limit or take-profit-limit is sent one only when `replaceOrder` asks for another trigger: after the order has triggered, the venue refuses a trigger that the market has passed. If another order takes the new id while the amend is on its way, the order changes under its old id, which `newOrder` of `REPLACED` then has.
 
@@ -57,7 +61,7 @@ The strategy hears the same on all three:
 
 When an answer of Bitget or Hyperliquid is lost, the executor asks the venue about the new order, and the outcome is published once it is known. On Bybit an order can be over by the time the amend is answered: `REPLACE_REJECTED` follows its end.
 
-Give the Bybit or Bitget connector the tracker of the executor with `setOrderTracker()`. Without it the private stream publishes what the venue says as it is: the end of an order that Bitget replaced comes as `CANCELED`. On Hyperliquid the user stream needs the tracker and the [ledger](#hyperliquid-fills-one-execution-two-reports) of the executor.
+Give the Bybit or Bitget connector the tracker of the executor with `setOrderTracker()`. Without it the private stream publishes what the venue says as it is: the end of an order that Bitget replaced comes as `CANCELED`. The Bybit executor does not know of any fill then, and sends a new size as the size of the whole order: 1.7 is left to fill in the example, not 2. On Hyperliquid the user stream needs the tracker and the [ledger](#hyperliquid-fills-one-execution-two-reports) of the executor.
 
 ### Known gaps in order handling
 

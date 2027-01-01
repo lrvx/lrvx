@@ -117,6 +117,17 @@ struct Changing : Rig<typename Stream::Route>
     return this->posts(Route::kReplacePath).back().field("newClientOid").value_or("1");
   }
 
+  std::string sentSize() const
+  {
+    return this->posts(Route::kReplacePath).back().field("qty").value_or("");
+  }
+
+  Quantity left() const
+  {
+    const auto state = this->tracker.get(newId);
+    return state ? state->localOrder.quantity - state->filled : Quantity{};
+  }
+
   void send(const Frames& frames)
   {
     for (const std::string& frame : frames)
@@ -205,7 +216,8 @@ TYPED_TEST(ReplaceEvents, AnAcceptedChangeIsPublishedOnce)
     const OrderEvent ev = r.last(Status::REPLACED);
     EXPECT_EQ(ev.order.quantity, Quantity::fromDouble(1));
     EXPECT_EQ(ev.order.filledQuantity, Quantity::fromDouble(0.3));
-    EXPECT_EQ(ev.newOrder.quantity, Quantity::fromDouble(2));
+    // 2 more can fill. The amended order keeps the 0.3 it has, another one starts anew.
+    EXPECT_EQ(ev.newOrder.quantity, Quantity::fromDouble(r.kIsAmend ? 2.3 : 2));
     EXPECT_EQ(ev.newOrder.filledQuantity, Quantity::fromDouble(r.kIsAmend ? 0.3 : 0));
   }
 }
@@ -221,8 +233,9 @@ TYPED_TEST(ReplaceEvents, ARefusedChangeLeavesTheOrderAlone)
     r.fillOld(0.1, 0.4);
 
     EXPECT_EQ(r.news(), (Frames{"REPLACE_REJECTED 1", "PARTIALLY_FILLED 1 +0.1"}));
-    EXPECT_NE(r.last(Status::REPLACE_REJECTED).rejectReason.find(TypeParam::Route::kRefusalText),
-              std::string::npos);
+    const OrderEvent ev = r.last(Status::REPLACE_REJECTED);
+    EXPECT_NE(ev.rejectReason.find(TypeParam::Route::kRefusalText), std::string::npos);
+    EXPECT_EQ(ev.newOrder.quantity - ev.newOrder.filledQuantity, Quantity::fromDouble(2));
     EXPECT_TRUE(r.tracker.isActive(1));
     EXPECT_EQ(r.tracker.activeOrderCount(), 1u);
   }
@@ -319,9 +332,98 @@ TEST(ReplaceEventsBybit, TheOrderIsReportedUnderTheIdItHasNow)
   OnBybit r(2);
   r.accept();
   r.send({BybitStream::orderFrame("EX-1", "1", "PartiallyFilled", "0.5"),
-          BybitStream::orderFrame("EX-1", "1", "Filled", "2")});
+          BybitStream::orderFrame("EX-1", "1", "Filled", "2.3")});
 
-  EXPECT_EQ(r.news(), (Frames{"REPLACED 1>2", "PARTIALLY_FILLED 2 +0.2", "FILLED 2 +1.5"}));
+  EXPECT_EQ(r.news(), (Frames{"REPLACED 1>2", "PARTIALLY_FILLED 2 +0.2", "FILLED 2 +1.8"}));
+}
+
+// The venue's size of an order counts what has filled, a strategy's is what is
+// left to fill.
+TEST(ReplaceEventsBybit, TheNewSizeIsWhatIsLeftToFill)
+{
+  OnBybit r(1);
+  EXPECT_EQ(r.sentSize(), "2.300000");
+  r.accept();
+  EXPECT_EQ(r.left(), Quantity::fromDouble(2));
+
+  r.fillOld(0.5, 0.8);
+  r.replace(1, 1);
+
+  EXPECT_EQ(r.sentSize(), "1.800000");
+  r.accept();
+  EXPECT_EQ(r.left(), Quantity::fromDouble(1));
+}
+
+// A fill that the request did not count yet is a part of the new size.
+TEST(ReplaceEventsBybit, AFillDuringTheChangeCountsTowardTheNewSize)
+{
+  OnBybit r(1);
+  r.fillOld(0.2, 0.5);
+  r.accept();
+
+  EXPECT_EQ(r.news(), (Frames{"PARTIALLY_FILLED 1 +0.2", "REPLACED 1>1"}));
+  const OrderEvent ev = r.last(Status::REPLACED);
+  EXPECT_EQ(ev.newOrder.quantity, Quantity::fromDouble(2.3));
+  EXPECT_EQ(ev.newOrder.filledQuantity, Quantity::fromDouble(0.5));
+  EXPECT_EQ(r.left(), Quantity::fromDouble(1.8));
+
+  r.send({BybitStream::orderFrame("EX-1", "1", "Filled", "2.3")});
+  EXPECT_EQ(r.news(), Frames{"FILLED 1 +1.8"});
+  EXPECT_EQ(r.tracker.activeOrderCount(), 0u);
+}
+
+// No stream reports to the tracker: what has filled is not known here, and the
+// order can come out smaller than asked for, never larger.
+TEST(ReplaceEventsBybit, WithoutTheStreamTheSizeIsSentAsGiven)
+{
+  Rig<OnBybit::Route> r;
+  PrivateStream<BybitStream> stream{r.registry, r.bus, nullptr};
+  r.ex->submitOrder(r.order(1));
+  stream.send(BybitStream::orderFrame("EX-1", "1", "PartiallyFilled", "0.3"));
+  Order changed = r.order(1);
+  changed.quantity = Quantity::fromDouble(2);
+
+  r.ex->replaceOrder(1, changed);
+
+  EXPECT_EQ(r.posts(OnBybit::Route::kReplacePath).back().field("qty"),
+            std::optional<std::string>("2.000000"));
+  r.drain();
+  EXPECT_EQ(r.eventsOf(1).back().status, Status::REPLACED);
+  EXPECT_EQ(r.eventsOf(1).back().newOrder.quantity, Quantity::fromDouble(2));
+}
+
+TEST(ReplaceEventsBybit, ASizeThatLeavesNothingToFillIsNotSent)
+{
+  OnBybit r(1);
+  r.accept();
+  r.news();
+  for (const double size : {0.0, -0.1})
+  {
+    SCOPED_TRACE(size);
+    r.replace(1, size);
+    EXPECT_EQ(r.news(), Frames{"REPLACE_REJECTED 1"});
+    EXPECT_EQ(r.last(Status::REPLACE_REJECTED).rejectReason, "order size is not positive");
+    EXPECT_EQ(r.posts(OnBybit::Route::kReplacePath).size(), 1u);
+    EXPECT_EQ(r.left(), Quantity::fromDouble(2));
+  }
+}
+
+// The lot can be one the caller declared, coarser than the venue's step.
+TEST(ReplaceEventsBybit, TheLotIsCheckedOnTheSizeAskedFor)
+{
+  OnBybit r(1);
+  r.accept();
+  r.registry.applyVenueLot(r.sym, Quantity::fromDouble(0.5));
+  r.news();
+
+  r.replace(1, 1.5);
+  EXPECT_EQ(r.sentSize(), "1.800000");
+  r.accept();
+  EXPECT_EQ(r.news(), Frames{"REPLACED 1>1"});
+
+  r.replace(1, 1.2);
+  EXPECT_EQ(r.news(), Frames{"REPLACE_REJECTED 1"});
+  EXPECT_EQ(r.last(Status::REPLACE_REJECTED).rejectReason, kRejectQuantityOffLot);
 }
 
 TEST(ReplaceEventsBybit, AnOrderThatIsOverBeforeTheAnswerIsNotReplaced)
