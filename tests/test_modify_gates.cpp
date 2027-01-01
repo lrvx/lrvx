@@ -3166,6 +3166,52 @@ TEST_P(ModifyWhileARequestWaits, AReplacementNotAcknowledgedYetIsWhatTheNextIsJu
   run(4);
 }
 
+TEST_P(ModifyWhileARequestWaits, AReplacementBeingAcceptedIsWhatTheNextIsJudgedAgainst)
+{
+  struct OnAccepted : lrvx::IOrderExecutionListener
+  {
+    OnAccepted() : IOrderExecutionListener(78) {}
+    std::function<void(OrderId)> then;
+    void onOrderReplaceAccepted(const Order& old, const Order&) override { then(old.id); }
+  } onAccepted;
+  runner.addExecutionListener(&onAccepted);
+  sim().setReplaceAckLatency(kMs / 2, 0);
+  OrderId limit = 0;
+  OrderId stop = 0;
+  size_t accepted = 0;
+  onAccepted.then = [&](OrderId id)
+  {
+    ++accepted;
+    if (id == limit)
+    {
+      expectRefused(limit, OrderType::LIMIT, 110, 3);
+      expectRefused(limit, OrderType::LIMIT, 109, 2);
+      return;
+    }
+    EXPECT_EQ(id, stop);
+    expectRefused(stop, OrderType::STOP_MARKET, 90, 2);
+    expectRefused(stop, OrderType::STOP_MARKET, 91, 3);
+  };
+  strategy->script = [&](size_t trade)
+  {
+    if (trade == 0)
+    {
+      validator.most = 100;
+      limit = sellLimit(110, 3);
+      stop = sellStop(90, 3);
+      expectPassed(limit, 109, 1, true);
+      expectPassed(stop, 91, 2, true);
+    }
+    else if (trade == 2)
+    {
+      EXPECT_EQ(accepted, 2u);
+      expectWorking(limit, OrderType::LIMIT, 109, 1);
+      expectWorking(stop, OrderType::STOP_MARKET, 91, 2);
+    }
+  };
+  run(3);
+}
+
 // A trailing stop is the one order whose price a Modify can leave alone, with
 // a price of 0.
 TEST_P(ModifyWhileARequestWaits, ATriggerLeftAloneIsTheOneAskedForBefore)

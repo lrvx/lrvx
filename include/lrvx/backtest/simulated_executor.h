@@ -436,12 +436,13 @@ class SimulatedExecutor : public IOrderExecutor
   // live. The pointer is good until the next call that changes the order set.
   const Order* findOrder(OrderId orderId) const;
   // The order as the requests already given to the executor leave it. Differs
-  // from findOrder() while a submit or a replace waits for the venue: for the
-  // end of an outage, or for its ack latency. filledQuantity then counts what
-  // filled since the replacement was asked for. A cancel that waits does not
-  // count, the order can still be replaced until it lands. A trailing stop
-  // carries the trigger it has now, after it trailed, unless a replacement of
-  // it waits. nullopt for an id that is neither live nor on its way in.
+  // from findOrder() while a submit or a replace waits for the venue, for the
+  // end of an outage or for its ack latency, and in the callback of
+  // REPLACE_ACCEPTED. filledQuantity then counts what filled since the
+  // replacement was asked for. A cancel that waits does not count, the order
+  // can still be replaced until it lands. A trailing stop carries the trigger
+  // it has now, after it trailed, unless a replacement of it waits. nullopt for
+  // an id that is neither live nor on its way in.
   std::optional<Order> orderAsRequested(OrderId orderId) const;
 
   // Top-of-book accessors. Return 0 when the side is empty.

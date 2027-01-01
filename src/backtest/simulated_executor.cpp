@@ -4168,17 +4168,31 @@ std::optional<Order> SimulatedExecutor::orderAsRequested(OrderId orderId) const
     return std::nullopt;
   }
   Quantity filled = latest->filledQuantity;
-  // The replacement whose ack comes last is the one that stays. One that asks
-  // for this id in place of another order's says nothing about this order.
+  // One that asks for this id in place of another order's says nothing about
+  // this order.
+  const auto keepsId = [&](const PendingReplace& replace)
+  { return replace.isAbout(orderId) && replace.newOrder.id == orderId; };
+  const auto leavesIt = [&](const PendingReplace& replace)
+  {
+    latest = &replace.newOrder;
+    filled = replace.filledSince;
+  };
+  // The one that is being accepted comes before all that wait.
+  for (const PendingReplace* accepted : _acceptedReplaces)
+  {
+    if (keepsId(*accepted))
+    {
+      leavesIt(*accepted);
+    }
+  }
+  // The replacement whose ack comes last is the one that stays.
   std::pair<int64_t, uint64_t> lastAck{std::numeric_limits<int64_t>::min(), 0};
   for (const PendingReplace& pending : _pendingReplaces)
   {
-    if (pending.isAbout(orderId) && pending.newOrder.id == orderId &&
-        std::pair{pending.ackAtNs, pending.seq} >= lastAck)
+    if (keepsId(pending) && std::pair{pending.ackAtNs, pending.seq} >= lastAck)
     {
       lastAck = {pending.ackAtNs, pending.seq};
-      latest = &pending.newOrder;
-      filled = pending.filledSince;
+      leavesIt(pending);
     }
   }
   Order held;

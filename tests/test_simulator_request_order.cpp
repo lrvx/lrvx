@@ -2094,6 +2094,59 @@ TEST(SimulatorRequestOrder, AnOrderIsAskedForAsItsOwnReplacementsLeaveIt)
   EXPECT_EQ(asked->price, Price::fromDouble(92.0));
 }
 
+TEST(SimulatorRequestOrder, AnOrderIsAskedForInTheAcceptanceCallbackAsItsReplacementLeavesIt)
+{
+  for (const bool another : {false, true})
+  {
+    SCOPED_TRACE(another ? "another one waits" : "the only one");
+    Simulator sim;
+    restTenAt100(sim, QueueModel::TOB);
+    sim.exec.setReplaceAckLatency(50, 0);
+    sim.at(5).trade(100.0, 3.0, Side::SELL);
+    sim.exec.replaceOrder(1, limit(1, Side::BUY, 6.0, 99.0));
+    sim.at(10).trade(100.0, 2.0, Side::SELL);
+    if (another)
+    {
+      sim.exec.replaceOrder(1, limit(1, Side::BUY, 8.0, 98.0));
+    }
+    const auto expectOrder = [&](double qty, double filled, double price)
+    {
+      const std::optional<Order> now = sim.exec.orderAsRequested(1);
+      ASSERT_TRUE(now.has_value());
+      EXPECT_DOUBLE_EQ(now->quantity.toDouble(), qty);
+      EXPECT_DOUBLE_EQ(now->filledQuantity.toDouble(), filled);
+      EXPECT_DOUBLE_EQ(now->price.toDouble(), price);
+    };
+    size_t accepted = 0;
+    sim.on("REPLACE_ACCEPTED 1->1", [&]
+           {
+             ++accepted;
+             another ? expectOrder(8.0, 0.0, 98.0) : expectOrder(6.0, 2.0, 99.0); });
+    tick(sim.at(55));
+    EXPECT_EQ(accepted, 1u);
+  }
+}
+
+// What goes on under another id says nothing about this one.
+TEST(SimulatorRequestOrder, TheAcceptanceOfAReplacementUnderANewIdLeavesTheOldOrderAsItWas)
+{
+  Simulator sim;
+  setLatencies(sim, 0, 0, 50);
+  sim.book(100.0, 101.0);
+  sim.exec.submitOrder(limit(1, Side::BUY, 1.0, 95.0));
+  sim.exec.replaceOrder(1, limit(2, Side::BUY, 2.0, 94.0));
+  size_t accepted = 0;
+  sim.on("REPLACE_ACCEPTED 1->2", [&]
+         {
+           ++accepted;
+           const std::optional<Order> now = sim.exec.orderAsRequested(1);
+           ASSERT_TRUE(now.has_value());
+           EXPECT_DOUBLE_EQ(now->price.toDouble(), 95.0);
+           EXPECT_FALSE(sim.exec.orderAsRequested(2)); });
+  sim.at(50).book(100.0, 101.0);
+  EXPECT_EQ(accepted, 1u);
+}
+
 TEST(SimulatorRequestOrder, AReplacementOfTheNewIdFromTheAcceptanceReachesItsOrder)
 {
   for (const auto& kind : workingOrderKinds())
