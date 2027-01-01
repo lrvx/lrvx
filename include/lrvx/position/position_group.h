@@ -10,6 +10,7 @@
 #pragma once
 
 #include "lrvx/common.h"
+#include "lrvx/position/average_cost.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -30,6 +31,7 @@ struct IndividualPosition
   SymbolId symbol{};
   Side side{};
   Price entryPrice{};
+  int64_t entryRest{0};  // what the rounding of entryPrice leaves out (detail::AverageCost)
   Quantity quantity{};
   Price realizedPnl{};
   bool closed{false};
@@ -125,13 +127,7 @@ class PositionGroupTracker
     {
       return;
     }
-    Price priceDiff = exitPrice - pos.entryPrice;
-    Volume pnl = pos.quantity * priceDiff;
-    int64_t pnlRaw = static_cast<int64_t>(static_cast<double>(pnl.raw()) * pos.contractMultiplier);
-    if (pos.side == Side::SELL)
-    {
-      pnlRaw = -pnlRaw;
-    }
+    const int64_t pnlRaw = takePnl(pos, pos.quantity, exitPrice);
     pos.realizedPnl = Price::fromRaw(pos.realizedPnl.raw() + pnlRaw);
     _symbolRealizedPnl[pos.symbol] += pnlRaw;
     int64_t signedQty = (pos.side == Side::SELL) ? -pos.quantity.raw() : pos.quantity.raw();
@@ -150,13 +146,7 @@ class PositionGroupTracker
     auto& pos = it->second;
     int64_t closeRaw = std::min(closeQty.raw(), pos.quantity.raw());
 
-    Price priceDiff = exitPrice - pos.entryPrice;
-    Volume pnl = Quantity::fromRaw(closeRaw) * priceDiff;
-    int64_t pnlRaw = static_cast<int64_t>(static_cast<double>(pnl.raw()) * pos.contractMultiplier);
-    if (pos.side == Side::SELL)
-    {
-      pnlRaw = -pnlRaw;
-    }
+    const int64_t pnlRaw = takePnl(pos, Quantity::fromRaw(closeRaw), exitPrice);
     pos.realizedPnl = Price::fromRaw(pos.realizedPnl.raw() + pnlRaw);
     _symbolRealizedPnl[pos.symbol] += pnlRaw;
     int64_t signedClose = (pos.side == Side::SELL) ? -closeRaw : closeRaw;
@@ -323,13 +313,7 @@ class PositionGroupTracker
         continue;
       }
       const auto& pos = pit->second;
-      Price diff = currentPrice - pos.entryPrice;
-      Volume posPnl = pos.quantity * diff;
-      if (pos.side == Side::SELL)
-      {
-        posPnl = Volume::fromRaw(-posPnl.raw());
-      }
-      pnl += posPnl.raw();
+      pnl += entryOf(pos).pnl(pos.quantity, pos.quantity, currentPrice, pos.side != Side::SELL).raw();
     }
     for (auto subGid : it->second.subGroupIds)
     {
@@ -451,6 +435,25 @@ class PositionGroupTracker
   }
 
  private:
+  static detail::AverageCost entryOf(const IndividualPosition& pos)
+  {
+    return {pos.entryPrice, pos.entryRest};
+  }
+
+  // What closing `qty` of the position brings. The caller takes the quantity
+  // off the position.
+  static int64_t takePnl(IndividualPosition& pos, Quantity qty, Price exitPrice)
+  {
+    detail::AverageCost entry = entryOf(pos);
+    const Volume pnl = entry.pnl(pos.quantity, qty, exitPrice, pos.side != Side::SELL);
+    entry.reduce(pos.quantity, qty);
+    pos.entryRest = entry.rest;
+    // A double holds 53 bits of it, so it is asked only when it is needed.
+    return pos.contractMultiplier == 1.0
+               ? pnl.raw()
+               : static_cast<int64_t>(static_cast<double>(pnl.raw()) * pos.contractMultiplier);
+  }
+
   PositionId _nextPositionId{1};
   GroupId _nextGroupId{1};
   std::unordered_map<PositionId, IndividualPosition> _positions;

@@ -160,7 +160,10 @@ statistic, `totalFees` and `netPnl` included, and `finalCapital` equals
 
 The open position is valued separately. `unrealizedPnl` is the sum over symbols
 of `(mark - entry) * qty` for a long and `(entry - mark) * qty` for a short,
-with `entry` the average entry price and no exit fee; `finalEquity` is
+with `entry` the average entry price and no exit fee. An average is shown
+rounded down to 1e-8 and the PnL, here and in `trades()`, is counted from the
+exact one: for a large position in a cheap coin it can differ from the same
+formula on the shown price by up to 1e-8 per coin. `finalEquity` is
 `initialCapital + netPnl + unrealizedPnl`, also when no trade has closed.
 `markPrice(symbol, price)` sets the mark (the last call wins); a symbol never
 marked is valued at its last fill. `BacktestRunner` marks its result at the

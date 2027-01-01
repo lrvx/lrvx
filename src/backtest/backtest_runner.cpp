@@ -1508,7 +1508,7 @@ void BacktestRunner::bookFill(const Fill& fill)
       ++_legs;
     }
     leg->quantity = pos.quantity;
-    leg->entryPrice = pos.avgPrice;
+    leg->entryPrice = pos.average.price;
     if (!held || !pos.marked)
     {
       _account->setMark(fill.symbol, accountMark(fill.symbol));
@@ -1947,7 +1947,7 @@ std::optional<BacktestRunner::Sink> BacktestRunner::nextSink(SymbolId symbol, Pr
   const auto firstSink = [&](int64_t low, int64_t high) -> int64_t
   {
     leg.quantity = pos.quantity;
-    leg.entryPrice = pos.avgPrice;
+    leg.entryPrice = pos.average.price;
     while (low < high)
     {
       ++low;
@@ -1996,15 +1996,14 @@ std::optional<BacktestRunner::Sink> BacktestRunner::nextSink(SymbolId symbol, Pr
     const int64_t heldRaw = buys ? -pos.quantity.raw() : pos.quantity.raw();
     if (heldRaw > 0)
     {
-      _planned._equity += BacktestResult::computePnl(
-          pos.avgPrice, order.price, Quantity::fromRaw(std::min(heldRaw, quantity.raw())), !buys);
+      _planned._equity += BacktestResult::closedPnl(
+          pos, Quantity::fromRaw(std::min(heldRaw, quantity.raw())), order.price);
     }
     _planned._equity = _planned._equity -
                        _live->feeOf(order.price, quantity, /*isMaker=*/true, _clock.nowNs());
-    (buys ? BacktestResult::updatePositionLong
-          : BacktestResult::updatePositionShort)(pos, quantity, order.price, _clock.nowNs());
+    BacktestResult::updatePosition(pos, order.side, quantity, order.price, _clock.nowNs());
     leg.quantity = pos.quantity;
-    leg.entryPrice = pos.avgPrice;
+    leg.entryPrice = pos.average.price;
     if (sinksAt(number))
     {
       return sinkAt(number, true);

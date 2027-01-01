@@ -14,6 +14,7 @@
 #include "lrvx/backtest/simulated_executor.h"
 #include "lrvx/clearing/fee_schedule.h"
 #include "lrvx/common.h"
+#include "lrvx/position/average_cost.h"
 #include "lrvx/util/base/time.h"
 
 #include <array>
@@ -171,7 +172,7 @@ class BacktestResult
   struct Position
   {
     Quantity quantity{};
-    Price avgPrice{};
+    detail::AverageCost average{};
     UnixNanos entryTimeNs{0};  // set when position opens from flat
     Volume entryFeeAcc{};      // fees accumulated on opens/adds since position opened
     Price lastFillPrice{};
@@ -183,15 +184,16 @@ class BacktestResult
   static OpenPosition valueOpen(SymbolId symbol, const Position& pos);
   Volume unrealizedPnl() const;
 
-  static Volume computePnl(Price entryPrice, Price exitPrice, Quantity qty, bool isLong);
+  // What closing `qty` of the position at `exitPrice` brings.
+  static Volume closedPnl(const Position& pos, Quantity qty, Price exitPrice);
 
   // Keeps the books of a run on a venue account in this object, and copies the
   // position and the balance to the account after every fill.
   friend class BacktestRunner;
   Volume balance() const;
 
-  static void updatePositionLong(Position& pos, Quantity qty, Price price, UnixNanos timestampNs);
-  static void updatePositionShort(Position& pos, Quantity qty, Price price, UnixNanos timestampNs);
+  static void updatePosition(Position& pos, Side side, Quantity qty, Price price,
+                             UnixNanos timestampNs);
   void recordTrade(SymbolId symbol, Side side, Price entryPrice, Price exitPrice,
                    Quantity quantity, UnixNanos entryTimeNs, UnixNanos exitTimeNs,
                    Volume pnl, Volume fee);

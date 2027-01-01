@@ -779,6 +779,80 @@ TEST(BacktestRunAccount, FollowsAnOrderThatTradesInParts)
                               "3: 1 buy 1.5@49900 | 9980.04 | A 2@49900"}));
 }
 
+// Four millions of a coin for 51.34. Their average of 0.000012835 is shown as
+// 0.00001283, and the 0.02 between the two are in the balance all the same.
+TEST(BacktestRunAccount, TheBalanceCountsTheWholeCostOfACheapCoin)
+{
+  for (const bool isLong : {true, false})
+  {
+    SCOPED_TRACE(isLong ? "long" : "short");
+    const auto opens = isLong ? buys : sells;
+    const auto closes = isLong ? sells : buys;
+    std::vector<int64_t> entries;
+    Rig rig({.tick = 0.00000001});
+    rig.onFill = [&](Bot&, const std::string&)
+    {
+      for (const LeveragedPosition& p : rig.account().positions())
+      {
+        entries.push_back(p.entryPrice.raw());
+      }
+    };
+    rig.at(1, opens(1e6, A));
+    rig.at(2, opens(3e6, A));
+    rig.at(3, closes(2e6, A));
+    rig.at(4, closes(1e6, A));
+    rig.at(5, closes(1e6, A));
+
+    rig.run({trade(1, 0.00001234, A, 1e7), trade(2, 0.00001300, A, 1e7),
+             trade(3, 0.00001300, A, 1e7), trade(4, 0.00001310, A, 1e7),
+             trade(5, 0.00001310, A, 1e7)});
+
+    EXPECT_EQ(entries, (std::vector<int64_t>{1234, 1283, 1283, 1283}));
+    std::vector<int64_t> won;
+    for (const TradeRecord& closed : rig.result->trades())
+    {
+      won.push_back(closed.pnl.raw());
+    }
+    // 26.00 - 25.67, and 13.10 - 12.835 twice.
+    const int64_t sign = isLong ? 1 : -1;
+    EXPECT_EQ(won, (std::vector<int64_t>{sign * 33'000'000, sign * 26'500'000, sign * 26'500'000}));
+    // The fees are 0.04 % of 12.34, 39, 26, 13.1 and 13.1.
+    EXPECT_EQ(rig.account().equity().raw(), 1'000'000'000'000 + sign * 86'000'000 - 4'141'600);
+  }
+}
+
+// The same four millions are sold by limit orders on the way up, and the second
+// order leaves 100000 coins short.
+TEST(BacktestRunAccount, TheWholeCostOfACheapCoinSetsTheLiquidationPriceOfABar)
+{
+  Rig rig({.equity = 10.0, .tick = 0.00000001});
+  rig.at(1, buys(1e6));
+  rig.at(2, [](Bot& b)
+         {
+           b.buy(3e6);
+           b.limitSell(0.00001310, 2e6);
+           b.limitSell(0.00001320, 2.1e6); });
+
+  rig.runBars({bar(0, 1, flat(0.00001234)), bar(1, 2, flat(0.00001234)),
+               bar(2, 3, {0.00001300, 0.0002, 0.00001300, 0.0002})});
+
+  std::vector<std::pair<int64_t, int64_t>> closed;  // exit price, PnL
+  for (const TradeRecord& t : rig.result->trades())
+  {
+    closed.emplace_back(t.exitPrice.raw(), t.pnl.raw());
+  }
+  // 26.2 - 25.67 and 26.4 - 25.67. The fees are 0.04 % of 12.34 and 39, and
+  // 0.02 % of 26.2 and 27.72, which leaves a balance of 11.22868.
+  // 11.22868 + 1.32 - 100000P < 100000P x 0.004 above 0.000124986853, and a
+  // cent more in the balance would move that by ten ticks.
+  EXPECT_EQ(closed, (std::vector<std::pair<int64_t, int64_t>>{
+                        {1310, 53'000'000}, {1320, 73'000'000}, {12499, -1'117'900'000}}));
+  EXPECT_EQ(rig.stats.liquidations, 1u);
+  EXPECT_EQ(rig.legs(), "flat");
+  // 11.22868 - 11.179 - 0.04 % of 12.499
+  EXPECT_EQ(rig.account().equity().raw(), 4'468'040);
+}
+
 TEST(BacktestRunAccount, KeepsALegForEachSymbol)
 {
   Rig rig;
@@ -3964,6 +4038,73 @@ TEST(BacktestRunAccount, APositionThatALimitOrderTurnsOverIsClosedOnTheSameWay)
     EXPECT_EQ(rig.books[1], c.turned);
     EXPECT_EQ(rig.books[2], c.closed);
     expectNear(rig.stats.finalCapital, c.left);
+  }
+}
+
+// Four millions for 51.34 are turned over by limit orders. The price under water
+// of what they open depends on the 0.02 that the average of 0.00001283 leaves
+// out. 0.01 is one step of the price for a million coins.
+TEST(BacktestRunAccount, TheLiquidationPriceCountsTheWholeCostOfWhatWasTurnedOver)
+{
+  struct Case
+  {
+    const char* label;
+    Rig::Action first;
+    Rig::Action second;
+    Rig::Action turn;
+    Prices next;
+    std::vector<int64_t> won;  // in raws, the last of them by the closing
+    int64_t closedAt;
+    int64_t left;
+  };
+  const std::vector<Case> cases{
+      // 9.979464 + 0.53 - 0.00524 + 0.73 - 0.00792 = 11.226304, and
+      // 11.226304 + 13.20 - 0.01 P < 0.01 P x 0.004 above 2432.9.
+      {"a long",
+       buys(1e6),
+       buys(3e6),
+       [](Bot& b)
+       {
+         b.limitSell(0.00001310, 2e6);
+         b.limitSell(0.00001320, 3e6);
+       },
+       {0.00001300, 0.00003000, 0.00001300, 0.00003000},
+       {53'000'000, 73'000'000, -1'113'000'000},
+       2433,
+       8'657'200},
+      // 9.979464 + 3.34 - 0.0144 = 13.305064, and
+      // 13.305064 + 0.02 P - 24 < 0.02 P x 0.004 below 536.9.
+      {"a short",
+       sells(1e6),
+       sells(3e6),
+       [](Bot& b)
+       { b.limitBuy(0.00001200, 6e6); },
+       {0.00001300, 0.00001300, 0.00000400, 0.00000400},
+       {334'000'000, -1'328'000'000},
+       536,
+       2'077'600},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.label);
+    Rig rig({.equity = 10.0, .tick = 0.00000001});
+    rig.at(1, c.first);
+    rig.at(2, c.second);
+    rig.at(3, c.turn);
+
+    rig.runBars({bar(0, 1, flat(0.00001234)), bar(1, 2, flat(0.00001234)),
+                 bar(2, 3, flat(0.00001300)), bar(3, 4, c.next)});
+
+    std::vector<int64_t> won;
+    for (const TradeRecord& trade : rig.result->trades())
+    {
+      won.push_back(trade.pnl.raw());
+    }
+    EXPECT_EQ(won, c.won) << joinedLines(rig.books);
+    EXPECT_EQ(rig.stats.liquidations, 1u);
+    ASSERT_FALSE(rig.result->fills().empty());
+    EXPECT_EQ(rig.result->fills().back().price.raw(), c.closedAt);
+    EXPECT_EQ(rig.account().equity().raw(), c.left);
   }
 }
 

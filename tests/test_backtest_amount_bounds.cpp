@@ -693,7 +693,7 @@ TEST(BacktestAmountBounds, APositionIsReadableAtTheEndOfTheRange)
   ASSERT_EQ(open.size(), 1u);
   EXPECT_EQ(open[0].quantity, Quantity::fromDouble(90.0));
   EXPECT_EQ(open[0].entryPrice, Price::fromRaw(102'222'222'222'222'222));  // 9.2e10 / 90
-  EXPECT_EQ(open[0].unrealizedPnl, Volume::fromRaw(-199'999'999'999'999'980));
+  EXPECT_EQ(open[0].unrealizedPnl, Volume::fromDouble(-2.0 * BN));
 
   // Two gains that do not fit together do one by one.
   Books two(fixedFee(100'000.0));
@@ -1240,6 +1240,153 @@ TEST(BacktestAmountBounds, ThePriceMoveOfAPosition)
           }
         }
       }
+    }
+  }
+}
+
+// The way from the average to the price of a fill that adds. The value of the
+// position is small, and past 64 bits its average would be wrong.
+TEST(BacktestAmountBounds, ThePriceMoveOfAFillThatAdds)
+{
+  constexpr int64_t half = kLastUnit / 2;
+  constexpr int64_t ninety = 90 * 1'000'000'000LL * Price::Scale;
+  const Quantity held = Quantity::fromDouble(0.5);
+  const Quantity added = Quantity::fromDouble(0.2);
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    for (const int up : {1, -1})
+    {
+      SCOPED_TRACE(std::string(side == Side::BUY ? "long" : "short") + (up > 0 ? ", up" : ", down"));
+      for (const int64_t from : {half, ninety})
+      {
+        SCOPED_TRACE(from);
+        Books b(fixedFee(0.0));
+        b.record(side, held, Price::fromRaw(-up * from));
+        expectNamed(overflowOf([&]
+                               { b.record(side, added, Price::fromRaw(up * (from + 1))); }),
+                    {"the price move of a position"});
+      }
+
+      Books b(fixedFee(0.0));
+      b.record(side, held, Price::fromRaw(-up * half));
+      ASSERT_EQ(overflowOf([&]
+                           { b.record(side, added, Price::fromRaw(up * half)); }),
+                "");
+      // 3/7 of `half`, rounded down.
+      EXPECT_EQ(b.result.openPositions().at(0).entryPrice.raw(),
+                up > 0 ? -1'976'436'865'028'571'429 : 1'976'436'865'028'571'428);
+
+      // 0.7 coins at 1 dollar, and the cost is 0.3 of `half`.
+      b.record(side == Side::BUY ? Side::SELL : Side::BUY, Quantity::fromDouble(0.7),
+               Price::fromDouble(1.0));
+      EXPECT_EQ(b.result.trades().at(0).pnl.raw(),
+                (side == Side::BUY ? 1 : -1) * (70'000'000 + up * 1'383'505'805'520'000'000));
+    }
+  }
+}
+
+// The way from the price of a closed position to that of the next one is 1e11,
+// and nothing is held on it.
+TEST(BacktestAmountBounds, APositionMayOpenFarFromTheOneClosedBefore)
+{
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    SCOPED_TRACE(side == Side::BUY ? "long" : "short");
+    Books b(fixedFee(0.0));
+    b.fill(side, 1.0, 50 * BN);
+    b.fill(side == Side::BUY ? Side::SELL : Side::BUY, 1.0, 50 * BN);
+    ASSERT_TRUE(b.result.openPositions().empty());
+
+    EXPECT_EQ(overflowOf([&]
+                         { b.fill(side, 1.0, -50 * BN); }),
+              "");
+    const auto open = b.result.openPositions();
+    ASSERT_EQ(open.size(), 1u);
+    EXPECT_EQ(open[0].side, side);
+    EXPECT_EQ(open[0].quantity, Quantity::fromDouble(1.0));
+    EXPECT_EQ(open[0].entryPrice.raw(), -5'000'000'000'000'000'000);
+  }
+}
+
+// The average of 30 coins at 1e9 and 7 at 1.5e9 is not a whole number of raws,
+// and the next fill is at a third price.
+TEST(BacktestAmountBounds, TheValueOfAPositionAddedToAtAnotherPrice)
+{
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    SCOPED_TRACE(side == Side::BUY ? "long" : "short");
+    const Side back = side == Side::BUY ? Side::SELL : Side::BUY;
+    const int64_t sign = side == Side::BUY ? 1 : -1;
+    const auto held = [side]
+    {
+      Books b(fixedFee(0.0));
+      b.fill(side, 30.0, BN);
+      b.fill(side, 7.0, 1.5 * BN);
+      return b;
+    };
+
+    // 4.05e10 + 32 * 1616678761.75 = 92233720376
+    Books past = held();
+    EXPECT_EQ(past.result.openPositions().at(0).entryPrice.raw(), 109'459'459'459'459'459);
+    expectNamed(overflowOf([&]
+                           { past.fill(side, 32.0, 1'616'678'761.75); }),
+                {"the value of a position"});
+
+    // 4.05e10 + 32 * 1616678761.25 = 92233720360
+    Books inside = held();
+    inside.fill(side, 32.0, 1'616'678'761.25);
+    const auto open = inside.result.openPositions();
+    ASSERT_EQ(open.size(), 1u);
+    EXPECT_EQ(open[0].quantity, Quantity::fromDouble(69.0));
+    EXPECT_EQ(open[0].entryPrice.raw(), 133'672'058'492'753'623);
+
+    // 69 * 2e9 - 92233720360
+    inside.fill(back, 69.0, 2.0 * BN);
+    ASSERT_EQ(inside.result.trades().size(), 1u);
+    EXPECT_EQ(inside.result.trades()[0].pnl.raw(), sign * 4'576'627'964'000'000'000);
+    EXPECT_EQ(inside.result.computeStats().totalPnl, static_cast<double>(sign) * 45'766'279'640.0);
+  }
+}
+
+TEST(BacktestAmountBounds, ARefusedFillLeavesThePositionAsItWas)
+{
+  using Lots = std::vector<std::pair<double, double>>;  // quantity, price
+  struct Refused
+  {
+    const char* words;
+    Lots held;
+    std::pair<double, double> added;
+    double quantity;
+    int64_t entry;
+  };
+  const Refused fills[] = {
+      // 4.05e10 / 37, and the value would be 92233720376.
+      {"the value of a position", {{30.0, BN}, {7.0, 1.5 * BN}}, {32.0, 1'616'678'761.75}, 37.0, 109'459'459'459'459'459},
+      {"the size of a position", {{50 * BN, 0.01}}, {50 * BN, 0.02}, 50 * BN, 1'000'000},
+      {"the price move of a position", {{0.5, -50 * BN}}, {0.2, 50 * BN}, 0.5, -5'000'000'000'000'000'000},
+  };
+  for (const Refused& refused : fills)
+  {
+    for (const Side side : {Side::BUY, Side::SELL})
+    {
+      SCOPED_TRACE(std::string(refused.words) + (side == Side::BUY ? ", long" : ", short"));
+      Books b(fixedFee(0.0));
+      for (const auto& [quantity, price] : refused.held)
+      {
+        b.fill(side, quantity, price);
+      }
+      // Without a mark the position is valued at the price of the last fill,
+      // the refused one too.
+      b.result.markPrice(BTC, Price::fromRaw(refused.entry));
+      expectNamed(overflowOf([&]
+                             { b.fill(side, refused.added.first, refused.added.second); }),
+                  {refused.words});
+
+      const auto open = b.result.openPositions();
+      ASSERT_EQ(open.size(), 1u);
+      EXPECT_EQ(open[0].side, side);
+      EXPECT_EQ(open[0].quantity, Quantity::fromDouble(refused.quantity));
+      EXPECT_EQ(open[0].entryPrice.raw(), refused.entry);
     }
   }
 }

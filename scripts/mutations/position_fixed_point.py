@@ -71,6 +71,7 @@ TEST_TIMEOUT = 120
 
 BOOK = "include/lrvx/book/nlevel_order_book.h"
 TRACKER = "include/lrvx/position/position_tracker.h"
+AVERAGE_COST = "include/lrvx/position/average_cost.h"
 ACCOUNT_H = "include/lrvx/clearing/account.h"
 ACCOUNT_CPP = "src/clearing/account.cpp"
 MATH = "include/lrvx/util/base/math.h"
@@ -231,21 +232,16 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="average-basis-from-previous-rounded-average",
         why="addLot's AVERAGE branch goes back to weighting the OLD (already-rounded) lot "
-            "price by absolute quantity in double, instead of re-deriving the basis from the "
-            "two exact weighted sums -- the rounding this file exists to stop from compounding",
+            "price by absolute quantity in double, instead of keeping what the rounding of the "
+            "average leaves out -- the rounding this file exists to stop from compounding",
         file=TRACKER,
-        old="""        detail::WeightedPriceSum sum;
-        sum.add(s.lots.front().quantity, s.lots.front().price);
-        sum.add(signedQty, price);
-        s.lots.front().quantity = Quantity::fromRaw(newQty);
-        s.lots.front().price = sum.average();""",
-        new="""        double absOld = std::abs(s.lots.front().quantity.toDouble());
-        double absNew = std::abs(signedQty.toDouble());
-        double absTotal = std::abs(Quantity::fromRaw(newQty).toDouble());
-        double notional = absOld * s.lots.front().price.toDouble() +
-                          absNew * price.toDouble();
-        s.lots.front().quantity = Quantity::fromRaw(newQty);
-        s.lots.front().price = Price::fromDouble(notional / absTotal);""",
+        old="""      detail::addAtAverage(s.lots.front(), s.averageRest, signedQty, price);""",
+        new="""      Lot& lot = s.lots.front();
+      const double absOld = std::abs(lot.quantity.toDouble());
+      const double absNew = std::abs(signedQty.toDouble());
+      const double notional = absOld * lot.price.toDouble() + absNew * price.toDouble();
+      lot.quantity = Quantity::fromRaw(lot.quantity.raw() + signedQty.raw());
+      lot.price = Price::fromDouble(notional / (absOld + absNew));""",
         targets=TRACKER_TARGETS,
         gtest_filter="PositionTrackerFixedPoint.AverageCostBasisStaysExactAcrossAThousandFills:"
                      "PositionTrackerFixedPoint.AverageModeRealizedPnlIsExact",
@@ -257,13 +253,9 @@ MUTATIONS: list[Mutation] = [
             "product computed as double and converted back through Price::fromDouble, the "
             "exact path the fix replaced with mulDivI64 on the raw",
         file=TRACKER,
-        old="""      const int64_t priceDiff = checkedSubI64(closePrice.raw(), lot.price.raw());
-      int64_t lotPnl = mulDivI64(priceDiff, closeQty, Volume::Scale);
-      if (!wasLong)
-      {
-        lotPnl = -lotPnl;
-      }
-      pnl = checkedAddI64(pnl, lotPnl);""",
+        old="""      pnl = checkedAddI64(pnl, detail::closeFromLot(lot, s.averageRest, Quantity::fromRaw(closeQty),
+                                                    closePrice, wasLong)
+                                   .raw());""",
         new="""      double priceDiffD = closePrice.toDouble() - lot.price.toDouble();
       double lotPnlD = priceDiffD * Quantity::fromRaw(closeQty).toDouble();
       if (!wasLong)
@@ -277,17 +269,13 @@ MUTATIONS: list[Mutation] = [
     ),
     Mutation(
         name="realisation-checked-sub-to-plain",
-        why="the price-diff subtraction in closePosition loses its overflow guard: "
-            "checkedSubI64 becomes a plain int64 '-'. Every price in the suite sits well "
-            "inside int64 range for the subtraction, so nothing here can actually overflow",
-        file=TRACKER,
-        old="const int64_t priceDiff = checkedSubI64(closePrice.raw(), lot.price.raw());",
-        new="const int64_t priceDiff = closePrice.raw() - lot.price.raw();",
+        why="the price-diff subtraction of a realisation loses its overflow guard: "
+            "checkedSubI64 becomes a plain int64 '-', which wraps when the two prices are "
+            "at the opposite ends of the range",
+        file=AVERAGE_COST,
+        old="const int64_t diff = checkedSubI64(exit.raw(), price.raw());",
+        new="const int64_t diff = exit.raw() - price.raw();",
         targets=TRACKER_TARGETS,
-        equivalent_reason="checkedSubI64 only changes the result when the true difference "
-                          "overflows int64; every closePrice/lot.price pair in the acceptance "
-                          "and regression data is far inside range, so the checked and plain "
-                          "subtractions are bit-identical here.",
     ),
     Mutation(
         name="get-realized-pnl-returns-price",
@@ -329,19 +317,13 @@ MUTATIONS: list[Mutation] = [
     ),
     Mutation(
         name="average-mode-short-sign-not-flipped",
-        why="own mutation: the sign flip for a closing short (`if (!wasLong)`) is skipped "
+        why="own mutation: a closing short is counted as a long "
             "specifically under AVERAGE cost basis. The acceptance suite tests AVERAGE only "
             "with a long (buy-then-sell) and tests a short only under FIFO -- the AVERAGE + "
             "short combination is never exercised",
         file=TRACKER,
-        old="""      if (!wasLong)
-      {
-        lotPnl = -lotPnl;
-      }""",
-        new="""      if (!wasLong && _method != CostBasisMethod::AVERAGE)
-      {
-        lotPnl = -lotPnl;
-      }""",
+        old="closePrice, wasLong)",
+        new="closePrice, wasLong || _method == CostBasisMethod::AVERAGE)",
         targets=TRACKER_TARGETS,
     ),
 

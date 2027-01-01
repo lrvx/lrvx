@@ -10,6 +10,7 @@
 #pragma once
 
 #include "lrvx/position/abstract_position_manager.h"
+#include "lrvx/position/average_cost.h"
 #include "lrvx/strategy/symbol_state_map.h"
 #include "lrvx/util/base/scale_check.h"
 
@@ -118,11 +119,50 @@ class WeightedPriceSum
   int64_t _fraction{0};  // what the products left below one Volume raw
 };
 
+// A fill added to the one lot of CostBasisMethod::AVERAGE, on the side the lot
+// is on.
+inline void addAtAverage(Lot& lot, int64_t& rest, Quantity signedQty, Price price)
+{
+  const auto magnitude = [](Quantity q)
+  { return Quantity::fromRaw(q.raw() < 0 ? -q.raw() : q.raw()); };
+  AverageCost average{lot.price, rest};
+  average.add(magnitude(lot.quantity), magnitude(signedQty), price);
+  lot.price = average.price;
+  rest = average.rest;
+  lot.quantity = Quantity::fromRaw(checkedAddI64(lot.quantity.raw(), signedQty.raw()));
+}
+
+// What closing `qty` of a lot brings. The rest of an average price leaves with
+// its share; the caller takes the quantity off the lot.
+inline Volume closeFromLot(const Lot& lot, int64_t& rest, Quantity qty, Price price, bool wasLong)
+{
+  const Quantity held =
+      Quantity::fromRaw(lot.quantity.raw() < 0 ? -lot.quantity.raw() : lot.quantity.raw());
+  AverageCost average{lot.price, rest};
+  const Volume pnl = average.pnl(held, qty, price, wasLong);
+  average.reduce(held, qty);
+  rest = average.rest;
+  return pnl;
+}
+
+inline Price averageOf(const std::deque<Lot>& lots)
+{
+  WeightedPriceSum sum;
+  for (const auto& lot : lots)
+  {
+    sum.add(lot.quantity, lot.price);
+  }
+  return sum.average();
+}
+
 }  // namespace detail
 
 struct PositionState
 {
   std::deque<Lot> lots;
+  // With CostBasisMethod::AVERAGE the one lot holds the average price, and this
+  // is what its rounding leaves out (detail::AverageCost). Zero otherwise.
+  int64_t averageRest{0};
   Volume realizedPnl{};
 
   Quantity position() const
@@ -135,15 +175,7 @@ struct PositionState
     return Quantity::fromRaw(total);
   }
 
-  Price avgEntryPrice() const
-  {
-    detail::WeightedPriceSum sum;
-    for (const auto& lot : lots)
-    {
-      sum.add(lot.quantity, lot.price);
-    }
-    return sum.average();
-  }
+  Price avgEntryPrice() const { return detail::averageOf(lots); }
 
   // The two answers above from one pass over the lots. position() sums every
   // lot and avgEntryPrice() walks them all again, so a caller that wants both
@@ -308,23 +340,7 @@ class PositionTracker : public IPositionManager
   {
     if (_method == CostBasisMethod::AVERAGE && !s.lots.empty())
     {
-      int64_t newQty = checkedAddI64(s.lots.front().quantity.raw(), signedQty.raw());
-      if (newQty != 0)
-      {
-        // The running average is re-derived on every fill, so this is the one
-        // step whose rounding compounds over a session. Re-derive it from the
-        // two weighted prices exactly rather than from the previous average's
-        // rounded form.
-        detail::WeightedPriceSum sum;
-        sum.add(s.lots.front().quantity, s.lots.front().price);
-        sum.add(signedQty, price);
-        s.lots.front().quantity = Quantity::fromRaw(newQty);
-        s.lots.front().price = sum.average();
-      }
-      else
-      {
-        s.lots.clear();
-      }
+      detail::addAtAverage(s.lots.front(), s.averageRest, signedQty, price);
     }
     else
     {
@@ -349,13 +365,9 @@ class PositionTracker : public IPositionManager
       // and converted back, which drifts once a price outgrows the mantissa and
       // drifts by a different amount depending on how the compiler contracted
       // the multiply.
-      const int64_t priceDiff = checkedSubI64(closePrice.raw(), lot.price.raw());
-      int64_t lotPnl = mulDivI64(priceDiff, closeQty, Volume::Scale);
-      if (!wasLong)
-      {
-        lotPnl = -lotPnl;
-      }
-      pnl = checkedAddI64(pnl, lotPnl);
+      pnl = checkedAddI64(pnl, detail::closeFromLot(lot, s.averageRest, Quantity::fromRaw(closeQty),
+                                                    closePrice, wasLong)
+                                   .raw());
 
       remaining -= closeQty;
 

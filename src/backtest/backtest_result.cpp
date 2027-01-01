@@ -36,6 +36,7 @@ constexpr double kLargestProduct =
     static_cast<double>(kLargestRaw) * static_cast<double>(Volume::Scale);
 constexpr const char* kPositionValue = "the value of a position";
 constexpr const char* kPositionSize = "the size of a position";
+constexpr const char* kPriceMove = "the price move of a position";
 constexpr const char* kFillValue = "the value of a fill";
 constexpr const char* kFee = "a fee";
 constexpr const char* kMarkPrice = "a mark price";
@@ -110,13 +111,23 @@ Volume minus(Volume a, Volume b, const char* what)
   return Volume::fromRaw(addRaw(a.raw(), -b.raw(), what));
 }
 
-Volume times(Price price, Quantity qty, const char* what)
+// In raw units of both, not divided by the scale.
+double product(Price price, Quantity qty)
 {
-  if (std::abs(static_cast<double>(price.raw()) * static_cast<double>(qty.raw())) >
-      kLargestProduct)
+  return static_cast<double>(price.raw()) * static_cast<double>(qty.raw());
+}
+
+void requireProductFits(double number, const char* what)
+{
+  if (std::abs(number) > kLargestProduct)
   {
     doesNotFit(what);
   }
+}
+
+Volume times(Price price, Quantity qty, const char* what)
+{
+  requireProductFits(product(price, qty), what);
   return price * qty;
 }
 
@@ -204,14 +215,14 @@ void BacktestResult::recordFill(const Fill& fill)
     {
       const Quantity closeQty =
           Quantity::fromRaw(std::min(-pos.quantity.raw(), fill.quantity.raw()));
-      const Volume pnl = computePnl(pos.avgPrice, fill.price, closeQty, false);
+      const Volume pnl = closedPnl(pos, closeQty, fill.price);
       const int64_t entryFeePortionRaw =
           (pos.quantity.raw() != 0)
               ? mulDivI64(pos.entryFeeAcc.raw(), closeQty.raw(), -pos.quantity.raw())
               : 0;
       const Volume tradeFee = plus(Volume::fromRaw(entryFeePortionRaw),
                                    Volume::fromRaw(feeFractionRaw(closeQty)), "the fee of a trade");
-      recordTrade(fill.symbol, Side::SELL, pos.avgPrice, fill.price, closeQty,
+      recordTrade(fill.symbol, Side::SELL, pos.average.price, fill.price, closeQty,
                   pos.entryTimeNs, fill.timestampNs, pnl, tradeFee);
       pos.entryFeeAcc = Volume::fromRaw(pos.entryFeeAcc.raw() - entryFeePortionRaw);
       const Quantity openQty =
@@ -226,7 +237,7 @@ void BacktestResult::recordFill(const Fill& fill)
     {
       pos.entryFeeAcc = plus(pos.entryFeeAcc, fee, "the fees of a position");
     }
-    updatePositionLong(pos, fill.quantity, fill.price, fill.timestampNs);
+    updatePosition(pos, fill.side, fill.quantity, fill.price, fill.timestampNs);
   }
   else
   {
@@ -234,14 +245,14 @@ void BacktestResult::recordFill(const Fill& fill)
     {
       const Quantity closeQty =
           Quantity::fromRaw(std::min(pos.quantity.raw(), fill.quantity.raw()));
-      const Volume pnl = computePnl(pos.avgPrice, fill.price, closeQty, true);
+      const Volume pnl = closedPnl(pos, closeQty, fill.price);
       const int64_t entryFeePortionRaw =
           (pos.quantity.raw() != 0)
               ? mulDivI64(pos.entryFeeAcc.raw(), closeQty.raw(), pos.quantity.raw())
               : 0;
       const Volume tradeFee = plus(Volume::fromRaw(entryFeePortionRaw),
                                    Volume::fromRaw(feeFractionRaw(closeQty)), "the fee of a trade");
-      recordTrade(fill.symbol, Side::BUY, pos.avgPrice, fill.price, closeQty,
+      recordTrade(fill.symbol, Side::BUY, pos.average.price, fill.price, closeQty,
                   pos.entryTimeNs, fill.timestampNs, pnl, tradeFee);
       pos.entryFeeAcc = Volume::fromRaw(pos.entryFeeAcc.raw() - entryFeePortionRaw);
       const Quantity openQty =
@@ -256,7 +267,7 @@ void BacktestResult::recordFill(const Fill& fill)
     {
       pos.entryFeeAcc = plus(pos.entryFeeAcc, fee, "the fees of a position");
     }
-    updatePositionShort(pos, fill.quantity, fill.price, fill.timestampNs);
+    updatePosition(pos, fill.side, fill.quantity, fill.price, fill.timestampNs);
   }
 
   // When the position closes fully, reset the residual entry-fee accumulator.
@@ -467,9 +478,9 @@ OpenPosition BacktestResult::valueOpen(SymbolId symbol, const Position& pos)
   out.symbol = symbol;
   out.side = isLong ? Side::BUY : Side::SELL;
   out.quantity = absQty;
-  out.entryPrice = pos.avgPrice;
+  out.entryPrice = pos.average.price;
   out.markPrice = pos.marked ? pos.mark : pos.lastFillPrice;
-  out.unrealizedPnl = computePnl(pos.avgPrice, out.markPrice, absQty, isLong);
+  out.unrealizedPnl = closedPnl(pos, absQty, out.markPrice);
   return out;
 }
 
@@ -542,83 +553,48 @@ BacktestResult::Position& BacktestResult::getPosition(SymbolId symbol)
   return _positionsOverflow.back().second;
 }
 
-Volume BacktestResult::computePnl(Price entryPrice, Price exitPrice, Quantity qty, bool isLong)
+Volume BacktestResult::closedPnl(const Position& pos, Quantity qty, Price exitPrice)
 {
-  const Price from = isLong ? entryPrice : exitPrice;
-  const Price to = isLong ? exitPrice : entryPrice;
   // Of a price below zero and one above it, both of which fit.
-  const int64_t move = addRaw(to.raw(), -from.raw(), "the price move of a position");
-  return times(Price::fromRaw(move), qty, "the PnL of a position");
+  const int64_t move = addRaw(exitPrice.raw(), -pos.average.price.raw(), kPriceMove);
+  requireProductFits(product(Price::fromRaw(move), qty), "the PnL of a position");
+  const bool isLong = pos.quantity.raw() > 0;
+  const Quantity held = Quantity::fromRaw(isLong ? pos.quantity.raw() : -pos.quantity.raw());
+  return pos.average.pnl(held, qty, exitPrice, isLong);
 }
 
-void BacktestResult::updatePositionLong(Position& pos, Quantity qty, Price price,
-                                        UnixNanos timestampNs)
+void BacktestResult::updatePosition(Position& pos, Side side, Quantity qty, Price price,
+                                    UnixNanos timestampNs)
 {
-  if (pos.quantity.raw() >= 0)
+  const bool buys = side == Side::BUY;
+  const int64_t before = pos.quantity.raw();
+  const Quantity held = Quantity::fromRaw(before < 0 ? -before : before);
+  if (held.isZero() || (before > 0) == buys)
   {
-    const bool wasFlat = (pos.quantity.raw() == 0);
-    const Volume existingValue = times(pos.avgPrice, pos.quantity, kPositionValue);
-    const Volume addedValue = times(price, qty, kPositionValue);
-    pos.quantity = plus(pos.quantity, qty, kPositionSize);
-    if (pos.quantity.raw() != 0)
+    plus(times(pos.average.price, held, kPositionValue), times(price, qty, kPositionValue),
+         kPositionValue);
+    plus(held, qty, kPositionSize);
+    if (!held.isZero())
     {
-      const Volume totalValue = plus(existingValue, addedValue, kPositionValue);
-      pos.avgPrice = totalValue / pos.quantity;
+      addRaw(price.raw(), -pos.average.price.raw(), kPriceMove);
     }
-    if (wasFlat)
+    pos.average.add(held, qty, price);
+    if (held.isZero())
     {
       pos.entryTimeNs = timestampNs;
     }
+  }
+  else if (qty < held)
+  {
+    pos.average.reduce(held, qty);
   }
   else
   {
-    pos.quantity = Quantity::fromRaw(pos.quantity.raw() + qty.raw());
-    if (pos.quantity.raw() > 0)
-    {
-      pos.avgPrice = price;
-      pos.entryTimeNs = timestampNs;
-    }
-    else if (pos.quantity.raw() == 0)
-    {
-      pos.entryTimeNs = UnixNanos{};
-    }
+    // Closed in full. What the fill has left opens the other side.
+    pos.average = {.price = price};
+    pos.entryTimeNs = qty == held ? UnixNanos{} : timestampNs;
   }
-}
-
-void BacktestResult::updatePositionShort(Position& pos, Quantity qty, Price price,
-                                         UnixNanos timestampNs)
-{
-  if (pos.quantity.raw() <= 0)
-  {
-    const bool wasFlat = (pos.quantity.raw() == 0);
-    const Quantity absPos = Quantity::fromRaw(-pos.quantity.raw());
-    const Volume existingValue = times(pos.avgPrice, absPos, kPositionValue);
-    const Volume addedValue = times(price, qty, kPositionValue);
-    const Quantity newAbsPos = plus(absPos, qty, kPositionSize);
-    pos.quantity = Quantity::fromRaw(-newAbsPos.raw());
-    if (pos.quantity.raw() != 0)
-    {
-      const Volume totalValue = plus(existingValue, addedValue, kPositionValue);
-      pos.avgPrice = totalValue / newAbsPos;
-    }
-    if (wasFlat)
-    {
-      pos.entryTimeNs = timestampNs;
-    }
-  }
-  else
-  {
-    pos.quantity = Quantity::fromRaw(pos.quantity.raw() - qty.raw());
-    if (pos.quantity.raw() < 0)
-    {
-      pos.avgPrice = price;
-      pos.entryTimeNs = timestampNs;
-    }
-    else if (pos.quantity.raw() == 0)
-    {
-      pos.entryTimeNs = UnixNanos{};
-    }
-  }
+  pos.quantity = Quantity::fromRaw(before + (buys ? qty.raw() : -qty.raw()));
 }
 
 void BacktestResult::recordTrade(SymbolId symbol, Side side, Price entryPrice, Price exitPrice,

@@ -103,9 +103,10 @@ class AggregatedPositionTracker : public ISubsystem
     {
       return Volume{};
     }
-    // PnL = qty * (current - avg)
-    Price diff = currentPrice - pos.avgEntryPrice;
-    return pos.quantity * diff;
+    // What the position is worth less what it cost, both signed as the quantity
+    // is. Through the average price the rounding of that price would be counted
+    // once for every unit held.
+    return pos.quantity * currentPrice - pos.costBasis;
   }
 
   void onFill(ExchangeId exchangeId, SymbolId symbol, Quantity filledQty, Price fillPrice)
@@ -147,10 +148,12 @@ class AggregatedPositionTracker : public ISubsystem
         const int64_t absPos = qty.raw() > 0 ? qty.raw() : -qty.raw();
         const int64_t reduceRaw = absFill < absPos ? absFill : absPos;
 
-        const Price avgEntry = cost / qty;
         const Quantity reduceSigned =
             Quantity::fromRaw(qty.raw() > 0 ? reduceRaw : -reduceRaw);
-        cost = cost - (reduceSigned * avgEntry);
+        // The share of the cost itself. Through the average price, which is
+        // rounded, a large position in a cheap coin lost part of its cost at
+        // every reduction.
+        cost = Volume::fromRaw(mulDivI64(cost.raw(), absPos - reduceRaw, absPos));
         qty = qty - reduceSigned;
 
         const int64_t flipRaw = absFill - reduceRaw;
