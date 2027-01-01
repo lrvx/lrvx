@@ -12,12 +12,19 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "bindings_common.h"
 #include "lrvx/backtest/fee_schedule.h"
 
 namespace py = pybind11;
 
 namespace lrvx
 {
+
+inline void recordFiniteFill(FeeSchedule& self, int64_t tsNs, double notional)
+{
+  requireFinite("record_fill", {{"notional", notional}});
+  self.recordFill(tsNs, notional);
+}
 
 inline void bindFeeSchedule(py::module_& m)
 {
@@ -34,7 +41,7 @@ inline void bindFeeSchedule(py::module_& m)
       .def_static("bybit_linear", &lrvx::FeeSchedule::bybit_linear)
       .def_static("okx_swap", &lrvx::FeeSchedule::okx_swap)
       .def_static("deribit", &lrvx::FeeSchedule::deribit)
-      .def("record_fill", &lrvx::FeeSchedule::recordFill, py::arg("ts_ns"),
+      .def("record_fill", &recordFiniteFill, py::arg("ts_ns"),
            py::arg("notional"))
       .def("fee_for", &lrvx::FeeSchedule::feeFor, py::arg("ts_ns"),
            py::arg("notional"), py::arg("is_maker"))

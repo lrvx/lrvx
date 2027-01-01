@@ -47,6 +47,9 @@ class PyCompositeBookMatrix
     const auto* ap = askPx.data();
     const auto* aq = askQty.data();
 
+    requireFiniteRows("update_book", nb, {{"bid_prices", bp}, {"bid_quantities", bq}});
+    requireFiniteRows("update_book", na, {{"ask_prices", ap}, {"ask_quantities", aq}});
+
     std::byte buf[32768];
     std::pmr::monotonic_buffer_resource res(buf, sizeof(buf));
     BookUpdateEvent ev(&res);

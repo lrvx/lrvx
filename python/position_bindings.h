@@ -31,6 +31,7 @@ class PyPositionTracker
   // Record a fill - create a minimal Order and call onOrderFilled
   void onFill(uint32_t symbol, const std::string& side, double price, double quantity)
   {
+    requireFinite("on_fill", {{"price", price}, {"quantity", quantity}});
     lrvx::Order order;
     order.symbol = symbol;
     order.side = parseSide(side);
@@ -80,6 +81,7 @@ class PyPositionGroupTracker
   uint64_t openPosition(uint64_t orderId, uint32_t symbol, const std::string& side,
                         double price, double qty)
   {
+    requireFinite("open_position", {{"price", price}, {"quantity", qty}});
     return _tracker.openPosition(orderId, symbol,
                                  parseSide(side),
                                  lrvx::Price::fromDouble(price),
@@ -88,11 +90,13 @@ class PyPositionGroupTracker
 
   void closePosition(uint64_t pid, double exitPrice)
   {
+    requireFinite("close_position", {{"exit_price", exitPrice}});
     _tracker.closePosition(pid, lrvx::Price::fromDouble(exitPrice));
   }
 
   void partialClose(uint64_t pid, double qty, double exitPrice)
   {
+    requireFinite("partial_close", {{"quantity", qty}, {"exit_price", exitPrice}});
     _tracker.partialClose(pid, lrvx::Quantity::fromDouble(qty),
                           lrvx::Price::fromDouble(exitPrice));
   }
@@ -154,6 +158,7 @@ class PyPositionGroupTracker
 
   double groupUnrealizedPnl(uint64_t gid, double currentPrice) const
   {
+    requireFinite("group_unrealized_pnl", {{"current_price", currentPrice}});
     return _tracker.groupUnrealizedPnl(gid, lrvx::Price::fromDouble(currentPrice)).toDouble();
   }
 
@@ -217,6 +222,7 @@ class PyOrderTracker
 
   bool onFilled(uint64_t orderId, double fillQty)
   {
+    requireFinite("on_filled", {{"fill_quantity", fillQty}});
     return _tracker.onFilled(orderId, lrvx::Quantity::fromDouble(fillQty));
   }
 

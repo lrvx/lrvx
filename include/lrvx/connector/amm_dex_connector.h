@@ -73,6 +73,10 @@ class AmmDexConnector : public IExchangeConnector, public IPoolQuoteView
   // in-token.
   void onSwap(const u256& amountIn, bool baseForQuote, int64_t tsNs)
   {
+    if (tsNs > 0)
+    {
+      _curve->setTime(static_cast<uint64_t>(tsNs / 1000000000));
+    }
     const std::size_t i = baseForQuote ? _baseIdx : _quoteIdx;
     const std::size_t j = baseForQuote ? _quoteIdx : _baseIdx;
     const u256 out = _curve->applySwap(i, j, amountIn);

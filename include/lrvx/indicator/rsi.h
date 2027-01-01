@@ -27,10 +27,11 @@ inline double flatRsi(double avgGain, double avgLoss) noexcept
 
 // Wilder RSI step. O(1) per step.
 //
-// The seed averages the gains and losses of the first `period` differences
-// (inputs 1..period against their predecessors), skipping any difference
-// with a NaN on either side. After the seed, a NaN on either side of a
-// difference holds the previous output.
+// The seed averages the gains and losses of the first `period` differences in a
+// row that have a value on both sides, so the first output comes after
+// period + 1 such inputs. As in EMA, a NaN before that restarts the warm-up, and
+// a NaN after it holds the previous output. A zero period never produces a
+// value.
 class RsiKernel
 {
  public:
@@ -38,25 +39,36 @@ class RsiKernel
 
   LRVX_INDICATOR_STEP double step(double x) noexcept
   {
-    const size_t i = _index++;
-    const double prev = _prev;
+    const double d = x - _prev;
+    const bool missing = std::isnan(x) || std::isnan(_prev);
     _prev = x;
-
-    if (i < _period)
+    if (_period == 0)
     {
-      if (i >= 1)
-      {
-        accumulateSeed(prev, x);
-      }
       return std::nan("");
     }
 
-    if (i == _period)
+    if (!_seeded)
     {
-      if (i >= 1)
+      if (missing)
       {
-        accumulateSeed(prev, x);
+        _validCount = 0;
+        _avgGain = 0.0;
+        _avgLoss = 0.0;
+        return std::nan("");
       }
+      if (d > 0)
+      {
+        _avgGain += d;
+      }
+      else
+      {
+        _avgLoss -= d;
+      }
+      if (++_validCount != _period)
+      {
+        return std::nan("");
+      }
+      _seeded = true;
       _avgGain /= static_cast<double>(_period);
       _avgLoss /= static_cast<double>(_period);
       // Convention: a fully flat window (avgGain == avgLoss == 0, i.e. the
@@ -70,13 +82,12 @@ class RsiKernel
       return _last;
     }
 
-    if (std::isnan(x) || std::isnan(prev))
+    if (missing)
     {
       return _last;
     }
     const double pm1 = static_cast<double>(_period - 1);
     const double pd = static_cast<double>(_period);
-    double d = x - prev;
     double gain = d > 0 ? d : 0.0;
     double loss = d < 0 ? -d : 0.0;
     _avgGain = (_avgGain * pm1 + gain) / pd;
@@ -87,34 +98,19 @@ class RsiKernel
 
   void reset() noexcept
   {
-    _index = 0;
     _prev = std::nan("");
+    _validCount = 0;
+    _seeded = false;
     _avgGain = 0.0;
     _avgLoss = 0.0;
     _last = std::nan("");
   }
 
  private:
-  void accumulateSeed(double prev, double x) noexcept
-  {
-    if (std::isnan(x) || std::isnan(prev))
-    {
-      return;
-    }
-    double d = x - prev;
-    if (d > 0)
-    {
-      _avgGain += d;
-    }
-    else
-    {
-      _avgLoss -= d;
-    }
-  }
-
   size_t _period;
-  size_t _index = 0;
   double _prev = std::nan("");
+  size_t _validCount = 0;
+  bool _seeded = false;
   double _avgGain = 0.0;
   double _avgLoss = 0.0;
   double _last = std::nan("");

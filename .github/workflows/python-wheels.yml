@@ -76,8 +76,8 @@ jobs:
     needs: [check-actor]
     if: needs.check-actor.result == 'success'
     runs-on: ubuntu-latest
-    # A cold build alone takes about 17 minutes.
-    timeout-minutes: 45
+    # A cold build alone has taken from 21 to 34 minutes.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
 

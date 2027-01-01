@@ -240,15 +240,61 @@ Quantities are checked the same way when the symbol was registered with a quanti
 | `best_bid(symbol=None)` | `float \| None` | Best bid; `None` when the bid side has no level. A book may be quoted at exactly zero, so `0.0` is a price, never "no quote" |
 | `best_ask(symbol=None)` | `float \| None` | Best ask; `None` when the ask side has no level |
 | `mid_price(symbol=None)` | `float \| None` | Mid price; `None` unless both sides have a level |
-| `get_order_status(order_id)` | `int` | Order status (-1 if not found) |
+| `get_order_status(order_id)` | `int` | [Status code](#order-status-codes) of an order this strategy sent, -1 if not found |
 | `order_status(order_id)` | `int` | Alias of `get_order_status` |
 | `symbols` | `list[int]` | Subscribed symbol IDs (property) |
 | `symbol_names` | `list[str]` | Subscribed symbol names (property) |
 | `primary_symbol_name` | `str` | Name of the first subscribed symbol (property) |
 
 A strategy can be read after its runner is gone, or after the runner took
-another strategy: the position, the contexts and the closed bars stay as the
-run left them. An order it sends then goes nowhere, and the emit returns 0.
+another strategy: the position, the contexts, the closed bars and the status of
+its orders stay as the run left them. An order it sends then goes nowhere, and
+the emit returns 0.
+
+#### Order status codes
+
+`get_order_status` answers from the order events the strategy has received: those of the simulator
+in a backtest, those given to `on_order_event` on a `Runner`. A callback already sees the status its
+own event has set. -1 means that no event of the order has arrived yet, or that 1024 other orders
+have ended after it; an order that is still working is never forgotten.
+
+| Code | Status | Code | Status |
+|------|--------|------|--------|
+| 0 | `NEW` | 8 | `REJECTED` |
+| 1 | `SUBMITTED` | 9 | `REPLACED` |
+| 2 | `ACCEPTED` | 10 | `PENDING_TRIGGER` |
+| 3 | `PARTIALLY_FILLED` | 11 | `TRIGGERED` |
+| 4 | `FILLED` | 18 | `REJECTED_RATE_LIMIT` |
+| 5 | `PENDING_CANCEL` | 19 | `PENDING_ONCHAIN` |
+| 6 | `CANCELED` | 20 | `REVERTED` |
+| 7 | `EXPIRED` | 21 | `REPLACED_GAS` |
+
+Codes 12 to 17 are news about an order (its trailing stop, its place in the queue, a replace on its
+way) and leave the status as it was. So does `modify_order`: the order keeps its id, and a partly
+filled one stays 3. `REPLACED` is seen only for an order whose replacement got an id of its own. A
+fill reported after its order has ended leaves the status, and `SUBMITTED` or `ACCEPTED` reported
+after a fill leaves 3.
+
+A venue that refuses to cancel an order reports it as `REJECTED` with a reason that starts with
+`cancel rejected: `. The order is still working, so its status stays what it was before the cancel.
+
+An order refused with the reason `duplicate_order_id` came under the id of one that is still working,
+and that one keeps its status.
+
+18 does not say which request went over the limit. For an order already known it was a cancel or a
+modify, and the status stays. When it is the first news of an order, 18 is shown until the venue
+reports that order again: the refused request was then a cancel, and the order is working. A cancel
+on its way (5) or refused is not such a report and leaves 18 in place. An order that was modified
+before it was sent has no news of the venue yet, so 18 is shown for it in the same way.
+
+An order modified to an id it had before works under that id again. An order sent under the id of one
+that has ended is not told from it: the status stays that of the first. Events with the id 0, which
+is what the fills of somebody else's orders carry, are not recorded.
+
+A cancel sent before the order got a new id goes on to the new one: that order shows 5, and if the
+venue refuses the cancel, the status it would have had without it. A cancel of an order that a
+replace on its way is still to bring does not make the order known: `order_status()` stays -1 until
+the order has that id, and is 5 from then on.
 
 ### Closed-bar history
 
@@ -409,6 +455,7 @@ runner.stop()
 | `order_closed(order_id)` | Tell the runner an order is finished (filled, cancelled by the venue, rejected, expired) |
 | `on_order_event(order_id, symbol, side, status, ...)` | Report a venue's order update or fill to the strategy that issued the order |
 | `seed_position(strategy, symbol, position, avg_entry_price=0.0)` | Set what a strategy holds before any fill is reported |
+| `correct_position(strategy, symbol, position, avg_entry_price=0.0)` | Replace what a strategy holds with the position of the account |
 | `drain()` | Wait until the strategies have been handed everything published so far, the market data kept during a `replace_strategy` included |
 | `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. The strategies' orders reach the simulator through the runner's executor (`set_executor`), an `lrvx.Executor` of yours that passes them on. Returns a dict of counts |
 | `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
@@ -440,9 +487,15 @@ and counts in no position.
 `seed_position(strategy, symbol, position, avg_entry_price=0.0)` sets what a strategy holds before
 any fill is reported: after a restart the account may not be flat, and no `on_order_event` will tell
 of that position. `position` is signed, negative for a short. The strategy reads it from
-`self.position()` and `ctx.position`, and the fills reported afterwards add to it. A position is
-seeded once: `ValueError` for a strategy that already holds one in the symbol and for one that is
-not attached to this runner. `CcxtBroker` seeds the position it finds at start.
+`self.position()` and `ctx.position`, and its entry price from `self.entry_price()`, and the fills
+reported afterwards add to it. A position is seeded once: `ValueError` for a strategy that already
+holds one in the symbol and for one that is not attached to this runner. `CcxtBroker` seeds the
+position it finds at start.
+
+`correct_position(strategy, symbol, position, avg_entry_price=0.0)` is for later: fills of a running
+strategy were not reported, because the connection was down for example, and the account has another
+position than `self.position()` says. It replaces the position, leaves the realized PnL as it is and
+runs no callback. Without an `avg_entry_price` a position of the same side keeps the entry it had.
 
 Which thread runs the callbacks depends on the runner:
 

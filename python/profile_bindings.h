@@ -32,11 +32,13 @@ class PyFootprintBar
  public:
   explicit PyFootprintBar(double tickSize)
   {
+    requireFinite("FootprintBar", {{"tick_size", tickSize}});
     _fp.setTickSize(Price::fromDouble(tickSize));
   }
 
   void addTrade(double price, double quantity, bool isBuy)
   {
+    requireFinite("add_trade", {{"price", price}, {"quantity", quantity}});
     TradeEvent te;
     te.trade.price = Price::fromDouble(price);
     te.trade.quantity = Quantity::fromDouble(quantity);
@@ -61,6 +63,7 @@ class PyFootprintBar
     const auto* qt = quantities.data();
     const auto* ib = isBuy.data();
 
+    requireFiniteRows("add_trades", n, {{"prices", px}, {"quantities", qt}});
     py::gil_scoped_release release;
     for (size_t i = 0; i < n; ++i)
     {
@@ -121,11 +124,13 @@ class PyVolumeProfile
  public:
   explicit PyVolumeProfile(double tickSize)
   {
+    requireFinite("VolumeProfile", {{"tick_size", tickSize}});
     _vp.setTickSize(Price::fromDouble(tickSize));
   }
 
   void addTrade(double price, double quantity, bool isBuy)
   {
+    requireFinite("add_trade", {{"price", price}, {"quantity", quantity}});
     TradeEvent te;
     te.trade.price = Price::fromDouble(price);
     te.trade.quantity = Quantity::fromDouble(quantity);
@@ -150,6 +155,7 @@ class PyVolumeProfile
     const auto* qt = quantities.data();
     const auto* ib = isBuy.data();
 
+    requireFiniteRows("add_trades", n, {{"prices", px}, {"quantities", qt}});
     py::gil_scoped_release release;
     for (size_t i = 0; i < n; ++i)
     {
@@ -204,6 +210,7 @@ class PyMarketProfile
  public:
   PyMarketProfile(double tickSize, int periodMinutes, int64_t sessionStartNs)
   {
+    requireFinite("MarketProfile", {{"tick_size", tickSize}});
     _mp.setTickSize(Price::fromDouble(tickSize));
     _mp.setPeriodDuration(std::chrono::minutes(periodMinutes));
     _mp.setSessionStart(static_cast<uint64_t>(sessionStartNs));
@@ -211,6 +218,7 @@ class PyMarketProfile
 
   void addTrade(int64_t timestampNs, double price, double quantity, bool isBuy)
   {
+    requireFinite("add_trade", {{"price", price}, {"quantity", quantity}});
     TradeEvent te;
     te.trade.price = Price::fromDouble(price);
     te.trade.quantity = Quantity::fromDouble(quantity);
@@ -239,6 +247,7 @@ class PyMarketProfile
     const auto* qt = quantities.data();
     const auto* ib = isBuy.data();
 
+    requireFiniteRows("add_trades", n, {{"prices", px}, {"quantities", qt}});
     py::gil_scoped_release release;
     for (size_t i = 0; i < n; ++i)
     {

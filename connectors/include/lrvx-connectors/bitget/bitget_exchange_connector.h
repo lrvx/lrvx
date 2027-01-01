@@ -164,7 +164,7 @@ class BitgetExchangeConnector : public IExchangeConnector
   // testable offline, without a live authenticated socket.
   void handlePrivateMessage(std::string_view payload);
 
-  // Book frames whose "seq" broke continuity (delta dropped, resync forced).
+  // Book deltas that did not follow the frame before them (dropped, resync forced).
   uint64_t bookGapCount() const noexcept { return _bookGapCount.load(std::memory_order_relaxed); }
 
   // Snapshots whose levels did not hash to the "checksum" the venue sent.
@@ -174,14 +174,15 @@ class BitgetExchangeConnector : public IExchangeConnector
   }
 
  private:
-  // Bitget's books channel ships both integrity fields it defines: "seq",
-  // which increments once per frame, and "checksum", a CRC32 over the levels
-  // of a snapshot. Either one breaking means the local book is no longer a
-  // valid continuation of the venue's, so the frame is dropped and counted,
-  // the break is reported, and deltas stay suppressed until a fresh snapshot
+  // A delta carries "seq", which grows from frame to frame by any amount, and
+  // on contracts "pseq", the "seq" of the frame before it; `pseq` is 0 when
+  // the venue sent none. A snapshot can carry "checksum", a CRC32 over its
+  // levels. Either one breaking means the local book is no longer a valid
+  // continuation of the venue's, so the frame is dropped and counted, the
+  // break is reported, and deltas stay suppressed until a fresh snapshot
   // re-baselines. Returns false when the caller must not publish.
   bool verifyBookIntegrity(SymbolId symbol, std::string_view instId, BookUpdateType type,
-                           int64_t seq, std::optional<uint32_t> venueChecksum,
+                           int64_t seq, int64_t pseq, std::optional<uint32_t> venueChecksum,
                            const std::vector<std::pair<std::string_view, std::string_view>>& bids,
                            const std::vector<std::pair<std::string_view, std::string_view>>& asks);
   void subscribePrivateOrders();
@@ -210,14 +211,11 @@ class BitgetExchangeConnector : public IExchangeConnector
   BasicFillWatermark<std::string> _reportedFill;
 
   InstrumentSpecTable _specs;
-  // Per-symbol book integrity. Bitget's books channel carries a "seq" that
-  // increments per frame and, on a snapshot, a "checksum" over the levels;
-  // either one breaking means the local book is no longer a valid
-  // continuation of the venue's, so deltas are suppressed until a fresh,
-  // verified snapshot re-baselines.
+  // Per-symbol book integrity, see verifyBookIntegrity().
   struct BookSeqState
   {
     int64_t lastSeq{-1};
+    bool isFromSnapshot{false};  // lastSeq is the snapshot's, no delta followed yet
     bool invalid{true};
   };
   std::unordered_map<SymbolId, BookSeqState> _bookSeq;

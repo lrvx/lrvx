@@ -18,6 +18,15 @@ namespace lrvx
 
 namespace
 {
+// quantity x price x multiplier, rounded at each of its two steps: false when
+// one of them does not fit into a raw.
+inline bool product(int64_t quantity, int64_t price, int64_t multiplier, int64_t& raw)
+{
+  return mulDivIfFitsI64(quantity, price, Volume::Scale, raw) &&
+         (multiplier == Quantity::Scale ||
+          mulDivIfFitsI64(raw, multiplier, Quantity::Scale, raw));
+}
+
 std::string toLower(const std::string& s)
 {
   std::string lower;
@@ -100,14 +109,17 @@ int64_t Account::legUnrealisedPnlRaw(const LeveragedPosition& p, Price mark)
   return mulDivI64(pnl, p.contractMultiplier.raw(), Quantity::Scale);
 }
 
-int64_t Account::legNotionalRaw(const LeveragedPosition& p, Price mark)
+bool Account::legNotional(const LeveragedPosition& p, Price price, int64_t& raw)
 {
-  const int64_t absQty = p.quantity.raw() < 0 ? -p.quantity.raw() : p.quantity.raw();
   // The multiplier scales money, so it is applied to the notional rather than
   // to the quantity: a fractional multiplier would otherwise round the
   // position size before it ever reached a price.
-  const int64_t notional = mulDivI64(absQty, mark.raw(), Volume::Scale);
-  return mulDivI64(notional, p.contractMultiplier.raw(), Quantity::Scale);
+  if (!product(p.quantity.raw(), price.raw(), p.contractMultiplier.raw(), raw))
+  {
+    return false;
+  }
+  raw = p.quantity.raw() < 0 ? -raw : raw;
+  return true;
 }
 
 void Account::setMark(SymbolId symbol, double price, int64_t tsNs)
@@ -256,74 +268,133 @@ void Account::evictExpired(int64_t nowNs)
   // rewriting it as zero would throw away every fill still in the window.
 }
 
-Volume Account::totalNotional() const
+Price Account::priceOf(const LeveragedPosition& p) const
 {
-  int64_t n = 0;
-  for (const auto& p : _positions)
-  {
-    const Price mark = markFor(p.symbol);
-    const Price px = mark.raw() > 0 ? mark : p.entryPrice;
-    n = checkedAddI64(n, legNotionalRaw(p, px));
-  }
-  return Volume::fromRaw(n);
+  const Price mark = markFor(p.symbol);
+  return mark.raw() > 0 ? mark : p.entryPrice;
 }
 
-Volume Account::totalUnrealisedPnl() const
+bool Account::addNotional(Legs legs, int64_t& sum) const
 {
-  int64_t upnl = 0;
   for (const auto& p : _positions)
   {
-    const Price mark = markFor(p.symbol);
-    if (mark.raw() <= 0)
-    {
-      continue;  // no mark -> assume valued at entry; zero uPnL.
-    }
-    upnl = checkedAddI64(upnl, legUnrealisedPnlRaw(p, mark));
-  }
-  return Volume::fromRaw(upnl);
-}
-
-Volume Account::marginNotional() const
-{
-  int64_t n = 0;
-  for (const auto& p : _positions)
-  {
-    if (p.isLongOption)
+    if (p.isLongOption && legs == Legs::MarginBearing)
     {
       continue;  // premium-paid long option posts no maintenance margin
     }
-    const Price mark = markFor(p.symbol);
-    const Price px = mark.raw() > 0 ? mark : p.entryPrice;
-    n = checkedAddI64(n, legNotionalRaw(p, px));
+    int64_t notional = 0;
+    if (!legNotional(p, priceOf(p), notional) || !addFitsI64(sum, notional))
+    {
+      return false;
+    }
+    sum += notional;
   }
-  return Volume::fromRaw(n);
+  return true;
 }
 
-Volume Account::marginUnrealisedPnl() const
+bool Account::addUnrealisedPnl(Legs legs, int64_t& sum) const
 {
-  int64_t upnl = 0;
   for (const auto& p : _positions)
   {
-    if (p.isLongOption)
+    if (p.isLongOption && legs == Legs::MarginBearing)
     {
       continue;  // its loss is bounded by the paid premium, not a margin call
     }
     const Price mark = markFor(p.symbol);
     if (mark.raw() <= 0)
     {
-      continue;
+      continue;  // no mark -> assume valued at entry; zero uPnL.
     }
-    upnl = checkedAddI64(upnl, legUnrealisedPnlRaw(p, mark));
+    int64_t pnl = 0;
+    if (!subFitsI64(mark.raw(), p.entryPrice.raw()) ||
+        !product(p.quantity.raw(), mark.raw() - p.entryPrice.raw(), p.contractMultiplier.raw(),
+                 pnl) ||
+        !addFitsI64(sum, pnl))
+    {
+      return false;
+    }
+    sum += pnl;
   }
-  return Volume::fromRaw(upnl);
+  return true;
+}
+
+double Account::wideNotional(Legs legs) const
+{
+  double sum = 0.0;
+  for (const auto& p : _positions)
+  {
+    if (!p.isLongOption || legs == Legs::All)
+    {
+      sum += std::abs(p.quantity.toDouble()) * priceOf(p).toDouble() *
+             p.contractMultiplier.toDouble();
+    }
+  }
+  return sum;
+}
+
+double Account::wideUnrealisedPnl(Legs legs) const
+{
+  double sum = 0.0;
+  for (const auto& p : _positions)
+  {
+    const Price mark = markFor(p.symbol);
+    if (mark.raw() > 0 && (!p.isLongOption || legs == Legs::All))
+    {
+      sum += p.quantity.toDouble() * (mark.toDouble() - p.entryPrice.toDouble()) *
+             p.contractMultiplier.toDouble();
+    }
+  }
+  return sum;
+}
+
+Volume Account::totalNotional() const
+{
+  int64_t sum = 0;
+  return addNotional(Legs::All, sum) ? Volume::fromRaw(sum)
+                                     : Volume::fromDouble(wideNotional(Legs::All));
+}
+
+Volume Account::totalUnrealisedPnl() const
+{
+  int64_t sum = 0;
+  return addUnrealisedPnl(Legs::All, sum) ? Volume::fromRaw(sum)
+                                          : Volume::fromDouble(wideUnrealisedPnl(Legs::All));
+}
+
+Volume Account::marginNotional() const
+{
+  int64_t sum = 0;
+  return addNotional(Legs::MarginBearing, sum)
+             ? Volume::fromRaw(sum)
+             : Volume::fromDouble(wideNotional(Legs::MarginBearing));
+}
+
+Volume Account::marginUnrealisedPnl() const
+{
+  int64_t sum = 0;
+  return addUnrealisedPnl(Legs::MarginBearing, sum)
+             ? Volume::fromRaw(sum)
+             : Volume::fromDouble(wideUnrealisedPnl(Legs::MarginBearing));
 }
 
 Volume Account::crossHeadroom(double tierFraction) const
 {
-  const int64_t notional = marginNotional().raw();
-  const int64_t upnl = marginUnrealisedPnl().raw();
-  const int64_t mmReq = mulDivI64(notional, Volume::fromDouble(tierFraction).raw(), Volume::Scale);
-  return Volume::fromRaw(checkedSubI64(checkedAddI64(_equity.raw(), upnl), mmReq));
+  const Volume fraction = Volume::fromDouble(tierFraction);
+  int64_t notional = 0;
+  int64_t upnl = 0;
+  int64_t headroom = _equity.raw();
+  if (addNotional(Legs::MarginBearing, notional) && addUnrealisedPnl(Legs::MarginBearing, upnl) &&
+      mulDivFitsI64(notional, fraction.raw(), Volume::Scale) && addFitsI64(headroom, upnl))
+  {
+    headroom += upnl;
+    const int64_t required = mulDivI64(notional, fraction.raw(), Volume::Scale);
+    if (subFitsI64(headroom, required))
+    {
+      return Volume::fromRaw(headroom - required);
+    }
+  }
+  return Volume::fromDouble(_equity.toDouble() + wideUnrealisedPnl(Legs::MarginBearing) -
+                            wideNotional(Legs::MarginBearing) * fraction.toDouble());
 }
 
 }  // namespace lrvx

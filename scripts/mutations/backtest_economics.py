@@ -465,8 +465,8 @@ MUTATIONS: list[Mutation] = [
             "no tiers at all is consulted anyway and the flat config rate is "
             "never reached -- a fee of whatever an empty ladder returns",
         file=RESULT,
-        old="  if (_fees.has_value() && _fees->tierCount() > 0)",
-        new="  if (_fees.has_value())",
+        old="  return _config.usePercentageFee && _fees.has_value() && _fees->tierCount() > 0;",
+        new="  return _config.usePercentageFee && _fees.has_value();",
         gtest_filter="BacktestEconomics.RunOnAVenueStackPaysThatStacksFeeTier",
     ),
 

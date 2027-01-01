@@ -11,6 +11,7 @@
 
 #include "lrvx/clearing/leveraged_position.h"
 #include "lrvx/common.h"
+#include "lrvx/util/base/int64_fits.h"
 #include "lrvx/util/base/scale_check.h"
 
 #include <algorithm>
@@ -200,7 +201,8 @@ class Account
 
   // Aggregate views over the position book. All scale each leg by its
   // contractMultiplier, so a 100-multiplier option counts 100x a perp of the
-  // same quantity and price.
+  // same quantity and price. A sum past the range of a Volume reads as the
+  // nearest Volume.
   Volume totalNotional() const;
   Volume totalUnrealisedPnl() const;
   // Margin-bearing subset: the same aggregates but excluding premium-paid long
@@ -214,7 +216,9 @@ class Account
   // liquidated. Long options never push this negative on their own.
   // `tierFraction` is a maintenance-margin fraction (0.005 for 0.5%); it is
   // quantised to the 1e-8 scale before it multiplies the notional, so the
-  // requirement is a fixed-point product like every other number here.
+  // requirement is a fixed-point product like every other number here. When a
+  // number on the way is past the range of a Volume, the headroom is counted in
+  // doubles, from the full notional and PnL.
   Volume crossHeadroom(double tierFraction) const;
 
  private:
@@ -223,11 +227,24 @@ class Account
 
   void evictExpired(int64_t nowNs);
 
-  // One leg's marked PnL and one leg's notional, in the fixed point both the
-  // aggregates and closePosition() read them through, so the three can never
-  // disagree about what a leg is worth.
+  // One leg's marked PnL, as closePosition() books it. The aggregates round it
+  // at the same two steps.
   static int64_t legUnrealisedPnlRaw(const LeveragedPosition& p, Price mark);
-  static int64_t legNotionalRaw(const LeveragedPosition& p, Price mark);
+  // One leg's notional. False when it does not fit into a raw.
+  static bool legNotional(const LeveragedPosition& p, Price price, int64_t& raw);
+
+  enum class Legs
+  {
+    All,
+    MarginBearing,
+  };
+  // The sums over the legs: false when a number on the way does not fit into a
+  // raw, and the same sums in doubles for that case.
+  bool addNotional(Legs legs, int64_t& sum) const;
+  bool addUnrealisedPnl(Legs legs, int64_t& sum) const;
+  double wideNotional(Legs legs) const;
+  double wideUnrealisedPnl(Legs legs) const;
+  Price priceOf(const LeveragedPosition& p) const;
 
   uint64_t _accountId{0};
   Volume _equity{};

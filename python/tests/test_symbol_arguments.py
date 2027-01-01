@@ -275,6 +275,13 @@ def _touch(runner: lrvx.Runner, files: dict[str, str], symbol) -> None:
             runner.on_trade(watched, 100.0, 1.0, True)
 
 
+def _correct(runner: lrvx.Runner, files: dict[str, str], symbol) -> None:
+    runner.correct_position(runner.watcher, symbol, 3.0)
+    for watched in (BINANCE, BYBIT):
+        if runner.watcher.position(watched) == 3.0:
+            runner.on_trade(watched, 100.0, 1.0, True)
+
+
 def _seed(runner: lrvx.Runner, files: dict[str, str], symbol) -> None:
     runner.seed_position(runner.watcher, symbol, 3.0)
     for watched in (BINANCE, BYBIT):
@@ -333,6 +340,7 @@ FEEDS = {
     "on_bar": _live(lambda r, f, s: r.on_bar(s, 100.0, 100.0, 100.0, 100.0)),
     "on_order_event": _live(lambda r, f, s: r.on_order_event(7, s, "buy", "ACCEPTED")),
     "seed_position": _watched(_seed),
+    "correct_position": _watched(_correct),
     "replay_tape": _live(lambda r, f, s: r.replay_tape(
         f["tape"], lrvx.SimulatedExecutor(), tape_symbol_id=BINANCE, symbol=s)),
     "session_trade": _session(lambda r, s: r.session_trade(s, 100.0, 1.0, True, T0)),
