@@ -89,8 +89,9 @@ export function parseSegment(buf: ArrayBuffer): LrvxEvent[] {
   const indexOff = readU64(view, 40);
   // For uncompressed segments, stop the frame loop at the index trailer
   // so its bytes do not get misread as another FrameHeader.
-  const frameStreamEnd = !compressed && indexOff > 0n
-    ? Number(indexOff)
+  // A cut-off file can end before the index its header points to.
+  const dataEnd = indexOff > 0n
+    ? Math.min(Number(indexOff), buf.byteLength)
     : buf.byteLength;
 
   // If compressed, walk CompressedBlocks and concatenate the decompressed
@@ -100,14 +101,16 @@ export function parseSegment(buf: ArrayBuffer): LrvxEvent[] {
   if (compressed) {
     const chunks: Uint8Array[] = [];
     let bp = 64;
-    const stopAt = indexOff > 0n ? Number(indexOff) : buf.byteLength;
-    while (bp + 16 <= stopAt) {
+    while (bp + 16 <= dataEnd) {
       if (readU32(view, bp) !== MAGIC_BLOCK) {
         throw new Error('bad LZ4 block magic at offset ' + bp);
       }
       const csize = readU32(view, bp + 4);
       const osize = readU32(view, bp + 8);
       bp += 16;
+      if (bp + csize > dataEnd) {
+        break; // cut-off block: keep what was read before it
+      }
       const src = new Uint8Array(buf, bp, csize);
       const dst = new Uint8Array(osize);
       lz4DecompressBlock(src, dst);
@@ -120,7 +123,7 @@ export function parseSegment(buf: ArrayBuffer): LrvxEvent[] {
     let off = 0;
     for (const c of chunks) { frameBuf.set(c, off); off += c.length; }
   } else {
-    frameBuf = new Uint8Array(buf, 64, frameStreamEnd - 64);
+    frameBuf = new Uint8Array(buf, 64, dataEnd - 64);
   }
 
   return parseFrameStream(frameBuf);
@@ -264,7 +267,7 @@ export async function parseLrvxDirectory(
     const manifest = JSON.parse(await manifestFile.text()) as LrvxManifest;
     for (const segMeta of manifest.segments) {
       const segFile = files.find((f) => f.name === segMeta.name);
-      if (!segFile) continue;
+      if (!segFile) throw new Error(`segment ${segMeta.name} is listed in manifest.json but missing`);
       const buf = await segFile.arrayBuffer();
       // Not push(...events): spreading a large segment passes every event
       // as one argument and overflows the call stack.
