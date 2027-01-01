@@ -135,7 +135,9 @@ bookBus->subscribe(strategy.get());
 execBus->subscribe(strategy.get());
 
 // Add optional subscribers. The second parameter is `required` and
-// defaults to true — pass false to let a slow consumer drop events.
+// defaults to true. Pass false for a consumer the bus can go on without if
+// its handler throws. To let a slow one drop events as well, set
+// `dropBehindOptional` in the bus health config.
 tradeBus->subscribe(logger.get(), /*required=*/false);
 tradeBus->subscribe(metrics.get(), /*required=*/false);
 ```

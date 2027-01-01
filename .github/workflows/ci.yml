@@ -189,9 +189,10 @@ jobs:
     runs-on: ubuntu-24.04
     # Observed: ~10 min warm. This is the job that hung for hours on PR #470
     # (one step left a process alive with nothing left to do). On a cold
-    # cache 30 min once cut the demo step off; 45 leaves the hang guard in
-    # place with a margin.
-    timeout-minutes: 45
+    # cache 30 min once cut the demo step off. A change to common headers on a
+    # slow machine took 30 min to build and 14 to test, and 45 cut that off
+    # after the last test; 60 leaves the hang guard in place with a margin.
+    timeout-minutes: 60
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       # ccache defaults to comparing the compiler binary's mtime, and
@@ -248,7 +249,7 @@ jobs:
       # here test_fit_scipy_matches_or_beats_grid_rmse always skips while
       # its mirror (missing-dependency error message) always passes, so the
       # suite summary reads clean either way.
-      run: python3 -m pip install --break-system-packages "pybind11>=3.1.0,<3.2" numpy scipy "pybind11-stubgen<3" mypy pyright pytest ruff
+      run: python3 -m pip install --break-system-packages "pybind11>=3.1.0,<3.2" numpy scipy "pybind11-stubgen<3" mypy pyright pytest "pytest-xdist==3.9.0" ruff
 
     - name: Build and Install GoogleTest
       run: |
@@ -324,9 +325,11 @@ jobs:
 
     # The whole suite, not a hand-listed subset: a file nobody remembers to add
     # to a list never runs. scripts/check_suite_discovery.py fails CI if a test
-    # file is not reachable.
+    # file is not reachable. One process per core; a file stays in one process,
+    # so its tests run in order and its module fixtures are made once. With
+    # restarts a test that kills its process would be run again and again.
     - name: Python test suite
-      run: PYTHONPATH=build/python python3 -m pytest python/tests -q
+      run: PYTHONPATH=build/python python3 -m pytest python/tests -q -n "$(nproc)" --dist loadfile --max-worker-restart=0
 
     # LrvxTradingEnv is a gymnasium.Env where gymnasium is installed and has
     # its own spaces where it is not. The suite above covers the second case.
@@ -725,9 +728,13 @@ jobs:
     needs: [format-check]
     if: needs.format-check.outputs.cpp != 'false'
     runs-on: windows-latest
-    # Observed: ~13 min. The step-level timeout-minutes below is separate --
-    # that one bounds a single flaky-network step, not the whole job.
-    timeout-minutes: 30
+    # The build takes up to 10 min after a change to a header that most files
+    # include, and 25 when the cache has next to nothing for the tests, as after
+    # a change of GoogleTest. The tests take several more, and a pull request
+    # does not save the cache, so a second run is no shorter. The step-level
+    # timeout-minutes below is separate -- that one bounds a single
+    # flaky-network step, not the whole job.
+    timeout-minutes: 60
 
     env:
       # The VC++ telemetry uploader touches freshly linked binaries and
@@ -739,8 +746,14 @@ jobs:
       # vcpkg release 2026.07.29. A tag, resolved to its commit, so the
       # toolchain is the same on every run and the cache key is stable.
       VCPKG_PIN: 'c76c06644034521fb761a39f8f52d8e87d1103d5'
-      VCPKG_PACKAGES: 'lz4:x64-windows gtest:x64-windows benchmark:x64-windows'
+      # No gtest: the DLLs of vcpkg run no tests at all, see LRVX_FETCH_GTEST
+      # in CMakeLists.txt.
+      VCPKG_PACKAGES: 'lz4:x64-windows benchmark:x64-windows'
       SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      # Unlike ccache, sccache cannot drop what a run did not use, only the
+      # oldest entries past this size. The default is 10 GiB, and two sets of
+      # caches then no longer fit the 10 GB GitHub gives the repository.
+      SCCACHE_CACHE_SIZE: 500M
 
     steps:
     - uses: actions/checkout@v5
@@ -880,6 +893,7 @@ jobs:
               -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
               -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake" `
               -DLRVX_LTO=OFF `
+              -DLRVX_FETCH_GTEST=ON `
               -DLRVX_BUILD_TESTS=ON `
               -DLRVX_BUILD_BENCHMARKS=ON `
               -DLRVX_BUILD_DEMO=ON `
@@ -943,6 +957,8 @@ jobs:
       VCPKG_PIN: 'c76c06644034521fb761a39f8f52d8e87d1103d5'
       VCPKG_PACKAGES: 'lz4:x64-windows benchmark:x64-windows'
       SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      # See windows-msvc.
+      SCCACHE_CACHE_SIZE: 500M
 
     steps:
     - uses: actions/checkout@v5
@@ -1540,8 +1556,9 @@ jobs:
     needs: [format-check]
     if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
-    # Observed: ~9 min on a cold cache.
-    timeout-minutes: 20
+    # Observed: 19-20 min on a cold cache, which is also what a change to the
+    # venue's headers gets.
+    timeout-minutes: 30
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       # Same reason as venue-optional: apt-get gives the compiler a fresh
@@ -1659,7 +1676,7 @@ jobs:
     needs: [format-check]
     if: needs.format-check.outputs.cpp != 'false'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_COMPILERCHECK: content

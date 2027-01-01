@@ -37,5 +37,5 @@ signing swaps, watching the mempool, setting gas, and protecting against MEV
 live in the downstream connector that wraps this one. That split is the whole
 point of the architecture: the engine models the venue, and the chain-specific
 work stays outside it. The synthetic book here is a reference approximation,
-pricing both sides from the same impact curve; a production connector would
-price each side from its own swap direction.
+pricing each side from its own swap direction on the curve; a production
+connector would still do the chain-side work above.

@@ -366,12 +366,12 @@ void test_tls_fix_session()
   std::mutex m;
   MatchingEngine<MatchingBook> eng(cfg(), [&](const OutboundEvent& e)
                                    { registry.route(e); });
-  FixSessionHost fixHost;
+  FixSessionHost fixHost{SymbolScales{}};
   const SessionRegistry::Encoder encoder =
       [](const OutboundEvent& e, uint64_t seq, int64_t tsNs, std::vector<uint8_t>& out)
   {
     const std::string msg =
-        FixCodec::encode(e, seq, "VENUE", "CLIENT", FixSession::sendingTime(tsNs));
+        FixCodec::encode(SymbolScales{}, e, seq, "VENUE", "CLIENT", FixSession::sendingTime(tsNs));
     if (msg.empty())
     {
       return false;
@@ -380,7 +380,7 @@ void test_tls_fix_session()
     return true;
   };
   TlsGateway gw([](const uint8_t* p, size_t n)
-                { return FixCodec::decode(std::string(reinterpret_cast<const char*>(p), n)); },
+                { return FixCodec::decode(SymbolScales{}, std::string(reinterpret_cast<const char*>(p), n)); },
                 /*account*/ 1);
   gw.setDelivery(&registry, encoder);
   gw.setFixSession(&fixHost);

@@ -34,37 +34,21 @@ namespace lrvx
 struct CachedPositionState
 {
   std::deque<Lot> lots;
+  int64_t averageRest{0};  // as in PositionState
   int64_t cachedNetQty{0};
   Price realizedPnl{};
 
   Quantity position() const { return Quantity::fromRaw(cachedNetQty); }
 
-  Price avgEntryPrice() const
-  {
-    if (lots.empty())
-    {
-      return Price{};
-    }
-    int64_t totalQty = 0;
-    int64_t totalCost = 0;
-    for (const auto& lot : lots)
-    {
-      int64_t absQty = std::abs(lot.quantity.raw());
-      totalQty += absQty;
-      totalCost += (Quantity::fromRaw(absQty) * lot.price).raw();
-    }
-    if (totalQty == 0)
-    {
-      return Price{};
-    }
-    return Volume::fromRaw(totalCost) / Quantity::fromRaw(totalQty);
-  }
+  Price avgEntryPrice() const { return detail::averageOf(lots); }
 };
 
 struct PerSidePositionState
 {
   std::deque<Lot> longLots;
   std::deque<Lot> shortLots;
+  int64_t longAverageRest{0};  // as in PositionState, one for each side
+  int64_t shortAverageRest{0};
   int64_t cachedLongQty{0};
   int64_t cachedShortQty{0};
   Price realizedPnl{};
@@ -73,30 +57,8 @@ struct PerSidePositionState
   Quantity shortPosition() const { return Quantity::fromRaw(cachedShortQty); }
   Quantity netPosition() const { return Quantity::fromRaw(cachedLongQty - cachedShortQty); }
 
-  Price longAvgEntryPrice() const { return avgEntryForLots(longLots); }
-  Price shortAvgEntryPrice() const { return avgEntryForLots(shortLots); }
-
- private:
-  static Price avgEntryForLots(const std::deque<Lot>& lots)
-  {
-    if (lots.empty())
-    {
-      return Price{};
-    }
-    int64_t totalQty = 0;
-    int64_t totalCost = 0;
-    for (const auto& lot : lots)
-    {
-      int64_t absQty = std::abs(lot.quantity.raw());
-      totalQty += absQty;
-      totalCost += (Quantity::fromRaw(absQty) * lot.price).raw();
-    }
-    if (totalQty == 0)
-    {
-      return Price{};
-    }
-    return Volume::fromRaw(totalCost) / Quantity::fromRaw(totalQty);
-  }
+  Price longAvgEntryPrice() const { return detail::averageOf(longLots); }
+  Price shortAvgEntryPrice() const { return detail::averageOf(shortLots); }
 };
 
 // Thread-safe proxy for accessing PositionGroupTracker.
@@ -543,7 +505,7 @@ class MultiModePositionTracker : public IPositionManager
       case PositionAggregationMode::GROUPED:
       {
         int64_t longRaw = 0, shortRaw = 0;
-        int64_t longCost = 0, shortCost = 0;
+        detail::WeightedPriceSum longSum, shortSum;
         _groups->forEachOpen([&](const IndividualPosition& p)
                              {
           if (p.symbol != symbol){ return;
@@ -551,23 +513,17 @@ class MultiModePositionTracker : public IPositionManager
           if (p.side == Side::BUY)
           {
             longRaw += p.quantity.raw();
-            longCost += (p.quantity * p.entryPrice).raw();
+            longSum.add(p.quantity, p.entryPrice);
           }
           else
           {
             shortRaw += p.quantity.raw();
-            shortCost += (p.quantity * p.entryPrice).raw();
+            shortSum.add(p.quantity, p.entryPrice);
           } });
         snap.longQty = Quantity::fromRaw(longRaw);
         snap.shortQty = Quantity::fromRaw(shortRaw);
-        if (longRaw > 0)
-        {
-          snap.longAvgEntry = Volume::fromRaw(longCost) / Quantity::fromRaw(longRaw);
-        }
-        if (shortRaw > 0)
-        {
-          snap.shortAvgEntry = Volume::fromRaw(shortCost) / Quantity::fromRaw(shortRaw);
-        }
+        snap.longAvgEntry = longSum.average();
+        snap.shortAvgEntry = shortSum.average();
         snap.realizedPnl = _groups->realizedPnl(symbol);
         break;
       }
@@ -636,7 +592,7 @@ class MultiModePositionTracker : public IPositionManager
       int64_t absSignedQty = std::abs(signedQty);
       int64_t absCurrentPos = std::abs(currentPos);
       int64_t qtyToClose = std::min(absSignedQty, absCurrentPos);
-      Price pnl = closeLots(s.lots, Quantity::fromRaw(qtyToClose), price, currentPos > 0);
+      Price pnl = closeLots(s.lots, s.averageRest, Quantity::fromRaw(qtyToClose), price, currentPos > 0);
       s.realizedPnl = Price::fromRaw(s.realizedPnl.raw() + pnl.raw());
       s.cachedNetQty += signedQty;
 
@@ -644,12 +600,12 @@ class MultiModePositionTracker : public IPositionManager
       if (remaining > 0)
       {
         Quantity remQty = Quantity::fromRaw(signedQty > 0 ? remaining : -remaining);
-        addLot(s.lots, remQty, price);
+        addLot(s.lots, s.averageRest, remQty, price);
       }
     }
     else
     {
-      addLot(s.lots, Quantity::fromRaw(signedQty), price);
+      addLot(s.lots, s.averageRest, Quantity::fromRaw(signedQty), price);
       s.cachedNetQty += signedQty;
     }
   }
@@ -665,14 +621,14 @@ class MultiModePositionTracker : public IPositionManager
         int64_t closeRaw = std::min(qty.raw(), s.cachedShortQty);
         if (closeRaw > 0)
         {
-          Price pnl = closeLots(s.shortLots, Quantity::fromRaw(closeRaw), order.price, false);
+          Price pnl = closeLots(s.shortLots, s.shortAverageRest, Quantity::fromRaw(closeRaw), order.price, false);
           s.cachedShortQty -= closeRaw;
           s.realizedPnl = Price::fromRaw(s.realizedPnl.raw() + pnl.raw());
           return true;
         }
         return false;
       }
-      addLot(s.longLots, qty, order.price);
+      addLot(s.longLots, s.longAverageRest, qty, order.price);
       s.cachedLongQty += qty.raw();
       return qty.raw() != 0;
     }
@@ -682,14 +638,14 @@ class MultiModePositionTracker : public IPositionManager
       int64_t closeRaw = std::min(qty.raw(), s.cachedLongQty);
       if (closeRaw > 0)
       {
-        Price pnl = closeLots(s.longLots, Quantity::fromRaw(closeRaw), order.price, true);
+        Price pnl = closeLots(s.longLots, s.longAverageRest, Quantity::fromRaw(closeRaw), order.price, true);
         s.cachedLongQty -= closeRaw;
         s.realizedPnl = Price::fromRaw(s.realizedPnl.raw() + pnl.raw());
         return true;
       }
       return false;
     }
-    addLot(s.shortLots, qty, order.price);
+    addLot(s.shortLots, s.shortAverageRest, qty, order.price);
     s.cachedShortQty += qty.raw();
     return qty.raw() != 0;
   }
@@ -817,15 +773,11 @@ class MultiModePositionTracker : public IPositionManager
     // spread between the two fills.
     const int64_t signedFill = (pos->side == Side::SELL) ? -fillQty.raw() : fillQty.raw();
     _groups->addToNetCache(pos->symbol, signedFill);
-    const int64_t newQtyRaw = pos->quantity.raw() + fillQty.raw();
-    if (newQtyRaw != 0)
-    {
-      const Volume held = pos->quantity * pos->entryPrice;
-      const Volume added = fillQty * order.price;
-      pos->entryPrice =
-          Volume::fromRaw(held.raw() + added.raw()) / Quantity::fromRaw(newQtyRaw);
-    }
-    pos->quantity = Quantity::fromRaw(newQtyRaw);
+    detail::AverageCost entry{pos->entryPrice, pos->entryRest};
+    entry.add(pos->quantity, fillQty, order.price);
+    pos->entryPrice = entry.price;
+    pos->entryRest = entry.rest;
+    pos->quantity = Quantity::fromRaw(pos->quantity.raw() + fillQty.raw());
     return true;
   }
 
@@ -841,26 +793,11 @@ class MultiModePositionTracker : public IPositionManager
     return gid;
   }
 
-  void addLot(std::deque<Lot>& lots, Quantity signedQty, Price price)
+  void addLot(std::deque<Lot>& lots, int64_t& rest, Quantity signedQty, Price price)
   {
     if (_costBasis == CostBasisMethod::AVERAGE && !lots.empty())
     {
-      int64_t newQty = lots.front().quantity.raw() + signedQty.raw();
-      if (newQty != 0)
-      {
-        Quantity absOld = Quantity::fromRaw(std::abs(lots.front().quantity.raw()));
-        Quantity absNew = Quantity::fromRaw(std::abs(signedQty.raw()));
-        Volume oldNotional = absOld * lots.front().price;
-        Volume newNotional = absNew * price;
-        Volume totalNotional = Volume::fromRaw(oldNotional.raw() + newNotional.raw());
-        Quantity absTotal = Quantity::fromRaw(std::abs(newQty));
-        lots.front().quantity = Quantity::fromRaw(newQty);
-        lots.front().price = totalNotional / absTotal;
-      }
-      else
-      {
-        lots.clear();
-      }
+      detail::addAtAverage(lots.front(), rest, signedQty, price);
     }
     else
     {
@@ -868,7 +805,8 @@ class MultiModePositionTracker : public IPositionManager
     }
   }
 
-  Price closeLots(std::deque<Lot>& lots, Quantity qtyToClose, Price closePrice, bool wasLong)
+  Price closeLots(std::deque<Lot>& lots, int64_t& rest, Quantity qtyToClose, Price closePrice,
+                  bool wasLong)
   {
     int64_t pnl = 0;
     int64_t remaining = qtyToClose.raw();
@@ -879,13 +817,7 @@ class MultiModePositionTracker : public IPositionManager
       int64_t lotQty = std::abs(lot.quantity.raw());
       int64_t closeQty = std::min(remaining, lotQty);
 
-      Price priceDiff = closePrice - lot.price;
-      Volume lotPnl = Quantity::fromRaw(closeQty) * priceDiff;
-      if (!wasLong)
-      {
-        lotPnl = Volume::fromRaw(-lotPnl.raw());
-      }
-      pnl += lotPnl.raw();
+      pnl += detail::closeFromLot(lot, rest, Quantity::fromRaw(closeQty), closePrice, wasLong).raw();
       remaining -= closeQty;
 
       if (closeQty >= lotQty)

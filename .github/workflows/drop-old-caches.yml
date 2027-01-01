@@ -9,7 +9,7 @@ name: Drop old caches
 on:
   workflow_run:
     # Every workflow that saves a compiler cache.
-    workflows: [Build and Test, Build matrix, macOS, Benchmarks (nightly)]
+    workflows: [Build and Test, Build matrix, macOS]
     types: [completed]
     branches: [main]
   workflow_dispatch:

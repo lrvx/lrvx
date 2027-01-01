@@ -438,6 +438,70 @@ TEST(RSI, NaNInputHandled)
   EXPECT_TRUE(hasValid);
 }
 
+// The warm-up of the input is not a part of the RSI's own: the RSI of an EMA is
+// the RSI of the values that the EMA has.
+TEST(RSI, WarmupStartsAtTheFirstValue)
+{
+  const auto p = prices();
+  const auto ema = EMA(5).compute(p);
+  const auto result = RSI(4).compute(ema);
+  const auto expected = RSI(4).compute(std::span(ema).subspan(4));
+  ASSERT_GT(expected.size(), 5u);
+  for (size_t i = 0; i < 4; ++i)
+  {
+    EXPECT_TRUE(std::isnan(result[i])) << i;
+  }
+  for (size_t i = 0; i < expected.size(); ++i)
+  {
+    SCOPED_TRACE(i);
+    if (i < 4)
+    {
+      EXPECT_TRUE(std::isnan(expected[i]));
+      EXPECT_TRUE(std::isnan(result[i + 4]));
+    }
+    else
+    {
+      EXPECT_EQ(result[i + 4], expected[i]);
+    }
+  }
+}
+
+TEST(RSI, NaNInsideWarmupRestartsIt)
+{
+  const double nan = std::nan("");
+  const auto result = RSI(3).compute(std::vector<double>{9, 1, 7, nan, 10, 11, 13, 12, 12});
+  for (size_t i = 0; i < 7; ++i)
+  {
+    EXPECT_TRUE(std::isnan(result[i])) << i;
+  }
+  // Gains 1 and 2, loss 1.
+  EXPECT_DOUBLE_EQ(result[7], 75.0);
+  EXPECT_DOUBLE_EQ(result[8], 75.0);
+}
+
+TEST(RSI, NaNAfterWarmupHoldsTheLastValue)
+{
+  const double nan = std::nan("");
+  const auto result = RSI(3).compute(std::vector<double>{10, 11, 13, 12, nan, 20, 21});
+  EXPECT_DOUBLE_EQ(result[3], 75.0);
+  EXPECT_DOUBLE_EQ(result[4], 75.0);
+  EXPECT_DOUBLE_EQ(result[5], 75.0);  // No difference yet: the bar before is missing.
+  // Gains (3 / 3 * 2 + 1) / 3 = 1, losses 1 / 3 * 2 / 3 = 2 / 9.
+  EXPECT_NEAR(result[6], 100.0 - 100.0 / (1.0 + 4.5), 1e-9);
+}
+
+TEST(RSI, WithoutAnyValueHasNone)
+{
+  for (const double v : RSI(3).compute(std::vector<double>(10, std::nan(""))))
+  {
+    EXPECT_TRUE(std::isnan(v));
+  }
+  for (const double v : RSI(0).compute(std::vector<double>{1, 2, 3}))
+  {
+    EXPECT_TRUE(std::isnan(v));
+  }
+}
+
 // The rolling-sum family (SMA/RMA/Bollinger/VWAP/CCI) used to have no NaN
 // handling at all: one bad candle poisoned _period outputs and, worse, the
 // underflowed `_period - 1` index on a zero period was a heap-buffer-overflow
@@ -2075,6 +2139,51 @@ TEST(Correlation, EmptyInput)
   Correlation corr(3);
   auto result = corr.compute(std::span<const double>{}, std::span<const double>{});
   EXPECT_TRUE(result.empty());
+}
+
+// A window is correlated by how its values move, wherever they lie. Adding a
+// constant that every value can hold exactly changes nothing.
+TEST(Correlation, FarFromZeroGivesTheSameAsNearZero)
+{
+  // Steps of 1/128, so every sum below is exact.
+  const std::vector<double> x = {0, 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9};
+  const std::vector<double> y = {2, 7, 1, 8, 2, 8, 1, 8, 2, 8, 4, 5, 9, 0, 4, 5};
+  const auto at = [](const std::vector<double>& v, double level)
+  {
+    std::vector<double> out;
+    for (double d : v)
+    {
+      out.push_back(level + d / 128.0);
+    }
+    return out;
+  };
+  const Correlation corr(8);
+  const auto expected = corr.compute(at(x, 0.0), at(y, 0.0));
+  for (double level : {100.0, 100'000.0, 1e9, 1e12})
+  {
+    SCOPED_TRACE(level);
+    const auto actual = corr.compute(at(x, level), at(y, level));
+    for (size_t i = 7; i < x.size(); ++i)
+    {
+      EXPECT_NEAR(actual[i], expected[i], 1e-9) << i;
+    }
+  }
+}
+
+TEST(Correlation, WithTheTimeInNanosecondsStaysInRange)
+{
+  std::vector<double> time, price;
+  for (int i = 0; i < 40; ++i)
+  {
+    time.push_back(1'798'611'600e9 + 60e9 * i);  // one bar a minute
+    price.push_back(100.0 + i);
+  }
+  const auto result = Correlation(10).compute(time, price);
+  for (size_t i = 9; i < result.size(); ++i)
+  {
+    EXPECT_LE(result[i], 1.0) << i;
+    EXPECT_NEAR(result[i], 1.0, 1e-9) << i;
+  }
 }
 
 // Flat windows: every value equal. The mean of equal prices is often one

@@ -112,7 +112,7 @@ zero.
 ```cpp
 Price currentPrice = Price::fromDouble(50100.0);
 Volume pnl = tracker.unrealizedPnl(symbol, currentPrice);
-// pnl = totalQty * (currentPrice - avgEntry)
+// pnl = totalQty * currentPrice - costBasis
 ```
 
 ### Custom Valuation
@@ -145,10 +145,13 @@ error of roughly a third of its notional at every price.
 
 ### Reducing (fill against the position)
 ```cpp
-Price avgEntry = cost / qty;              // signed on both sides
-cost = cost - (reduceSigned * avgEntry);  // unwind at the average already booked
+cost = cost * (qty - reduceSigned) / qty;  // the part that stays keeps its share
 qty  = qty - reduceSigned;
 ```
+
+The share is taken of the cost itself. An average price is rounded to 1e-8, and
+going through it took a little of the cost away at every reduction, which a
+large position in a cheap coin could see.
 
 ### Crossing through flat
 A fill larger than the position closes it at the average and opens the

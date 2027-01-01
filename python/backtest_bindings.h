@@ -19,6 +19,7 @@
 #include "order_type_bindings.h"
 #include "rate_limit_bindings.h"
 
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -153,6 +154,14 @@ inline SlippageProfile makePyProfile(const char* where, const std::string& model
   return p;
 }
 
+inline SlippageProfile makeFinitePyProfile(const char* where, const std::string& model,
+                                           int32_t ticks, double tick_size, double bps,
+                                           double impact)
+{
+  requireFinite(where, {{"tick_size", tick_size}, {"bps", bps}, {"impact_coeff", impact}});
+  return makePyProfile(where, model, ticks, tick_size, bps, impact);
+}
+
 // Wraps SimulatedExecutor + SimulatedClock for standalone use
 class PySimulatedExecutor
 {
@@ -173,6 +182,10 @@ class PySimulatedExecutor
                    double trigger = 0.0, double trailingOffset = 0.0,
                    int32_t trailingBps = 0)
   {
+    requireFinite("submit_order", {{"price", price},
+                                   {"quantity", qty},
+                                   {"trigger", trigger},
+                                   {"trailing_offset", trailingOffset}});
     Order order;
     order.id = id;
     order.side = parseSide(sideStr);
@@ -194,11 +207,7 @@ class PySimulatedExecutor
     // so `price` doubles as the trigger when the caller left `trigger`
     // unset. STOP_LIMIT / TAKE_PROFIT_LIMIT need both values and fall
     // back the same way only when no explicit trigger is given.
-    const bool isConditional =
-        order.type == OrderType::STOP_MARKET || order.type == OrderType::STOP_LIMIT ||
-        order.type == OrderType::TAKE_PROFIT_MARKET ||
-        order.type == OrderType::TAKE_PROFIT_LIMIT;
-    if (isConditional)
+    if (waitsForTrigger(order.type))
     {
       order.triggerPrice = Price::fromDouble(trigger > 0.0 ? trigger : price);
     }
@@ -238,6 +247,7 @@ class PySimulatedExecutor
   //               left as it was.
   std::string modifyOrder(uint64_t id, double newPrice, double newQty, uint32_t symbol)
   {
+    requireFinite("modify_order", {{"new_price", newPrice}, {"new_quantity", newQty}});
     Order order{.id = id, .symbol = symbol};
     if (const std::optional<Order> requested = _executor.orderAsRequested(id))
     {
@@ -291,22 +301,31 @@ class PySimulatedExecutor
                      const std::string& stopSide, const std::string& stopType,
                      double stopTriggerPrice)
   {
-    BracketOrder b;
-    b.bracketId = bracketId;
-    b.symbol = symbol;
-    b.entry.side = parseSide(entrySide);
-    b.entry.type = parseOrderType(entryType);
-    b.entry.price = Price::fromDouble(entryPrice);
-    b.entry.quantity = Quantity::fromDouble(quantity);
-    b.takeProfit.side = parseSide(tpSide);
-    b.takeProfit.type = parseOrderType(tpType);
-    b.takeProfit.price = Price::fromDouble(tpPrice);
-    b.takeProfit.quantity = Quantity::fromDouble(quantity);
-    b.stop.side = parseSide(stopSide);
-    b.stop.type = parseOrderType(stopType);
-    b.stop.triggerPrice = Price::fromDouble(stopTriggerPrice);
-    b.stop.quantity = Quantity::fromDouble(quantity);
-    _executor.submitBracket(b);
+    requireFinite("submit_bracket", {{"entry_price", entryPrice},
+                                     {"quantity", quantity},
+                                     {"tp_price", tpPrice},
+                                     {"stop_trigger_price", stopTriggerPrice}});
+    const OrderType entry = parseOrderType(entryType);
+    if (entry == OrderType::TRAILING_STOP)
+    {
+      throw py::value_error(
+          "submit_bracket: entry_type 'trailing_stop' needs an offset, and a bracket takes none");
+    }
+    // An exit of any other type closes the position as soon as it is armed, or never.
+    const OrderType takeProfit =
+        parseChoice<OrderType>("bracket tp_type", tpType,
+                               {{"limit", OrderType::LIMIT},
+                                {"iceberg", OrderType::ICEBERG},
+                                {"tp_market", OrderType::TAKE_PROFIT_MARKET},
+                                {"tp_limit", OrderType::TAKE_PROFIT_LIMIT}});
+    const OrderType stop = parseChoice<OrderType>("bracket stop_type", stopType,
+                                                  {{"stop_market", OrderType::STOP_MARKET},
+                                                   {"stop_limit", OrderType::STOP_LIMIT}});
+    _executor.submitBracket({.bracketId = bracketId,
+                             .symbol = symbol,
+                             .entry = bracketLeg(entrySide, entry, entryPrice, quantity),
+                             .takeProfit = bracketLeg(tpSide, takeProfit, tpPrice, quantity),
+                             .stop = bracketLeg(stopSide, stop, stopTriggerPrice, quantity)});
   }
   void cancelBracket(uint64_t bracketId) { _executor.cancelBracket(bracketId); }
   void setBracketChildArmMode(const std::string& mode)
@@ -338,6 +357,9 @@ class PySimulatedExecutor
   void submitIceberg(uint64_t id, const std::string& sideStr, double price,
                      double totalQty, double visibleQty, uint32_t symbol)
   {
+    requireFinite("submit_iceberg", {{"price", price},
+                                     {"total_quantity", totalQty},
+                                     {"visible_quantity", visibleQty}});
     Order o;
     o.id = id;
     o.side = parseSide(sideStr);
@@ -355,6 +377,7 @@ class PySimulatedExecutor
   }
   void setIcebergSizeRandomisationPct(double pct)
   {
+    requireFinite("set_iceberg_size_randomisation_pct", {{"pct", pct}});
     _executor.setIcebergSizeRandomisationPct(pct);
   }
   void setIcebergPriorityMode(const std::string& mode)
@@ -373,6 +396,7 @@ class PySimulatedExecutor
 
   void onBar(uint32_t symbol, double closePrice)
   {
+    requireFinite("on_bar", {{"close_price", closePrice}});
     _executor.onBar(symbol, Price::fromDouble(closePrice));
   }
 
@@ -383,6 +407,10 @@ class PySimulatedExecutor
   void onBarOhlc(uint32_t symbol, double openPrice, double highPrice, double lowPrice,
                  double closePrice)
   {
+    requireFinite("on_bar_ohlc", {{"open", openPrice},
+                                  {"high", highPrice},
+                                  {"low", lowPrice},
+                                  {"close", closePrice}});
     _executor.onBar(symbol, Price::fromDouble(openPrice), Price::fromDouble(highPrice),
                     Price::fromDouble(lowPrice), Price::fromDouble(closePrice));
   }
@@ -397,11 +425,13 @@ class PySimulatedExecutor
 
   void onTrade(uint32_t symbol, double price, bool isBuy)
   {
+    requireFinite("on_trade", {{"price", price}});
     _executor.onTrade(symbol, Price::fromDouble(price), isBuy);
   }
 
   void onTradeQty(uint32_t symbol, double price, double qty, bool isBuy)
   {
+    requireFinite("on_trade_qty", {{"price", price}, {"quantity", qty}});
     _executor.onTrade(symbol, Price::fromDouble(price), Quantity::fromDouble(qty), isBuy);
   }
 
@@ -409,12 +439,17 @@ class PySimulatedExecutor
   void onBestLevels(uint32_t symbol, double bidPrice, double bidQty, double askPrice,
                     double askQty)
   {
+    requireFinite("on_best_levels", {{"bid_price", bidPrice},
+                                     {"bid_qty", bidQty},
+                                     {"ask_price", askPrice},
+                                     {"ask_qty", askQty}});
     onTopOfBook(symbol, std::make_pair(bidPrice, bidQty), std::make_pair(askPrice, askQty));
   }
 
   void onTopOfBook(uint32_t symbol, const std::optional<std::pair<double, double>>& bid,
                    const std::optional<std::pair<double, double>>& ask)
   {
+    requireFiniteTouch("on_top_of_book", bid, ask);
     std::pmr::monotonic_buffer_resource pool(256);
     std::pmr::vector<BookLevel> bids(&pool);
     std::pmr::vector<BookLevel> asks(&pool);
@@ -433,6 +468,7 @@ class PySimulatedExecutor
                       const std::vector<std::pair<double, double>>& bidLevels,
                       const std::vector<std::pair<double, double>>& askLevels)
   {
+    requireFiniteLevels("on_book_snapshot", bidLevels, askLevels);
     std::pmr::monotonic_buffer_resource pool(1024);
     std::pmr::vector<BookLevel> bids(&pool);
     std::pmr::vector<BookLevel> asks(&pool);
@@ -454,16 +490,16 @@ class PySimulatedExecutor
   void setDefaultSlippage(const std::string& model, int32_t ticks, double tick_size,
                           double bps, double impact)
   {
-    _executor.setDefaultSlippage(makePyProfile("SimulatedExecutor.set_default_slippage", model,
-                                               ticks, tick_size, bps, impact));
+    _executor.setDefaultSlippage(makeFinitePyProfile("SimulatedExecutor.set_default_slippage",
+                                                     model, ticks, tick_size, bps, impact));
   }
 
   void setSymbolSlippage(uint32_t symbol, const std::string& model, int32_t ticks,
                          double tick_size, double bps, double impact)
   {
     _executor.setSymbolSlippage(symbol,
-                                makePyProfile("SimulatedExecutor.set_symbol_slippage", model,
-                                              ticks, tick_size, bps, impact));
+                                makeFinitePyProfile("SimulatedExecutor.set_symbol_slippage", model,
+                                                    ticks, tick_size, bps, impact));
   }
 
   void setQueueModel(const std::string& model, uint32_t depth)
@@ -605,6 +641,29 @@ class PySimulatedExecutor
   const std::vector<Fill>& rawFills() const { return _executor.fills(); }
 
  private:
+  // The types whose trigger is a price; a trailing stop is given an offset.
+  static bool waitsForTrigger(OrderType type)
+  {
+    return type == OrderType::STOP_MARKET || type == OrderType::STOP_LIMIT ||
+           type == OrderType::TAKE_PROFIT_MARKET || type == OrderType::TAKE_PROFIT_LIMIT;
+  }
+
+  // submit_bracket takes one price per leg. It is the trigger of a leg that
+  // waits for one, as `price` of submit_order is when `trigger` is unset.
+  static BracketLeg bracketLeg(const std::string& side, OrderType type, double price,
+                               double quantity)
+  {
+    BracketLeg leg{.side = parseSide(side),
+                   .type = type,
+                   .price = Price::fromDouble(price),
+                   .quantity = Quantity::fromDouble(quantity)};
+    if (waitsForTrigger(type))
+    {
+      leg.triggerPrice = leg.price;
+    }
+    return leg;
+  }
+
   // The canonical table, not a copy of it: see
   // python/order_type_bindings.h. An unrecognised name raises instead of
   // quietly becoming a market order.
@@ -641,6 +700,8 @@ class PyBacktestResult
   void recordFill(uint64_t orderId, uint32_t symbol, const std::string& sideStr, double price,
                   double qty, int64_t timestampNs, bool isMaker)
   {
+    requireNumber(price, "the price of a fill");
+    requireNumber(qty, "the size of a fill");
     Fill fill{};
     fill.orderId = orderId;
     fill.symbol = symbol;
@@ -700,7 +761,7 @@ class PyBacktestResult
 
   void markPrice(uint32_t symbol, double price)
   {
-    _result->markPrice(symbol, Price::fromDouble(price));
+    _result->markPrice(symbol, price);
   }
 
   py::array_t<PyOpenPosition> openPositions() const
@@ -745,6 +806,15 @@ class PyBacktestResult
   }
 
  private:
+  // Price and Quantity turn a NaN into zero.
+  static void requireNumber(double value, const char* what)
+  {
+    if (std::isnan(value))
+    {
+      throw py::value_error(std::string("backtest: ") + what + " is not a number");
+    }
+  }
+
   BacktestConfig _config;
   std::unique_ptr<BacktestResult> _result;
 };
@@ -833,7 +903,12 @@ inline void bindBacktest(py::module_& m)
            "Submit a native bracket order (entry + take-profit + stop). "
            "The simulator manages the state machine: what one exit trades "
            "comes off the other, and the one that closes the position "
-           "cancels the other; cancelling cancels every live leg.",
+           "cancels the other; cancelling cancels every live leg. Each leg has "
+           "one price: the limit of a limit or iceberg leg, the trigger of a stop_market / "
+           "tp_market leg, and both for a stop_limit / tp_limit leg. entry_type: "
+           "any order type but trailing_stop. tp_type: "
+           "limit|iceberg|tp_market|tp_limit. "
+           "stop_type: stop_market|stop_limit. Anything else raises ValueError.",
            py::arg("bracket_id"), py::arg("symbol"), py::arg("entry_side"),
            py::arg("entry_type"), py::arg("entry_price"), py::arg("quantity"),
            py::arg("tp_side"), py::arg("tp_type"), py::arg("tp_price"),

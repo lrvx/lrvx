@@ -120,9 +120,10 @@ static std::vector<OhlcvBar> parseCsv(const std::string& path)
   return bars;
 }
 
-static std::vector<OhlcvBar> arraysToOhlcv(contiguous_i64 timestamps, contiguous_f64 open,
-                                           contiguous_f64 high, contiguous_f64 low,
-                                           contiguous_f64 close, contiguous_f64 volume)
+static std::vector<OhlcvBar> arraysToOhlcv(const char* function, contiguous_i64 timestamps,
+                                           contiguous_f64 open, contiguous_f64 high,
+                                           contiguous_f64 low, contiguous_f64 close,
+                                           contiguous_f64 volume)
 {
   auto n = timestamps.size();
   // The bar count comes from the timestamps, so a shorter column would be
@@ -132,6 +133,12 @@ static std::vector<OhlcvBar> arraysToOhlcv(contiguous_i64 timestamps, contiguous
     checkSameSize(static_cast<size_t>(column.size()), static_cast<size_t>(n),
                   "ts/open/high/low/close/volume must have the same length");
   }
+  requireFiniteRows(function, static_cast<size_t>(n),
+                    {{"open", open.data()},
+                     {"high", high.data()},
+                     {"low", low.data()},
+                     {"close", close.data()},
+                     {"volume", volume.data()}});
   std::vector<OhlcvBar> bars(n);
   auto ts = timestamps.unchecked<1>();
   auto o = open.unchecked<1>();
@@ -264,6 +271,7 @@ class SignalBuilder
   void add(int64_t ts, uint8_t side, double qty, double price, uint8_t type,
            const std::string& sym)
   {
+    requireFinite("SignalBuilder", {{"price", price}, {"qty", qty}});
     _signals.push_back({.timestamp_ns = normalizeTimestamp(ts),
                         .quantity_raw = Quantity::fromDouble(qty).raw(),
                         .price_raw = price > 0 ? Price::fromDouble(price).raw() : 0,
@@ -408,8 +416,8 @@ class Engine
     }
 
     // Read before setBars: a refused call adds no symbol.
-    auto bars = arraysToOhlcv(timestamps, get("open"), get("high"), get("low"), get("close"),
-                              get("volume"));
+    auto bars = arraysToOhlcv("load_ohlcv", timestamps, get("open"), get("high"), get("low"),
+                              get("close"), get("volume"));
     setBars(symbol.empty() ? "default" : symbol, std::move(bars), BarLabel::Start);
   }
 
@@ -435,8 +443,8 @@ class Engine
     auto col = [&](const char* key) -> contiguous_f64
     { return df.attr("__getitem__")(key).attr("values").cast<contiguous_f64>(); };
 
-    auto bars = arraysToOhlcv(timestamps, col("open"), col("high"), col("low"), col("close"),
-                              col("volume"));
+    auto bars = arraysToOhlcv("load_df", timestamps, col("open"), col("high"), col("low"),
+                              col("close"), col("volume"));
     setBars(symbol.empty() ? "default" : symbol, std::move(bars), BarLabel::Start);
   }
 

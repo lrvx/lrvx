@@ -38,9 +38,20 @@ inline void bindLiquidationEngine(py::module_& m)
       .def(py::init<>())
       .def("add_tier", [](lrvx::LiquidationEngine& self, double min_notional, double mm_fraction)
            {
+             requireFinite("add_tier", {{"min_notional", min_notional}, {"mm_fraction", mm_fraction}});
              self.addTier(min_notional, mm_fraction);
              return &self; }, py::arg("min_notional"), py::arg("mm_fraction"), py::return_value_policy::reference_internal)
-      .def("set_insurance_fund_capital", &lrvx::LiquidationEngine::setInsuranceFundCapital, py::arg("capital"))
+      .def("set_insurance_fund_capital", [](lrvx::LiquidationEngine& self, double capital)
+           {
+             // The smaller of a deficit and a NaN is the deficit: the fund would
+             // pay everything and ADL would never start.
+             if (std::isnan(capital))
+             {
+               throw py::value_error("set_insurance_fund_capital: expected a number for capital, got nan");
+             }
+             self.setInsuranceFundCapital(capital); }, py::arg("capital"),
+           "What the fund can pay. An infinite capital is a fund without a limit; a NaN "
+           "raises ValueError and leaves the capital as it was.")
       .def("insurance_fund_balance", &lrvx::LiquidationEngine::insuranceFundBalance)
       .def("set_adl_enabled", &lrvx::LiquidationEngine::setAdlEnabled, py::arg("enabled"))
       .def("adl_enabled", &lrvx::LiquidationEngine::adlEnabled)
@@ -58,7 +69,10 @@ inline void bindLiquidationEngine(py::module_& m)
            "string name (pnl_ratio, binance, bybit, position_size).",
            py::arg("ranking"))
       .def("adl_ranking", &lrvx::LiquidationEngine::adlRanking)
-      .def("set_liquidation_slippage_bps", &lrvx::LiquidationEngine::setLiquidationSlippageBps, py::arg("bps"))
+      .def("set_liquidation_slippage_bps", [](lrvx::LiquidationEngine& self, double bps)
+           {
+             requireFinite("set_liquidation_slippage_bps", {{"bps", bps}});
+             self.setLiquidationSlippageBps(bps); }, py::arg("bps"))
       // contract_multiplier / is_long_option mirror Account::openPosition's
       // binding (account_bindings.h). Without them every position opened
       // through this entry point -- the only way to register an orphan
@@ -68,7 +82,12 @@ inline void bindLiquidationEngine(py::module_& m)
       // at 100x, ES at 50x) could never be exercised from Python: every
       // orphan leg looked like a 1x perp no matter what the caller intended.
       .def("open_position", [](lrvx::LiquidationEngine& self, uint64_t account_id, uint32_t symbol, double quantity, double entry_price, double equity, double contract_multiplier, bool is_long_option)
-           { self.openPosition(lrvx::LeveragedPosition{
+           {
+             requireFinite("open_position", {{"quantity", quantity},
+                                             {"entry_price", entry_price},
+                                             {"equity", equity},
+                                             {"contract_multiplier", contract_multiplier}});
+             self.openPosition(lrvx::LeveragedPosition{
                  .accountId = account_id, .symbol = symbol, .quantity = lrvx::Quantity::fromDouble(quantity), .entryPrice = lrvx::Price::fromDouble(entry_price), .equity = lrvx::Volume::fromDouble(equity), .contractMultiplier = lrvx::Quantity::fromDouble(contract_multiplier), .isLongOption = is_long_option}); }, py::arg("account_id"), py::arg("symbol"), py::arg("quantity"), py::arg("entry_price"), py::arg("equity"), py::arg("contract_multiplier") = 1.0, py::arg("is_long_option") = false)
       .def("close_position", &lrvx::LiquidationEngine::closePosition, py::arg("account_id"), py::arg("symbol"))
       .def("on_mark", [](lrvx::LiquidationEngine& self, uint32_t symbol, double mark_price)

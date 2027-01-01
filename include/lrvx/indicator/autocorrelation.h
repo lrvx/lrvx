@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lrvx/indicator/streaming.h"
+#include "lrvx/stats/correlation.h"
 
 #include <cassert>
 #include <cmath>
@@ -15,8 +16,8 @@ namespace detail
 
 // Pearson correlation of x[t] with x[t - lag] over the last `window` pairs.
 // O(window) per step: the sums are recomputed over the ring (the last
-// window + lag inputs) each step. NaN when either side of the pairs is flat
-// (all values equal).
+// window + lag inputs) each step, around the means as in Correlation. NaN when
+// either side of the pairs is flat (all values equal).
 class AutoCorrelationKernel
 {
  public:
@@ -39,28 +40,7 @@ class AutoCorrelationKernel
     {
       return std::nan("");
     }
-    const double n = static_cast<double>(_window);
-
-    double sx = 0, sy = 0, sxy = 0, sx2 = 0, sy2 = 0;
-    LRVX_INDICATOR_NO_UNROLL
-    for (size_t i = 0; i < _window; ++i)
-    {
-      double xi = w[_lag + i];
-      double yi = w[i];
-      sx += xi;
-      sy += yi;
-      sxy += xi * yi;
-      sx2 += xi * xi;
-      sy2 += yi * yi;
-    }
-
-    double num = n * sxy - sx * sy;
-    double den = std::sqrt((n * sx2 - sx * sx) * (n * sy2 - sy * sy));
-    if (den == 0.0)
-    {
-      return std::nan("");
-    }
-    return num / den;
+    return stats::correlation(w.data() + _lag, w.data(), _window);
   }
 
   void reset()

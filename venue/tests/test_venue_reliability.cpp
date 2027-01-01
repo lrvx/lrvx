@@ -21,6 +21,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace lrvx;
@@ -275,6 +276,100 @@ void test_event_hash_covers_fields()
     OrderRejected rs = r;
     rs.symbol = 2;
     CHECK(changes(r, rs));
+  }
+  // The names of an amend: the one the order had, and the ones of a request that
+  // was refused.
+  {
+    OrderModified m{7, 1, Price::fromDouble(100), Quantity::fromDouble(5), true, 9, 78, {}, Quantity::fromDouble(5), 77};
+    OrderModified ms = m;
+    ms.origClientOrderId = 76;
+    CHECK(changes(m, ms));
+
+    CancelRejected c{7, 1, RejectReason::UnknownOrder, 9, true, 78, 77};
+    CancelRejected s = c;
+    s.clientOrderId = 79;
+    CHECK(changes(c, s));
+    s = c;
+    s.origClientOrderId = 76;
+    CHECK(changes(c, s));
+    // A cancel brings no name of its own.
+    c.clientOrderId = 0;
+    s = c;
+    s.origClientOrderId = 76;
+    CHECK(changes(c, s));
+  }
+  // A digest recorded before there were names still holds for events that carry
+  // none.
+  {
+    const auto fold = [](std::initializer_list<uint64_t> fields)
+    {
+      uint64_t h = 1469598103934665603ULL;
+      for (const uint64_t f : fields)
+      {
+        h = mix(h, f);
+      }
+      return h;
+    };
+    const Price price = Price::fromDouble(100);
+    const Quantity leaves = Quantity::fromDouble(5);
+    CHECK(H(OrderModified{7, 1, price, leaves, true, 9, 0, {}, leaves}) ==
+          fold({6, 7, 1, static_cast<uint64_t>(price.raw()), static_cast<uint64_t>(leaves.raw()), 1, 9}));
+    CHECK(H(CancelRejected{7, 1, RejectReason::UnknownOrder, 9, true}) ==
+          fold({0xC17, 7, 1, static_cast<uint64_t>(RejectReason::UnknownOrder), 9, 1}));
+  }
+  // The shown size of an amended order, and whether a rejected order had been on
+  // the book. Both count only when they say something: an order that shows all of
+  // itself, and one that never got in, hash as they did before the fields.
+  {
+    const auto fold = [](std::initializer_list<uint64_t> fields)
+    {
+      uint64_t h = 1469598103934665603ULL;
+      for (const uint64_t f : fields)
+      {
+        h = mix(h, f);
+      }
+      return h;
+    };
+    const Price price = Price::fromDouble(100);
+    const Quantity leaves = Quantity::fromDouble(5);
+    const Quantity traded = Quantity::fromDouble(2);
+    const auto raw = [](const auto& v)
+    { return static_cast<uint64_t>(v.raw()); };
+
+    const OrderModified all{7, 1, price, leaves, false, 9, 78, traded, leaves};
+    CHECK(H(all) == fold({6, 7, 1, raw(price), raw(leaves), 0, 9, 78, raw(traded)}));
+    OrderModified peak = all;
+    peak.displayLeaves = Quantity::fromDouble(1);
+    CHECK(changes(all, peak));
+    OrderModified otherPeak = all;
+    otherPeak.displayLeaves = Quantity::fromDouble(3);
+    CHECK(changes(all, otherPeak));
+    CHECK(changes(peak, otherPeak));
+    OrderModified nothing = all;
+    nothing.displayLeaves = Quantity{};
+    CHECK(changes(all, nothing));
+    CHECK(changes(peak, nothing));
+    // The shown size and the name before the amend do not stand for each other.
+    OrderModified named = all;
+    named.origClientOrderId = raw(peak.displayLeaves);
+    CHECK(changes(peak, named));
+    // Nor do the shown size and the size traded before.
+    OrderModified untraded = all;
+    untraded.cumQty = Quantity{};
+    untraded.displayLeaves = traded;
+    CHECK(changes(all, untraded));
+
+    constexpr auto WHY = RejectReason::InsufficientFunds;
+    for (const auto& [name, filled] : {std::pair{uint64_t{0}, Quantity{}}, std::pair{uint64_t{78}, traded}})
+    {
+      const OrderRejected onEntry{7, 1, WHY, 9, name, filled};
+      CHECK(!onEntry.wasReplace);
+      CHECK(H(onEntry) == (name == 0 ? fold({2, 7, 1, static_cast<uint64_t>(WHY), 9})
+                                     : fold({2, 7, 1, static_cast<uint64_t>(WHY), 9, name, raw(filled)})));
+      OrderRejected amended = onEntry;
+      amended.wasReplace = true;
+      CHECK(changes(onEntry, amended));
+    }
   }
 }
 

@@ -8,6 +8,7 @@
  */
 #pragma once
 
+#include "lrvx-venue/event_hash.h"
 #include "lrvx-venue/messages.h"
 
 #include <algorithm>
@@ -35,15 +36,20 @@ namespace lrvx::venue::engine
 // are. Nothing here reaches any of the three.
 //
 // Group 0 is "no group": it is the absent value, never a real group id.
+//
+// A group belongs to the account that named it. The number is the client's own
+// choice, so two accounts picking the same one hold two groups, and a fill in
+// one of them never reaches into the other.
 class OcoBook
 {
  public:
   // Linked BEFORE matching, so a fill on the incoming order itself decides
   // its group too, not only a fill on something already resting.
-  void link(OrderId id, uint64_t group)
+  void link(OrderId id, uint64_t account, uint64_t group)
   {
-    group_[id] = group;
-    members_[group].push_back(id);
+    const Key key{account, group};
+    group_[id] = key;
+    members_[key].push_back(id);
   }
 
   // Remove one order from its group, keeping both indexes in step. A no-op
@@ -61,13 +67,13 @@ class OcoBook
     unlinkGrouped(id);
   }
 
-  // The group an order belongs to, or 0. Folded into the state hash and
+  // The group number an order carries, or 0. Folded into the state hash and
   // written into RestoreOrder / RestoreStop, so "absent" and "group 0" are
   // deliberately the same value.
   uint64_t groupOf(OrderId id) const
   {
     auto it = group_.find(id);
-    return it == group_.end() ? 0 : it->second;
+    return it == group_.end() ? 0 : it->second.group;
   }
 
   // True when no order is grouped at all -- the common case, and the reason
@@ -127,6 +133,21 @@ class OcoBook
   }
 
  private:
+  struct Key
+  {
+    uint64_t account{};
+    uint64_t group{};
+    bool operator==(const Key&) const = default;
+  };
+
+  struct KeyHash
+  {
+    size_t operator()(const Key& k) const noexcept
+    {
+      return static_cast<size_t>(mix(k.account, k.group));
+    }
+  };
+
   void unlinkGrouped(OrderId id)
   {
     auto it = group_.find(id);
@@ -146,9 +167,9 @@ class OcoBook
     group_.erase(it);
   }
 
-  std::unordered_map<OrderId, uint64_t> group_;                 // orderId -> OCO group
-  std::unordered_map<uint64_t, std::vector<OrderId>> members_;  // group -> member orderIds
-  std::vector<std::pair<uint64_t, OrderId>> pending_;           // (group, winner) collected while matching
+  std::unordered_map<OrderId, Key> group_;                          // orderId -> its group
+  std::unordered_map<Key, std::vector<OrderId>, KeyHash> members_;  // group -> member orderIds
+  std::vector<std::pair<Key, OrderId>> pending_;                    // (group, winner) collected while matching
 };
 
 }  // namespace lrvx::venue::engine

@@ -62,6 +62,9 @@ const Named kNamed[] = {
     {"kAccountRiskLimits", tags::kAccountRiskLimits},
     {"kStpGroup", tags::kStpGroup},
     {"kMmpFills", tags::kMmpFills},
+    {"kRenamedOrder", tags::kRenamedOrder},
+    {"kAuctionMarket", tags::kAuctionMarket},
+    {"kOrderSession", tags::kOrderSession},
 };
 
 }  // namespace

@@ -32,6 +32,8 @@
 #include "lrvx/replay/writers/binary_log_writer.h"
 #include "lrvx/strategy/strategy.h"
 
+#include "support/cost_model.h"
+
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -703,3 +705,167 @@ TEST(StrategyPositionFacts, AnAddToAPositionOfUnknownCostHasNoEntryToWeight)
   ASSERT_TRUE(strat.seen[2].entry.has_value()) << "a position opened by a fill has its price";
   EXPECT_NEAR(*strat.seen[2].entry, 140.0, 1e-9);
 }
+
+namespace
+{
+
+constexpr int64_t kMillionCoins = 100'000'000'000'000;  // in raws
+
+// A strategy that fills into a manager without an average of its own, and the
+// entry price that every fill leaves, in raws.
+class EntryAfterFills
+{
+ public:
+  EntryAfterFills() : _sym(addSymbol(_reg, "CHEAP")), _strat(_sym, _reg)
+  {
+    _strat.setPositionManager(&positions);
+  }
+
+  std::optional<int64_t> fill(Side side, int64_t price, int64_t qty)
+  {
+    positions.position = Quantity::fromRaw(positions.position.raw() +
+                                           (side == Side::BUY ? qty : -qty));
+    OrderEvent ev{};
+    ev.status = OrderEventStatus::FILLED;
+    ev.order.symbol = _sym;
+    ev.order.side = side;
+    ev.fillPrice = Price::fromRaw(price);
+    ev.fillQty = Quantity::fromRaw(qty);
+    _strat.onOrderEvent(ev);
+    return _strat.entry;
+  }
+
+  // The position becomes this without a fill of the strategy, and a trade shows
+  // it to the strategy.
+  std::optional<int64_t> found(int64_t position)
+  {
+    positions.position = Quantity::fromRaw(position);
+    _strat.onTrade(tradeOf(_sym, 1.0, ++_ns));
+    return _strat.entry;
+  }
+
+  ExternalPositions positions{2};
+
+ private:
+  class Reader : public Strategy
+  {
+   public:
+    Reader(SymbolId sym, SymbolRegistry& reg) : Strategy(1, std::vector<SymbolId>{sym}, reg) {}
+    std::optional<int64_t> entry;
+
+   protected:
+    void onSymbolFill(SymbolContext& ctx, const OrderEvent&) override { read(ctx); }
+    void onSymbolTrade(SymbolContext& ctx, const TradeEvent&) override { read(ctx); }
+
+   private:
+    void read(const SymbolContext& ctx)
+    {
+      entry = ctx.entryPrice ? std::optional<int64_t>(ctx.entryPrice->raw()) : std::nullopt;
+    }
+  };
+
+  SymbolRegistry _reg;
+  SymbolId _sym;
+  Reader _strat;
+  int64_t _ns{0};
+};
+
+}  // namespace
+
+// 1 * 1234 + 1000 * 1300 = 1001 * 1299 + 935.
+TEST(StrategyPositionFacts, SmallFillsMoveTheEntryOfACheapCoin)
+{
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    SCOPED_TRACE(side == Side::BUY ? "long" : "short");
+    EntryAfterFills strat;
+    EXPECT_EQ(strat.fill(side, 1234, kMillionCoins), 1234);
+    std::optional<int64_t> entry;
+    for (int i = 0; i < 1000; ++i)
+    {
+      entry = strat.fill(side, 1300, kMillionCoins);
+    }
+    EXPECT_EQ(entry, 1299);
+  }
+}
+
+// Four millions have cost 5134 for each, 2 more than 4 * 1283.
+TEST(StrategyPositionFacts, TheEntryOfAnAddAfterAPartialCloseCountsTheCostThatStayed)
+{
+  for (const int64_t sign : {1, -1})
+  {
+    SCOPED_TRACE(sign > 0 ? "long" : "short");
+    const Side adds = sign > 0 ? Side::BUY : Side::SELL;
+    const Side closes = sign > 0 ? Side::SELL : Side::BUY;
+
+    EntryAfterFills strat;
+    strat.fill(adds, 1234, kMillionCoins);
+    EXPECT_EQ(strat.fill(adds, 1300, 3 * kMillionCoins), 1283);
+    EXPECT_EQ(strat.fill(closes, 1500, 2 * kMillionCoins), 1283);
+    // 2567 + 1300 = 3 * 1289.
+    EXPECT_EQ(strat.fill(adds, 1300, kMillionCoins), 1289);
+
+    // The same when the strategy did not see the fill that closed.
+    EntryAfterFills unseen;
+    unseen.fill(adds, 1234, kMillionCoins);
+    unseen.fill(adds, 1300, 3 * kMillionCoins);
+    EXPECT_EQ(unseen.found(sign * 2 * kMillionCoins), 1283);
+    EXPECT_EQ(unseen.fill(adds, 1300, kMillionCoins), 1289);
+  }
+}
+
+TEST(StrategyPositionFacts, ATurnedPositionStartsFromThePriceOfItsFill)
+{
+  EntryAfterFills strat;
+  strat.fill(Side::BUY, 1234, kMillionCoins);
+  strat.fill(Side::BUY, 1300, 3 * kMillionCoins);
+  EXPECT_EQ(strat.fill(Side::SELL, 1300, 6 * kMillionCoins), 1300);
+  // 2 * 1300 + 1301 = 3 * 1300 + 1. The 2 that the long had over would make it
+  // 3 * 1301.
+  EXPECT_EQ(strat.fill(Side::SELL, 1301, kMillionCoins), 1300);
+
+  EXPECT_EQ(strat.fill(Side::BUY, 1200, 3 * kMillionCoins), std::nullopt);
+  EXPECT_EQ(strat.fill(Side::BUY, 1250, kMillionCoins), 1250);
+  EXPECT_EQ(strat.fill(Side::BUY, 1251, kMillionCoins), 1250);
+}
+
+// An add that the strategy did not fill has no price to weight, so the average
+// of the manager is the entry, and the whole cost counts from there.
+TEST(StrategyPositionFacts, TheAverageOfTheManagerReplacesTheWholeCost)
+{
+  EntryAfterFills strat;
+  strat.fill(Side::BUY, 1234, kMillionCoins);
+  EXPECT_EQ(strat.fill(Side::BUY, 1300, 3 * kMillionCoins), 1283);
+  strat.positions.avg = Price::fromRaw(1250);
+  EXPECT_EQ(strat.found(5 * kMillionCoins), 1250);
+  // 5 * 1250 + 1255 = 6 * 1250 + 5. The 2 from before would make it 1251.
+  EXPECT_EQ(strat.fill(Side::BUY, 1255, kMillionCoins), 1250);
+}
+
+#if LRVX_HAS_NATIVE_INT128
+
+TEST(StrategyPositionFacts, TheEntryIsTheWholeCostOverThePosition)
+{
+  for (const test_cost::FillSizes& sizes : test_cost::kFillSizes)
+  {
+    for (uint64_t seed = 1; seed <= 20; ++seed)
+    {
+      SCOPED_TRACE(std::string(sizes.name) + ", seed " + std::to_string(seed));
+      std::mt19937_64 rng(seed);
+      EntryAfterFills strat;
+      test_cost::PositionCost model;
+      for (int step = 0; step < 300; ++step)
+      {
+        const test_cost::CostFill next = test_cost::someFill(rng, sizes, model);
+        model.fill(next.side, next.price, next.quantity);
+        const std::optional<int64_t> entry = strat.fill(next.side, next.price, next.quantity);
+        ASSERT_EQ(strat.positions.position.raw(), model.position()) << "step " << step;
+        ASSERT_EQ(entry, model.position() == 0 ? std::nullopt
+                                               : std::optional<int64_t>(model.average()))
+            << "step " << step;
+      }
+    }
+  }
+}
+
+#endif  // LRVX_HAS_NATIVE_INT128

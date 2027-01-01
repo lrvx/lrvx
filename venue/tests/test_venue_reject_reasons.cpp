@@ -147,7 +147,7 @@ TEST(RejectReasons, ARefusalByTheRiskOwnerReachesTheClientAsItself)
     EXPECT_EQ(j->reason, r) << "the engine substituted its own reason for the risk owner's";
 
     // FIX 58 carries the text a human reads.
-    const std::string wire = FixCodec::encode(OutboundEvent{*j});
+    const std::string wire = FixCodec::encode(SymbolScales{}, OutboundEvent{*j});
     EXPECT_EQ(tag(wire, 58), std::string(toString(r)));
     EXPECT_NE(tag(wire, 58), std::string(toString(RejectReason::InsufficientFunds)));
 

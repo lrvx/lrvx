@@ -174,7 +174,8 @@ inline void closeSocket(Handle h) noexcept
 #endif
 }
 
-// Both directions. The constant differs; the meaning does not.
+// Both directions, whatever the peer has closed already: a call that waits in
+// send() or recv() on this socket returns.
 inline void shutdownBoth(Handle h) noexcept
 {
   if (!valid(h))
@@ -183,8 +184,17 @@ inline void shutdownBoth(Handle h) noexcept
   }
 #if defined(_WIN32)
   ::shutdown(h, SD_BOTH);
+  // Winsock refuses the calls that come after it and promises nothing about one
+  // that waits already. In this order, so that a cancelled call finds the
+  // socket shut when it is made again.
+  ::CancelIoEx(reinterpret_cast<HANDLE>(h), nullptr);
 #else
-  ::shutdown(h, SHUT_RDWR);
+  // macOS refuses the pair as a whole when the peer has closed its half, and a
+  // blocked send() would stay where it is.
+  if (::shutdown(h, SHUT_RDWR) != 0)
+  {
+    ::shutdown(h, SHUT_WR);
+  }
 #endif
 }
 
@@ -370,6 +380,7 @@ inline long receive(Handle h, void* p, size_t n, bool peek = false) noexcept
 struct PollResult
 {
   bool readable{false};
+  bool writable{false};
   bool hangup{false};
   bool error{false};
   bool timedOut{false};
@@ -380,10 +391,12 @@ struct PollResult
   bool interrupted{false};
 };
 
+namespace detail
+{
 // One socket, one wait. WSAPoll takes the same struct and the same flags as
 // poll, so only the function's name differs -- which is why this is a thin
 // wrapper and not a redesign.
-inline PollResult pollRead(Handle h, int timeoutMs) noexcept
+inline PollResult pollOne(Handle h, short events, int timeoutMs) noexcept
 {
 #if defined(_WIN32)
   ::WSAPOLLFD p{};
@@ -391,7 +404,7 @@ inline PollResult pollRead(Handle h, int timeoutMs) noexcept
   ::pollfd p{};
 #endif
   p.fd = h;
-  p.events = POLLIN;
+  p.events = events;
 #if defined(_WIN32)
   const int n = ::WSAPoll(&p, 1, timeoutMs);
 #else
@@ -416,6 +429,7 @@ inline PollResult pollRead(Handle h, int timeoutMs) noexcept
     return r;
   }
   r.readable = (p.revents & POLLIN) != 0;
+  r.writable = (p.revents & POLLOUT) != 0;
   r.hangup = (p.revents & POLLHUP) != 0;
   r.error = (p.revents & POLLERR) != 0;
   // POLLNVAL is what poll reports for a descriptor that is closed or was
@@ -432,6 +446,18 @@ inline PollResult pollRead(Handle h, int timeoutMs) noexcept
   }
 #endif
   return r;
+}
+}  // namespace detail
+
+inline PollResult pollRead(Handle h, int timeoutMs) noexcept
+{
+  return detail::pollOne(h, POLLIN, timeoutMs);
+}
+
+// Waits for room in the send buffer of a non-blocking socket.
+inline PollResult pollWrite(Handle h, int timeoutMs) noexcept
+{
+  return detail::pollOne(h, POLLOUT, timeoutMs);
 }
 
 // ---------------------------------------------------------------- addresses

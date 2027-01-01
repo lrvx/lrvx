@@ -228,7 +228,10 @@ void LiveEngine::reportOrderEvent(const OrderEvent& event)
 {
   // On the calling thread, so that a Modify emitted from now on is judged
   // against what is left.
-  signals().orders().countFill(event.order.id, event.fillQty);
+  if (!event.isOfEarlierOrder)
+  {
+    signals().orders().countFill(event.order.id, event.fillQty);
+  }
 
   // Before the sequences: when the engine is started again in between, they
   // must not pass for those of the new run.

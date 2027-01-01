@@ -160,7 +160,10 @@ statistic, `totalFees` and `netPnl` included, and `finalCapital` equals
 
 The open position is valued separately. `unrealizedPnl` is the sum over symbols
 of `(mark - entry) * qty` for a long and `(entry - mark) * qty` for a short,
-with `entry` the average entry price and no exit fee; `finalEquity` is
+with `entry` the average entry price and no exit fee. An average is shown
+rounded down to 1e-8 and the PnL, here and in `trades()`, is counted from the
+exact one: for a large position in a cheap coin it can differ from the same
+formula on the shown price by up to 1e-8 per coin. `finalEquity` is
 `initialCapital + netPnl + unrealizedPnl`, also when no trade has closed.
 `markPrice(symbol, price)` sets the mark (the last call wins); a symbol never
 marked is valued at its last fill. `BacktestRunner` marks its result at the
@@ -223,6 +226,10 @@ public:
 ```
 
 `recordFunding` and `recordCoveredLoss` add to the balance. They add no point to the equity curve; the next one carries them.
+
+### The largest amount
+
+Money and quantity are fixed-point numbers of 64 bits and hold up to about 92.2 billion. A number past that throws `std::overflow_error`, and the message names it: the initial capital, the price or the size of a fill, a mark price, the value, the size or the price move of a position, a fee, the PnL, the equity, the drawdown or a total. The constructor, `recordFill`, `recordFunding`, `recordCoveredLoss`, `markPrice`, `openPositions` and `computeStats` can throw it; a result that threw is not to be used further. An amount that is not a number (NaN) throws `std::invalid_argument` in the same places. For a larger account, or a quote currency with large numbers, count the money or the quantity in thousands.
 
 Each `TradeRecord` carries the side of the position (`BUY` for a long, `SELL` for a short), the entry and exit price, the closed quantity, and the entry/exit timestamps. These fields drive the duration statistics and enable equity-curve analysis per trade.
 

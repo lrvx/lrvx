@@ -67,6 +67,8 @@ struct OrderEvent {
   Quantity fillQty{0};
   std::string rejectReason;
 
+  bool isRefusedCancel() const noexcept;
+
   // On-chain (DEX) metadata, filled by the connector
   std::string txHash;
   uint32_t confirmations{0};
@@ -76,6 +78,7 @@ struct OrderEvent {
   Price newTrailingPrice{};
 
   bool isMaker{false};
+  bool isOfEarlierOrder{false};
 
   Quantity queueAhead{0};
   Quantity queueTotal{0};
@@ -116,6 +119,7 @@ struct OrderEvent {
 | fillPrice        | Execution price for filled orders.                       |
 | newTrailingPrice | Updated trigger price for `TRAILING_UPDATED` events.     |
 | isMaker          | For fills: `true` if the order rested and was consumed by an aggressive opposite trade; `false` if it arrived marketable. Meaningless for non-fill statuses. |
+| isOfEarlierOrder | For fills of a live venue: the order that filled had this id before, and another order has it now. The position moves by it; the order under the id has filled no more. |
 | queueAhead       | Volume in front of the order at its level. Set on `QUEUE_POSITION_UPDATED`, `PARTIALLY_FILLED`, `FILLED` for backtest limit orders under a queue model. Zero on live events and non-limit orders, and while the data has not said what rests at the level. |
 | queueTotal       | Quantity of the other participants at the order's level, same conditions as `queueAhead`. |
 | marketPosition   | `MarketPosition` of a resting limit order relative to top-of-book. |
@@ -128,6 +132,10 @@ struct OrderEvent {
 | exchangeTsNs     | Exchange timestamp (nanoseconds).                        |
 
 `REVERTED` reuses `rejectReason` for the revert reason.
+
+A cancel the venue refuses arrives as `REJECTED` on the order, with a reason that starts with
+`kCancelRejectedPrefix` (`"cancel rejected: "`). `isRefusedCancel()` tells it from an order that was
+rejected itself: after a refused cancel the order is still working.
 
 ## OrderEventStatus
 

@@ -177,27 +177,29 @@ MUTATIONS: list[Mutation] = [
     # ---- the three verbs (finding 23) --------------------------------------
     Mutation(
         name="kbuiltins-drops-set-account-risk-limits",
-        why="setAccountRiskLimits answers in handle() but is missing from kBuiltinMethods, so a "
+        why="setAccountRiskLimits answers in handle() but is missing from kControlVerbs, so a "
             "deployment can registerMethod over it and shadow the built-in for some requests",
         file=CONTROL_API,
-        old='"list", "setAccountRiskLimits", "adjustPosition", "forceClosePosition"};',
-        new='"list", "adjustPosition", "forceClosePosition"};',
+        old='    {"setAccountRiskLimits",\n'
+            '     {"symbol", "account", "maxOrderQty", "maxOrderNotional", "maxOpenOrders", '
+            '"maxPositionQty"}},\n',
+        new="",
         targets=CONTROL,
     ),
     Mutation(
         name="kbuiltins-drops-adjust-position",
         why="the same hole for adjustPosition",
         file=CONTROL_API,
-        old='"list", "setAccountRiskLimits", "adjustPosition", "forceClosePosition"};',
-        new='"list", "setAccountRiskLimits", "forceClosePosition"};',
+        old='    {"adjustPosition", {"symbol", "account", "qtyDelta", "entry", "reason", "note"}},\n',
+        new="",
         targets=CONTROL,
     ),
     Mutation(
         name="kbuiltins-drops-force-close-position",
         why="the same hole for forceClosePosition",
         file=CONTROL_API,
-        old='"list", "setAccountRiskLimits", "adjustPosition", "forceClosePosition"};',
-        new='"list", "setAccountRiskLimits", "adjustPosition"};',
+        old=',\n    {"forceClosePosition", {"symbol", "account", "qty"}}};',
+        new="};",
         targets=CONTROL,
     ),
     Mutation(
@@ -236,7 +238,7 @@ MUTATIONS: list[Mutation] = [
         old='      if (req.present("entry"))\n'
             "      {\n"
             "        Price entry{};\n"
-            '        if (!req.decimalField("entry", entry) || entry.raw() < 0)\n'
+            '        if (!req.nonNegativeField("entry", entry, req.scaleOf(sym).price))\n'
             "        {\n"
             '          return err("bad_field");\n'
             "        }\n"
@@ -244,7 +246,7 @@ MUTATIONS: list[Mutation] = [
             "      }",
         new="      {\n"
             "        Price entry{};\n"
-            '        (void)req.decimalField("entry", entry);\n'
+            '        (void)req.decimalField("entry", entry, req.scaleOf(sym).price);\n'
             "        if (entry.raw() < 0)\n"
             "        {\n"
             '          return err("bad_field");\n'
@@ -264,11 +266,11 @@ MUTATIONS: list[Mutation] = [
             "name one that contradicts [the position]'), but the negative-value guard is the "
             "only thing enforcing that -- and no acceptance test ever sends a negative qty",
         file=CONTROL_API,
-        old='        if (!req.decimalField("qty", q) || q.raw() < 0)\n'
+        old='        if (!req.nonNegativeField("qty", q, req.scaleOf(sym).qty))\n'
             "        {\n"
             '          return err("bad_field");\n'
             "        }",
-        new='        if (!req.decimalField("qty", q))\n'
+        new='        if (!req.decimalField("qty", q, req.scaleOf(sym).qty))\n'
             "        {\n"
             '          return err("bad_field");\n'
             "        }",
@@ -426,14 +428,13 @@ MUTATIONS: list[Mutation] = [
     ),
     Mutation(
         name="registry-offered-in-reverse-stream-order",
-        why="recover() still applies every record to the engine in stream order, but offers "
+        why="replay() still applies every record to the engine in stream order, but offers "
             "them to the registry in REVERSE order. Each of the four control-plane records the "
             "acceptance test journals is an absolute set, not an increment, so replaying them "
             "backward into the registry produces a different final configuration than the one "
             "the WAL actually describes",
         file=SEQUENCED_SHARD,
-        old="      const auto records = Journal::loadTimed(path);\n"
-            "      replaying_ = true;\n"
+        old="      replaying_ = true;\n"
             "      for (const auto& [ts, cmd] : records)\n"
             "      {\n"
             "        engine_.submit(cmd, ts);\n"
@@ -448,8 +449,7 @@ MUTATIONS: list[Mutation] = [
             "    }\n"
             "\n"
             "    // Apply a snapshot file",
-        new="      const auto records = Journal::loadTimed(path);\n"
-            "      replaying_ = true;\n"
+        new="      replaying_ = true;\n"
             "      for (const auto& [ts, cmd] : records)\n"
             "      {\n"
             "        engine_.submit(cmd, ts);\n"

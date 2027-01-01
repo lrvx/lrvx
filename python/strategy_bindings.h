@@ -286,6 +286,7 @@ class PyStrategyBase
 
   uint64_t emit_market_buy(uint32_t symbol, double qty)
   {
+    requireFinite("market_buy", {{"quantity", qty}});
     if (!attached())
     {
       return 0;
@@ -295,6 +296,7 @@ class PyStrategyBase
 
   uint64_t emit_market_sell(uint32_t symbol, double qty)
   {
+    requireFinite("market_sell", {{"quantity", qty}});
     if (!attached())
     {
       return 0;
@@ -304,6 +306,7 @@ class PyStrategyBase
 
   uint64_t emit_limit_buy(uint32_t symbol, double price, double qty)
   {
+    requireFinite("limit_buy", {{"price", price}, {"quantity", qty}});
     if (!attached())
     {
       return 0;
@@ -314,6 +317,7 @@ class PyStrategyBase
 
   uint64_t emit_limit_sell(uint32_t symbol, double price, double qty)
   {
+    requireFinite("limit_sell", {{"price", price}, {"quantity", qty}});
     if (!attached())
     {
       return 0;
@@ -325,6 +329,9 @@ class PyStrategyBase
   uint64_t emit_provide_liquidity(uint32_t pool, double price_lower, double price_upper,
                                   double liquidity)
   {
+    requireFinite("emit_provide_liquidity", {{"price_lower", price_lower},
+                                             {"price_upper", price_upper},
+                                             {"liquidity", liquidity}});
     if (!attached())
     {
       return 0;
@@ -336,6 +343,7 @@ class PyStrategyBase
 
   uint64_t emit_withdraw_liquidity(uint32_t pool, double liquidity)
   {
+    requireFinite("emit_withdraw_liquidity", {{"liquidity", liquidity}});
     if (!attached())
     {
       return 0;
@@ -361,6 +369,7 @@ class PyStrategyBase
 
   void emit_modify(uint64_t order_id, double new_price, double new_qty)
   {
+    requireFinite("modify_order", {{"new_price", new_price}, {"new_quantity", new_qty}});
     if (attached())
     {
       emitting()->emitModify(order_id, Price::fromDouble(new_price),
@@ -370,6 +379,7 @@ class PyStrategyBase
 
   uint64_t emit_stop_market(uint32_t symbol, const std::string& side, double trigger, double qty)
   {
+    requireFinite("stop_market", {{"trigger", trigger}, {"quantity", qty}});
     // Checked before the guard: an unattached strategy still refuses a side
     // it does not know.
     const Side parsedSide = parseSide(side);
@@ -384,6 +394,9 @@ class PyStrategyBase
   uint64_t emit_stop_limit(uint32_t symbol, const std::string& side, double trigger,
                            double limit_price, double qty)
   {
+    requireFinite("stop_limit", {{"trigger", trigger},
+                                 {"limit_price", limit_price},
+                                 {"quantity", qty}});
     // Checked before the guard: an unattached strategy still refuses a side
     // it does not know.
     const Side parsedSide = parseSide(side);
@@ -399,6 +412,7 @@ class PyStrategyBase
   uint64_t emit_take_profit_market(uint32_t symbol, const std::string& side, double trigger,
                                    double qty)
   {
+    requireFinite("take_profit_market", {{"trigger", trigger}, {"quantity", qty}});
     // Checked before the guard: an unattached strategy still refuses a side
     // it does not know.
     const Side parsedSide = parseSide(side);
@@ -414,6 +428,9 @@ class PyStrategyBase
   uint64_t emit_take_profit_limit(uint32_t symbol, const std::string& side, double trigger,
                                   double limit_price, double qty)
   {
+    requireFinite("take_profit_limit", {{"trigger", trigger},
+                                        {"limit_price", limit_price},
+                                        {"quantity", qty}});
     // Checked before the guard: an unattached strategy still refuses a side
     // it does not know.
     const Side parsedSide = parseSide(side);
@@ -429,6 +446,7 @@ class PyStrategyBase
 
   uint64_t emit_trailing_stop(uint32_t symbol, const std::string& side, double offset, double qty)
   {
+    requireFinite("trailing_stop", {{"offset", offset}, {"quantity", qty}});
     // Checked before the guard: an unattached strategy still refuses a side
     // it does not know.
     const Side parsedSide = parseSide(side);
@@ -443,6 +461,7 @@ class PyStrategyBase
   uint64_t emit_trailing_stop_percent(uint32_t symbol, const std::string& side,
                                       int32_t callback_bps, double qty)
   {
+    requireFinite("trailing_stop_percent", {{"quantity", qty}});
     // Checked before the guard: an unattached strategy still refuses a side
     // it does not know.
     const Side parsedSide = parseSide(side);
@@ -456,6 +475,7 @@ class PyStrategyBase
 
   uint64_t emit_limit_buy_tif(uint32_t symbol, double price, double qty, const std::string& tif)
   {
+    requireFinite("limit_buy", {{"price", price}, {"quantity", qty}});
     const TimeInForce t = parseTimeInForce(tif);
     if (!attached())
     {
@@ -467,6 +487,7 @@ class PyStrategyBase
 
   uint64_t emit_limit_sell_tif(uint32_t symbol, double price, double qty, const std::string& tif)
   {
+    requireFinite("limit_sell", {{"price", price}, {"quantity", qty}});
     const TimeInForce t = parseTimeInForce(tif);
     if (!attached())
     {
@@ -1539,6 +1560,8 @@ class PyRunner
   void seed_position(PyStrategyBase* strat, uint32_t symbol, double position,
                      double avg_entry_price)
   {
+    requireFinite("Runner.seed_position", {{"position", position},
+                                           {"avg_entry_price", avg_entry_price}});
     const auto host = std::find_if(_hosts.begin(), _hosts.end(),
                                    [strat](const auto& h)
                                    { return h->strategy.load(std::memory_order_acquire) == strat; });
@@ -1821,6 +1844,7 @@ class PyRunner
                       double fill_price, int64_t ts_ns, const std::string& reject_reason,
                       bool is_maker)
   {
+    requireFinite("Runner.on_order_event", {{"fill_qty", fill_qty}, {"fill_price", fill_price}});
     OrderEvent event;
     event.order.id = order_id;
     event.order.symbol = symbol;
@@ -1883,6 +1907,7 @@ class PyRunner
 
   void on_trade(uint32_t symbol, double price, double qty, bool is_buy, int64_t ts_ns)
   {
+    requireFinite("Runner.on_trade", {{"price", price}, {"qty", qty}});
     TradeEvent event;
     event.trade.symbol = symbol;
     event.trade.price = Price::fromDouble(price);
@@ -1899,6 +1924,10 @@ class PyRunner
   {
     requireSameLength("bid", bid_prices, bid_qtys);
     requireSameLength("ask", ask_prices, ask_qtys);
+    requireFiniteRows("Runner.on_book_snapshot", bid_prices.size(),
+                      {{"bid_prices", bid_prices.data()}, {"bid_qtys", bid_qtys.data()}});
+    requireFiniteRows("Runner.on_book_snapshot", ask_prices.size(),
+                      {{"ask_prices", ask_prices.data()}, {"ask_qtys", ask_qtys.data()}});
     onBook([&](BookUpdate& book)
            {
       book.symbol = symbol;
@@ -1912,6 +1941,7 @@ class PyRunner
   void on_book_top(uint32_t symbol, const std::optional<std::pair<double, double>>& bid,
                    const std::optional<std::pair<double, double>>& ask, int64_t ts_ns)
   {
+    requireFiniteTouch("Runner.on_book_top", bid, ask);
     onBook([&](BookUpdate& book)
            {
       book.symbol = symbol;
@@ -1945,6 +1975,12 @@ class PyRunner
               double buy_volume, int64_t start_time_ns, int64_t end_time_ns, uint8_t bar_type,
               uint64_t bar_type_param, uint8_t close_reason)
   {
+    requireFinite("Runner.on_bar", {{"open", open},
+                                    {"high", high},
+                                    {"low", low},
+                                    {"close", close},
+                                    {"volume", volume},
+                                    {"buy_volume", buy_volume}});
     BarEvent event;
     event.symbol = symbol;
     event.barType = static_cast<BarType>(bar_type);
@@ -2591,6 +2627,7 @@ class PyBacktestRunner
                                              std::to_string(n) + " and " +
                                              std::to_string(close.size()));
     }
+    requireFiniteRows("run_ohlcv", static_cast<size_t>(n), {{"close", close.data()}});
     std::vector<OhlcvBacktestReader::Bar> bars;
     bars.reserve(n);
     auto pts = ts.unchecked<1>();
@@ -2640,6 +2677,12 @@ class PyBacktestRunner
     auto pl = low.unchecked<1>();
     auto pc = close.unchecked<1>();
     auto pv = volume.unchecked<1>();
+    requireFiniteRows("run_bars", static_cast<size_t>(n),
+                      {{"open", open.data()},
+                       {"high", high.data()},
+                       {"low", low.data()},
+                       {"close", close.data()},
+                       {"volume", volume.data()}});
     std::vector<BarEvent> events;
     events.reserve(n);
     for (py::ssize_t i = 0; i < n; ++i)
@@ -2882,6 +2925,7 @@ class PyBacktestRunner
   void session_trade(uint32_t symbol, double price, double qty, bool is_buy, int64_t ts_ns)
   {
     requireSession("session_trade");
+    requireFinite("session_trade", {{"price", price}, {"qty", qty}});
     const UnixNanos ts = UnixNanos::fromRaw(ts_ns);
     _runner->clock().advanceTo(ts);
 
@@ -2898,6 +2942,7 @@ class PyBacktestRunner
     ev.exchangeMsgTsNs = ts;
 
     _runner->executor().onTrade(symbol, ev.trade.price, ev.trade.quantity, is_buy);
+    _runner->noteLastPrice(symbol, ev.trade.price);
     _host->onTrade(ev);
   }
 
@@ -2905,6 +2950,7 @@ class PyBacktestRunner
                              const std::vector<std::pair<double, double>>& asks, int64_t ts_ns)
   {
     requireSession("session_book_snapshot");
+    requireFiniteLevels("session_book_snapshot", bids, asks);
     const UnixNanos ts = UnixNanos::fromRaw(ts_ns);
     _runner->clock().advanceTo(ts);
 
@@ -3959,6 +4005,7 @@ inline void bindStrategy(py::module_& m)
            { r.set_trace_feed_ts_ns(ts); }, py::arg("feed_ts_ns"))
       .def("trace_order_event", [](PyRunner& r, uint64_t order_id, uint64_t parent_signal_id, uint32_t symbol_id, uint8_t event_kind, uint8_t side, uint8_t order_type, double price, double qty, uint32_t flags)
            {
+             requireFinite("trace_order_event", {{"price", price}, {"qty", qty}});
              run::OrderEventView event;
              event.order_id = order_id;
              event.parent_signal_id = parent_signal_id;
@@ -3972,6 +4019,7 @@ inline void bindStrategy(py::module_& m)
              r.trace_order_event(event); }, py::arg("order_id"), py::arg("parent_signal_id"), py::arg("symbol_id"), py::arg("event_kind"), py::arg("side"), py::arg("order_type"), py::arg("price"), py::arg("qty"), py::arg("flags") = 0u)
       .def("trace_fill", [](PyRunner& r, uint64_t order_id, uint64_t fill_id, double price, double qty, double fee, uint32_t symbol_id, uint8_t side, uint8_t liquidity)
            {
+             requireFinite("trace_fill", {{"price", price}, {"qty", qty}, {"fee", fee}});
              run::FillView fill;
              fill.order_id = order_id;
              fill.fill_id = fill_id;
@@ -4176,7 +4224,7 @@ inline void bindStrategy(py::module_& m)
            { r.session_trade(symId(sym, r.registry()), price, qty, is_buy, ts_ns); }, py::arg("symbol"), py::arg("price"), py::arg("qty"), py::arg("is_buy"), py::arg("ts_ns") = 0)
       .def("session_book_snapshot", [](PyBacktestRunner& r, py::object sym, const std::vector<std::pair<double, double>>& bids, const std::vector<std::pair<double, double>>& asks, int64_t ts_ns)
            { r.session_book_snapshot(symId(sym, r.registry()), bids, asks, ts_ns); }, py::arg("symbol"), py::arg("bid_levels"), py::arg("ask_levels"), py::arg("ts_ns") = 0, "bid_levels / ask_levels: sequences of (price, qty), best first.")
-      .def("end_session", &PyBacktestRunner::end_session, "Close the session (strategy on_stop) and return its stats dict.")
+      .def("end_session", &PyBacktestRunner::end_session, "Close the session (strategy on_stop) and return its stats dict, with the numbers run_tape has for the same trades. An open position is valued at the last session_trade of its symbol; session_book_snapshot does not move that price.")
       .def_property_readonly("session_open", &PyBacktestRunner::session_open)
       .def("session_fills", &PyBacktestRunner::session_fills, "The built-in simulator's fills, as a numpy structured array.")
       .def("session_fills_list", &PyBacktestRunner::session_fills_list, "The built-in simulator's fills, as a list of dicts.")

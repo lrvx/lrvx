@@ -9,6 +9,8 @@
 
 #include "lrvx/replay/pool_state_tape.h"
 
+#include "lrvx/connector/reorg_safe_pool_feed.h"
+
 #include "lrvx/backtest/concentrated_liquidity_curve.h"
 #include "lrvx/backtest/constant_product_curve.h"
 #include "lrvx/backtest/cryptoswap_curve.h"
@@ -590,6 +592,185 @@ TEST(PoolStateTapeTest, CountsEarlySwapsAndRejectsBadPairs)
   tape.pop_back();
   EXPECT_THROW(replay.run(tape), std::runtime_error);
   EXPECT_EQ(replay.curve()->balances(), (std::vector<u256>{unit, unit}));
+}
+
+// Issue #1086: a DLMM checkpoint with high volatility followed by a swap an hour
+// later must decay volatility using the swap's timestamp (trade price 0.9975, not
+// the stale 0.9875).
+TEST(PoolStateTapeTest, DlmmTapeDecaysVolatilityAfterOneHour)
+{
+  DlmmFeeParams params;
+  params.baseFactor = 10000;
+  params.baseFeePowerFactor = 0;
+  params.variableFeeControl = 40000;
+  params.filterPeriod = 30;
+  params.decayPeriod = 600;
+  params.reductionFactor = 5000;
+  params.maxVolatilityAccumulator = 350000;
+
+  std::vector<DlmmBin> bins;
+  for (int32_t id = -10; id <= 10; ++id)
+  {
+    bins.push_back({id, D("1000000000"), D("1000000000")});
+  }
+
+  const uint64_t checkpointTs = 1798611600;
+  DlmmVolatility vol;
+  vol.indexReference = 20;
+  vol.volatilityAccumulator = 200000;
+  vol.lastUpdateTimestamp = checkpointTs;
+
+  std::vector<uint8_t> tape;
+  PoolStateWriter w(tape);
+  w.descriptorDlmm(25, params, 9, 9);
+  w.checkpointDlmm(static_cast<int64_t>(checkpointTs) * 1000000000LL, 0, checkpointTs, vol, bins);
+  w.swap(static_cast<int64_t>(checkpointTs + 3600) * 1000000000LL, true, D("500000000"));
+
+  MeteoraDlmmCurve seed(0, 25, bins, params, DlmmVolatility{}, 0);
+  AmmDexConnector conn("amm", SymbolId{1}, seed, 0, 1, 9, 9, 1, D("1000000000"));
+  double tradePrice = 0.0;
+  int trades = 0;
+  conn.setCallbacks([](const BookUpdateEvent&) {},
+                    [&](const TradeEvent& t)
+                    {
+                      tradePrice = t.trade.price.toDouble();
+                      ++trades;
+                    });
+
+  PoolStateReplay replay(conn);
+  replay.run(tape);
+
+  EXPECT_EQ(trades, 1);
+  EXPECT_NEAR(tradePrice, 0.9975, 1e-9);
+  const auto* dlmm = dynamic_cast<const MeteoraDlmmCurve*>(replay.curve());
+  ASSERT_NE(dlmm, nullptr);
+  EXPECT_EQ(dlmm->timestamp(), checkpointTs + 3600);
+  EXPECT_EQ(dlmm->volatility().volatilityAccumulator, 0u);
+  EXPECT_EQ(dlmm->volatility().volatilityReference, 0u);
+}
+
+// The same timestamped DLMM swap sequence produces the exact same pool state
+// through AmmDexConnector, PoolStateReplay, and ReorgSafePoolFeed (both after
+// finalize and after a reorg that drops a tentative swap).
+TEST(PoolStateTapeTest, DlmmSwapTimeParityAcrossConnectorTapeAndReorgFeed)
+{
+  DlmmFeeParams params;
+  params.baseFactor = 10000;
+  params.baseFeePowerFactor = 0;
+  params.variableFeeControl = 40000;
+  params.filterPeriod = 30;
+  params.decayPeriod = 600;
+  params.reductionFactor = 5000;
+  params.maxVolatilityAccumulator = 350000;
+
+  std::vector<DlmmBin> bins;
+  for (int32_t id = -40; id <= 40; ++id)
+  {
+    bins.push_back({id, D("1000000000"), D("1000000000")});
+  }
+
+  const uint64_t t0 = 1798611600;
+  DlmmVolatility initVol;
+  initVol.lastUpdateTimestamp = t0 - 100;
+
+  struct Step
+  {
+    uint64_t height;
+    uint64_t tsSec;
+    bool baseForQuote;
+    const char* amountIn;
+  };
+  const Step steps[] = {
+      {10, t0, true, "5000000000"},
+      {11, t0, true, "5000000000"},
+      {12, t0 + 120, false, "200000000"},
+      {13, t0 + 180, true, "3000000000"},
+      {14, t0 + 900, false, "1500000000"},
+  };
+
+  auto noopCallbacks = [](AmmDexConnector& c)
+  { c.setCallbacks([](const BookUpdateEvent&) {}, [](const TradeEvent&) {}); };
+
+  // 1. Direct AmmDexConnector
+  MeteoraDlmmCurve directCurve(0, 25, bins, params, initVol, t0);
+  AmmDexConnector directConn("amm", SymbolId{1}, directCurve, 0, 1, 9, 9, 1, D("1000000000"));
+  noopCallbacks(directConn);
+  for (const auto& s : steps)
+  {
+    directConn.onSwap(D(s.amountIn), s.baseForQuote, static_cast<int64_t>(s.tsSec) * 1000000000LL);
+  }
+  // Non-positive tsNs must not change the curve's clock.
+  directConn.onSwap(u256(0), true, 0);
+  directConn.onSwap(u256(0), true, -5000000000LL);
+  EXPECT_EQ(directCurve.timestamp(), t0 + 900);
+
+  // 2. PoolStateReplay (tape)
+  std::vector<uint8_t> tape;
+  PoolStateWriter w(tape);
+  w.descriptorDlmm(25, params, 9, 9);
+  w.checkpointDlmm(static_cast<int64_t>(t0) * 1000000000LL, 0, t0, initVol, bins);
+  for (const auto& s : steps)
+  {
+    w.swap(static_cast<int64_t>(s.tsSec) * 1000000000LL, s.baseForQuote, D(s.amountIn));
+  }
+  MeteoraDlmmCurve tapeSeed(0, 25, bins, params, DlmmVolatility{}, 0);
+  AmmDexConnector tapeConn("amm", SymbolId{1}, tapeSeed, 0, 1, 9, 9, 1, D("1000000000"));
+  noopCallbacks(tapeConn);
+  PoolStateReplay replay(tapeConn);
+  replay.run(tape);
+  const auto* tapeCurve = dynamic_cast<const MeteoraDlmmCurve*>(replay.curve());
+  ASSERT_NE(tapeCurve, nullptr);
+
+  // 3. ReorgSafePoolFeed after finalize() (verified by rebuilding working from finalized)
+  MeteoraDlmmCurve finSeed(0, 25, bins, params, initVol, t0);
+  AmmDexConnector finConn("amm", SymbolId{1}, finSeed, 0, 1, 9, 9, 1, D("1000000000"));
+  noopCallbacks(finConn);
+  ReorgSafePoolFeed finFeed(finConn, finSeed.clone());
+  for (const auto& s : steps)
+  {
+    finFeed.onSwap(s.height, s.baseForQuote, D(s.amountIn),
+                   static_cast<int64_t>(s.tsSec) * 1000000000LL);
+  }
+  finFeed.finalize(12);
+  finFeed.finalize(14);
+  finFeed.onSwap(15, true, D("4000000000"), static_cast<int64_t>(t0 + 1000) * 1000000000LL);
+  finFeed.reorg(14);  // clones _finalized directly into _working
+  const auto* finSnap = dynamic_cast<const MeteoraDlmmCurve*>(finFeed.curve());
+  ASSERT_NE(finSnap, nullptr);
+
+  // 4. ReorgSafePoolFeed after reorg() replays surviving pending swaps with timestamps
+  MeteoraDlmmCurve reorgSeed(0, 25, bins, params, initVol, t0);
+  AmmDexConnector reorgConn("amm", SymbolId{1}, reorgSeed, 0, 1, 9, 9, 1, D("1000000000"));
+  noopCallbacks(reorgConn);
+  ReorgSafePoolFeed reorgFeed(reorgConn, reorgSeed.clone());
+  for (const auto& s : steps)
+  {
+    reorgFeed.onSwap(s.height, s.baseForQuote, D(s.amountIn),
+                     static_cast<int64_t>(s.tsSec) * 1000000000LL);
+  }
+  reorgFeed.finalize(11);
+  reorgFeed.onSwap(15, true, D("4000000000"), static_cast<int64_t>(t0 + 1000) * 1000000000LL);
+  reorgFeed.reorg(14);
+  const auto* reorgSnap = dynamic_cast<const MeteoraDlmmCurve*>(reorgFeed.curve());
+  ASSERT_NE(reorgSnap, nullptr);
+
+  auto expectSamePool = [&](const MeteoraDlmmCurve& other)
+  {
+    EXPECT_EQ(other.activeId(), directCurve.activeId());
+    EXPECT_EQ(other.timestamp(), directCurve.timestamp());
+    EXPECT_EQ(other.balances(), directCurve.balances());
+    EXPECT_EQ(other.volatility().volatilityAccumulator,
+              directCurve.volatility().volatilityAccumulator);
+    EXPECT_EQ(other.volatility().volatilityReference,
+              directCurve.volatility().volatilityReference);
+    EXPECT_EQ(other.volatility().indexReference, directCurve.volatility().indexReference);
+    EXPECT_EQ(other.volatility().lastUpdateTimestamp,
+              directCurve.volatility().lastUpdateTimestamp);
+  };
+
+  expectSamePool(*tapeCurve);
+  expectSamePool(*finSnap);
+  expectSamePool(*reorgSnap);
 }
 
 }  // namespace

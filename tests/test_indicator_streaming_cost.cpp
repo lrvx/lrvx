@@ -21,16 +21,21 @@
 //     running a quadratic loop to completion; the check fails when no run
 //     finishes inside the bound.
 
+#include "lrvx/indicator/aroon.h"
 #include "lrvx/indicator/atr.h"
 #include "lrvx/indicator/autocorrelation.h"
 #include "lrvx/indicator/bollinger.h"
 #include "lrvx/indicator/cci.h"
 #include "lrvx/indicator/chop.h"
+#include "lrvx/indicator/cmo.h"
 #include "lrvx/indicator/correlation.h"
 #include "lrvx/indicator/dema.h"
+#include "lrvx/indicator/donchian.h"
 #include "lrvx/indicator/ema.h"
 #include "lrvx/indicator/hma.h"
+#include "lrvx/indicator/ichimoku.h"
 #include "lrvx/indicator/kama.h"
+#include "lrvx/indicator/keltner.h"
 #include "lrvx/indicator/kurtosis.h"
 #include "lrvx/indicator/macd.h"
 #include "lrvx/indicator/parkinson_vol.h"
@@ -323,6 +328,8 @@ TEST(IndicatorStreamingCost, NoAllocationPerUpdate)
                     { return Skewness(20); });
   checkNoAllocation("ROC", []
                     { return ROC(10); });
+  checkNoAllocation("CMO", []
+                    { return CMO(14); });
   checkNoAllocation("Kurtosis", []
                     { return Kurtosis(20); });
   checkNoAllocation("RollingZScore", []
@@ -339,6 +346,14 @@ TEST(IndicatorStreamingCost, NoAllocationPerUpdate)
                     { return CHOP(14); });
   checkNoAllocation("Stochastic", []
                     { return Stochastic(14, 3); });
+  checkNoAllocation("Keltner", []
+                    { return Keltner(20, 10, 2.0); });
+  checkNoAllocation("Aroon", []
+                    { return Aroon(25); });
+  checkNoAllocation("Donchian", []
+                    { return Donchian(20); });
+  checkNoAllocation("Ichimoku", []
+                    { return Ichimoku(9, 26, 52); });
   checkNoAllocation("ParkinsonVol", []
                     { return ParkinsonVol(20); });
   checkNoAllocation("RogersSatchellVol", []
