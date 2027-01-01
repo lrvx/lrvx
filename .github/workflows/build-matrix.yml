@@ -35,9 +35,10 @@ jobs:
     runs-on: ubuntu-24.04
     # Observed: 1-3 min for most entries. tests-only on a cold cache spends
     # about 17.5 min in its Build step alone, and at the 20-minute limit
-    # every row had it was cancelled mid-build; it gets 35, the rest keep 20.
+    # every row had it was cancelled mid-build. On a slow machine 35 min were
+    # enough for half of a cold build, so it gets 60 and the rest keep 20.
     # Warm it is well under either.
-    timeout-minutes: ${{ matrix.name == 'tests-only' && 35 || 20 }}
+    timeout-minutes: ${{ matrix.name == 'tests-only' && 60 || 20 }}
     strategy:
       fail-fast: false
       matrix:
