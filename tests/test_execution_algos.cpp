@@ -21,6 +21,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -38,7 +39,7 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 // 10 units over an hour in 12 slices, one every five minutes.
 TWAPExecutor hourly(int64_t startTimeNs)
 {
-  return TWAPExecutor(10.0, Side::Buy, 1, OrderType::Market, 0.0, 60 * kMinute, 12, startTimeNs);
+  return TWAPExecutor(10.0, Side::Buy, 1, OrderType::Market, 0.0, 60 * kMinute, 12, startTimeNs, 1, 0.0);
 }
 
 // A twelfth of 10 is not a whole number of 1e-8: every third slice makes up for
@@ -113,7 +114,6 @@ struct Common
 struct AlgoKind
 {
   const char* name;
-  std::function<std::unique_ptr<ExecutionAlgo>()> byDefault;
   std::function<std::unique_ptr<ExecutionAlgo>(uint64_t)> from;
   std::function<std::unique_ptr<ExecutionAlgo>(const Common&)> with;
 };
@@ -123,38 +123,30 @@ const std::vector<AlgoKind>& algoKinds()
   static const Curve curve{{1, 1.0}, {2, 1.0}, {3, 1.0}, {4, 1.0}, {5, 1.0}};
   static const std::vector<AlgoKind> kinds{
       {"twap",
-       []
-       { return std::make_unique<TWAPExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, 5, 5, 1); },
        [](uint64_t first)
        { return std::make_unique<TWAPExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, 5, 5, 1,
-                                               first); },
+                                               first, 0.0); },
        [](const Common& c)
        { return std::make_unique<TWAPExecutor>(c.target, Side::Buy, 1, c.type, c.price, 5, 5, 1, 1,
                                                c.lot); }},
       {"vwap",
-       []
-       { return std::make_unique<VWAPExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, curve); },
        [](uint64_t first)
        { return std::make_unique<VWAPExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, curve,
-                                               first); },
+                                               first, 0.0); },
        [](const Common& c)
        { return std::make_unique<VWAPExecutor>(c.target, Side::Buy, 1, c.type, c.price, curve, 1,
                                                c.lot); }},
       {"iceberg",
-       []
-       { return std::make_unique<IcebergExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, 2.0); },
        [](uint64_t first)
        { return std::make_unique<IcebergExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, 2.0,
-                                                  first); },
+                                                  first, 0.0); },
        [](const Common& c)
        { return std::make_unique<IcebergExecutor>(c.target, Side::Buy, 1, c.type, c.price, 2.0, 1,
                                                   c.lot); }},
       {"pov",
-       []
-       { return std::make_unique<POVExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, 0.5, 0.0); },
        [](uint64_t first)
        { return std::make_unique<POVExecutor>(10.0, Side::Buy, 1, OrderType::Market, 0.0, 0.5, 0.0,
-                                              first); },
+                                              first, 0.0); },
        [](const Common& c)
        { return std::make_unique<POVExecutor>(c.target, Side::Buy, 1, c.type, c.price, 0.5, 0.0, 1,
                                               c.lot); }},
@@ -190,6 +182,18 @@ class OneByOne final : public ExecutionAlgo
   void step(int64_t now_ns) override { submit(1.0, now_ns, _type, _limit_price); }
   using ExecutionAlgo::submit;
 };
+
+// `Own` is what the constructor takes between the price and the first order id.
+template <typename Algo, typename... Own>
+void expectIdAndLotAreRequired(const char* name)
+{
+  SCOPED_TRACE(name);
+  EXPECT_FALSE((std::is_constructible_v<Algo, double, Side, uint32_t, OrderType, double, Own...>));
+  EXPECT_FALSE((std::is_constructible_v<Algo, double, Side, uint32_t, OrderType, double, Own...,
+                                        uint64_t>));
+  EXPECT_TRUE((std::is_constructible_v<Algo, double, Side, uint32_t, OrderType, double, Own...,
+                                       uint64_t, double>));
+}
 
 // Slices at 1, 2, 3 and so on.
 TWAPExecutor twap(double target, uint32_t count, double lot = 0.0, uint64_t firstOrderId = 1)
@@ -323,7 +327,7 @@ TEST(TWAPExecutor, StartTimeInThePastCatchesUp)
 TEST(ExecutionAlgo, ALimitOrderNeedsAPositivePrice)
 {
   const auto twap = [](OrderType type, double price)
-  { return TWAPExecutor(10.0, Side::Buy, 1, type, price, kMinute, 2, kNow); };
+  { return TWAPExecutor(10.0, Side::Buy, 1, type, price, kMinute, 2, kNow, 1, 0.0); };
   EXPECT_THROW(twap(OrderType::Limit, 0.0), std::invalid_argument);
   EXPECT_THROW(twap(OrderType::Limit, -1.0), std::invalid_argument);
   EXPECT_NO_THROW(twap(OrderType::Limit, 1.0));
@@ -333,7 +337,7 @@ TEST(ExecutionAlgo, ALimitOrderNeedsAPositivePrice)
 TEST(VWAPExecutor, ABarWithoutVolumeIsPassedOver)
 {
   VWAPExecutor ex(10.0, Side::Buy, 1, OrderType::Market, 0.0,
-                  {{kNow, 1.0}, {kNow + kMinute, 0.0}, {kNow + 2 * kMinute, 3.0}});
+                  {{kNow, 1.0}, {kNow + kMinute, 0.0}, {kNow + 2 * kMinute, 3.0}}, 1, 0.0);
   ex.step(kNow + 2 * kMinute);
   ASSERT_EQ(ex.pending().size(), 2u);
   EXPECT_DOUBLE_EQ(ex.pending()[0].qty, 2.5);
@@ -341,13 +345,13 @@ TEST(VWAPExecutor, ABarWithoutVolumeIsPassedOver)
   EXPECT_TRUE(ex.isDone());
 }
 
-TEST(ExecutionAlgos, ChildrenAreNumberedFromOneByDefault)
+TEST(ExecutionAlgos, TheFirstOrderIdAndTheLotAreAlwaysNamed)
 {
-  for (const auto& kind : algoKinds())
-  {
-    SCOPED_TRACE(kind.name);
-    EXPECT_EQ(childIds(*kind.byDefault()), (std::vector<uint64_t>{1, 2, 3, 4, 5}));
-  }
+  expectIdAndLotAreRequired<TWAPExecutor, int64_t, uint32_t, int64_t>("twap");
+  expectIdAndLotAreRequired<VWAPExecutor, Curve>("vwap");
+  expectIdAndLotAreRequired<IcebergExecutor, double>("iceberg");
+  expectIdAndLotAreRequired<POVExecutor, double, double>("pov");
+  expectIdAndLotAreRequired<OneByOne>("an algo of the caller's own");
 }
 
 TEST(ExecutionAlgos, ChildrenAreNumberedFromTheFirstOrderId)
@@ -365,13 +369,36 @@ TEST(ExecutionAlgos, ChildrenAreNumberedFromTheFirstOrderId)
 
 TEST(ExecutionAlgos, ChildrenOfOneStepAreNumberedInOrder)
 {
-  TWAPExecutor ex(10.0, Side::Buy, 1, OrderType::Market, 0.0, 5, 5, 1, /*first_order_id=*/100);
+  TWAPExecutor ex(10.0, Side::Buy, 1, OrderType::Market, 0.0, 5, 5, 1, /*first_order_id=*/100, 0.0);
   ex.step(3);
   ex.step(50);
   ASSERT_EQ(ex.pending().size(), 5u);
   for (size_t i = 0; i < 5; ++i)
   {
     EXPECT_EQ(ex.pending()[i].order_id, 100 + i);
+  }
+}
+
+TEST(ExecutionAlgos, AChildSentAgainTakesANewId)
+{
+  for (const auto& kind : algoKinds())
+  {
+    SCOPED_TRACE(kind.name);
+    const auto algo = kind.from(100);
+    std::vector<uint64_t> ids;
+    for (int64_t now = 1; now <= 3; ++now)
+    {
+      algo->observeVolume(4.0);
+      algo->step(now);
+      for (const auto& child : algo->pending())
+      {
+        ids.push_back(child.order_id);
+        algo->reportUnfilled(child.qty);
+      }
+      algo->clearPending();
+    }
+    EXPECT_EQ(ids, (std::vector<uint64_t>{100, 101, 102}));
+    EXPECT_EQ(algo->submittedQty(), 0.0);
   }
 }
 
@@ -386,23 +413,17 @@ TEST(ExecutionAlgos, AFirstOrderIdOfZeroIsRefused)
 
 TEST(ExecutionAlgos, AnAlgoOfYourOwnIsNumberedLikeTheOthers)
 {
-  OneByOne byDefault(3.0, Side::Buy, 1, OrderType::Market, 0.0);
-  OneByOne fromSeven(3.0, Side::Buy, 1, OrderType::Market, 0.0, 7);
-  for (int64_t now = 1; now <= 2; ++now)
-  {
-    byDefault.step(now);
-    fromSeven.step(now);
-  }
-  ASSERT_EQ(byDefault.pending().size(), 2u);
-  EXPECT_EQ(byDefault.pending()[0].order_id, 1u);
-  EXPECT_EQ(byDefault.pending()[1].order_id, 2u);
+  OneByOne fromSeven(3.0, Side::Buy, 1, OrderType::Market, 0.0, 7, 0.0);
+  fromSeven.step(1);
+  fromSeven.step(2);
+  ASSERT_EQ(fromSeven.pending().size(), 2u);
   EXPECT_EQ(fromSeven.pending()[0].order_id, 7u);
   EXPECT_EQ(fromSeven.pending()[1].order_id, 8u);
 }
 
 TEST(ExecutionAlgos, AChildOfYourOwnGoesOutAsYouAskForIt)
 {
-  OneByOne algo(10.0, Side::Sell, 7, OrderType::Market, 0.0);
+  OneByOne algo(10.0, Side::Sell, 7, OrderType::Market, 0.0, 1, 0.0);
   algo.step(1);
   const ChildOrder& child = algo.submit(2.5, 5, OrderType::Limit, 99.5);
   EXPECT_EQ(child.order_id, 2u);
@@ -428,10 +449,10 @@ TEST(ExecutionAlgos, AChildHasTheSideSymbolTypeAndPriceOfTheAlgo)
   const Side side = Side::Sell;
   const OrderType type = OrderType::Limit;
   std::vector<std::unique_ptr<ExecutionAlgo>> algos;
-  algos.push_back(std::make_unique<TWAPExecutor>(10.0, side, 7, type, 99.5, 5, 5, 1));
-  algos.push_back(std::make_unique<VWAPExecutor>(10.0, side, 7, type, 99.5, Curve{{1, 1.0}}));
-  algos.push_back(std::make_unique<IcebergExecutor>(10.0, side, 7, type, 99.5, 2.0));
-  algos.push_back(std::make_unique<POVExecutor>(10.0, side, 7, type, 99.5, 0.5, 0.0));
+  algos.push_back(std::make_unique<TWAPExecutor>(10.0, side, 7, type, 99.5, 5, 5, 1, 1, 0.0));
+  algos.push_back(std::make_unique<VWAPExecutor>(10.0, side, 7, type, 99.5, Curve{{1, 1.0}}, 1, 0.0));
+  algos.push_back(std::make_unique<IcebergExecutor>(10.0, side, 7, type, 99.5, 2.0, 1, 0.0));
+  algos.push_back(std::make_unique<POVExecutor>(10.0, side, 7, type, 99.5, 0.5, 0.0, 1, 0.0));
   for (const auto& algo : algos)
   {
     algo->observeVolume(4.0);
@@ -448,7 +469,7 @@ TEST(ExecutionAlgos, AChildHasTheSideSymbolTypeAndPriceOfTheAlgo)
 TEST(ExecutionAlgos, AShapeThatMakesNoSenseIsRefused)
 {
   const auto make = [](int64_t duration, uint32_t count)
-  { return TWAPExecutor(10.0, Side::Buy, 1, OrderType::Market, 0.0, duration, count, 1); };
+  { return TWAPExecutor(10.0, Side::Buy, 1, OrderType::Market, 0.0, duration, count, 1, 1, 0.0); };
   EXPECT_THROW(make(5, 0), std::invalid_argument);
   EXPECT_THROW(make(0, 5), std::invalid_argument);
   EXPECT_THROW(make(-5, 5), std::invalid_argument);
@@ -462,7 +483,7 @@ TEST(ExecutionAlgos, AShapeThatMakesNoSenseIsRefused)
 
 TEST(TWAPExecutor, TheIntervalIsRoundedDown)
 {
-  TWAPExecutor ex(3.0, Side::Buy, 1, OrderType::Market, 0.0, 11, 3, 1);
+  TWAPExecutor ex(3.0, Side::Buy, 1, OrderType::Market, 0.0, 11, 3, 1, 1, 0.0);
   EXPECT_EQ(ex.sliceIntervalNs(), 3);
   Counts counts;
   for (int64_t now = 1; now <= 8; ++now)
@@ -1218,11 +1239,11 @@ TEST(ExecutionAlgos, AChildOfTheCallersOwnAlgoIsWholeLots)
 TEST(TWAPExecutor, AScheduleThatRunsPastTheLastTimeIsNotDueAtOnce)
 {
   constexpr int64_t kLast = std::numeric_limits<int64_t>::max();
-  TWAPExecutor late(10.0, Side::Buy, 1, OrderType::Market, 0.0, 100, 10, kLast - 25);
+  TWAPExecutor late(10.0, Side::Buy, 1, OrderType::Market, 0.0, 100, 10, kLast - 25, 1, 0.0);
   EXPECT_EQ(sent(late, kLast - 26), Sizes{});
   EXPECT_EQ(sent(late, kLast), (Sizes{1.0, 1.0, 1.0}));
 
-  TWAPExecutor longAgo(10.0, Side::Buy, 1, OrderType::Market, 0.0, 100, 2, -kLast);
+  TWAPExecutor longAgo(10.0, Side::Buy, 1, OrderType::Market, 0.0, 100, 2, -kLast, 1, 0.0);
   EXPECT_EQ(sent(longAgo, kLast), (Sizes{5.0, 5.0}));
 }
 

@@ -48,6 +48,14 @@ StrategyAccount pnl(double realized)
   return a;
 }
 
+void expectBreach(const std::optional<Breach>& breach, const std::string& rule, double value, double limit)
+{
+  ASSERT_TRUE(breach.has_value());
+  EXPECT_EQ(breach->rule, rule);
+  EXPECT_DOUBLE_EQ(breach->value, value);
+  EXPECT_DOUBLE_EQ(breach->limit, limit);
+}
+
 }  // namespace
 
 // A desk running one strategy holds 100% of its own book by definition. The
@@ -341,6 +349,304 @@ TEST(PortfolioRiskUpdate, ALossStillTripsTheKillSwitchAfterARefusedUpdate)
   EXPECT_TRUE(agg.checkOrder("b", 1'000'000.0, "buy").has_value());
 }
 
+// Fees are what was paid, so they take away from the PnL.
+namespace
+{
+
+StrategyAccount paid(double fees, double realized = 0.0)
+{
+  StrategyAccount a = pnl(realized);
+  a.fees = fees;
+  return a;
+}
+
+constexpr uint8_t kPnlAndFees = field_mask::REALIZED_PNL | field_mask::FEES;
+
+RiskRules lossCap(double cap)
+{
+  RiskRules rules;
+  rules.max_daily_loss = cap;
+  return rules;
+}
+
+RiskRules drawdownCap(double cap)
+{
+  RiskRules rules;
+  rules.max_drawdown_pct = cap;
+  return rules;
+}
+
+void expectSameState(const PortfolioSnapshot& now, const PortfolioSnapshot& before)
+{
+  EXPECT_EQ(now.total_daily_pnl, before.total_daily_pnl);
+  EXPECT_EQ(now.current_equity, before.current_equity);
+  EXPECT_EQ(now.peak_equity, before.peak_equity);
+  EXPECT_EQ(now.drawdown_pct, before.drawdown_pct);
+  EXPECT_EQ(now.kill_switch_active, before.kill_switch_active);
+  EXPECT_EQ(now.active_breaches.size(), before.active_breaches.size());
+  ASSERT_EQ(now.accounts.size(), before.accounts.size());
+  for (std::size_t i = 0; i < now.accounts.size(); ++i)
+  {
+    const auto& row = now.accounts[i];
+    const auto& old = before.accounts[i];
+    EXPECT_EQ(row.name, old.name);
+    EXPECT_EQ(row.trade_count, old.trade_count);
+    for (const auto& field : kNumericFields)
+    {
+      EXPECT_EQ(row.*field.member, old.*field.member) << field.name;
+    }
+  }
+}
+
+// What a refused update says.
+std::string refusal(PortfolioRiskAggregator& agg, const std::string& name, const StrategyAccount& fields,
+                    uint8_t mask)
+{
+  try
+  {
+    agg.update(name, fields, mask);
+  }
+  catch (const std::invalid_argument& e)
+  {
+    return e.what();
+  }
+  ADD_FAILURE() << "accepted";
+  return {};
+}
+
+}  // namespace
+
+TEST(PortfolioRiskFees, TheDailyPnlIsWhatIsLeftAfterThem)
+{
+  const struct
+  {
+    double realized;
+    double unrealized;
+    double fees;
+    double daily;
+  } table[] = {
+      {0.0, 0.0, 0.0, 0.0},
+      {100.0, 0.0, 0.0, 100.0},
+      {0.0, -40.0, 0.0, -40.0},
+      {0.0, 0.0, 2.5, -2.5},
+      {100.0, -40.0, 2.5, 57.5},
+      {2.5, 0.0, 2.5, 0.0},
+      {-250.0, -150.0, 150.0, -550.0},
+  };
+  for (const auto& row : table)
+  {
+    SCOPED_TRACE(std::to_string(row.realized) + ", " + std::to_string(row.unrealized) + ", fees " +
+                 std::to_string(row.fees));
+    StrategyAccount a = paid(row.fees, row.realized);
+    a.unrealized_pnl = row.unrealized;
+    EXPECT_EQ(a.dailyPnl(), row.daily);
+
+    PortfolioRiskAggregator agg({}, 10'000.0);
+    agg.update("a", a, field_mask::ALL);
+    const auto snap = agg.snapshot();
+    ASSERT_EQ(snap.accounts.size(), 1u);
+    EXPECT_EQ(snap.accounts.front().fees, row.fees);
+    EXPECT_EQ(snap.accounts.front().dailyPnl(), row.daily);
+    EXPECT_EQ(snap.total_fees, row.fees);
+    EXPECT_EQ(snap.total_daily_pnl, row.daily);
+    EXPECT_EQ(snap.current_equity, 10'000.0 + row.daily);
+  }
+}
+
+TEST(PortfolioRiskFees, OfAllStrategiesAreAddedUp)
+{
+  PortfolioRiskAggregator agg({}, 10'000.0);
+  agg.update("a", paid(1.5, 100.0), kPnlAndFees);
+  agg.update("b", paid(4.0, -20.0), kPnlAndFees);
+  agg.update("c", pnl(10.0), field_mask::REALIZED_PNL);
+
+  auto snap = agg.snapshot();
+  EXPECT_EQ(snap.total_fees, 5.5);
+  EXPECT_EQ(snap.total_daily_pnl, 84.5);
+  EXPECT_EQ(snap.current_equity, 10'084.5);
+
+  // The fees of the day so far, not one more fee.
+  agg.update("a", paid(2.5), field_mask::FEES);
+  snap = agg.snapshot();
+  EXPECT_EQ(snap.total_fees, 6.5);
+  EXPECT_EQ(snap.total_daily_pnl, 83.5);
+
+  agg.remove("b");
+  snap = agg.snapshot();
+  EXPECT_EQ(snap.total_fees, 2.5);
+  EXPECT_EQ(snap.total_daily_pnl, 107.5);
+}
+
+TEST(PortfolioRiskFees, NeverRaiseThePeakAndCountAsDrawdown)
+{
+  PortfolioRiskAggregator agg({}, 10'000.0);
+  agg.update("a", paid(500.0), field_mask::FEES);
+  auto snap = agg.snapshot();
+  EXPECT_EQ(snap.peak_equity, 10'000.0);
+  EXPECT_EQ(snap.current_equity, 9'500.0);
+  EXPECT_DOUBLE_EQ(snap.drawdown_pct, 0.05);
+
+  // The peak is reached by what is left of a profit of 3000.
+  agg.update("a", pnl(3'000.0), field_mask::REALIZED_PNL);
+  snap = agg.snapshot();
+  EXPECT_EQ(snap.peak_equity, 12'500.0);
+  EXPECT_EQ(snap.drawdown_pct, 0.0);
+
+  agg.update("a", paid(1'750.0), field_mask::FEES);
+  snap = agg.snapshot();
+  EXPECT_EQ(snap.peak_equity, 12'500.0);
+  EXPECT_EQ(snap.current_equity, 11'250.0);
+  EXPECT_DOUBLE_EQ(snap.drawdown_pct, 0.10);
+}
+
+TEST(PortfolioRiskFees, CountTowardsTheDailyLossLimit)
+{
+  PortfolioRiskAggregator agg(lossCap(550.0), 10'000.0);
+  agg.update("a", pnl(-400.0), field_mask::REALIZED_PNL);
+  agg.update("b", paid(150.0), field_mask::FEES);
+  EXPECT_TRUE(agg.snapshot().active_breaches.empty());
+  EXPECT_FALSE(agg.snapshot().kill_switch_active);
+  EXPECT_FALSE(agg.checkOrder("a", 100.0, "buy").has_value());
+
+  agg.update("b", paid(150.25), field_mask::FEES);
+  const auto snap = agg.snapshot();
+  EXPECT_TRUE(snap.kill_switch_active);
+  ASSERT_EQ(snap.active_breaches.size(), 1u);
+  expectBreach(snap.active_breaches.front(), "max_daily_loss", -550.25, -550.0);
+  expectBreach(agg.checkOrder("a", 100.0, "buy"), "kill_switch_active", 1.0, 0.0);
+
+  agg.resetKillSwitch();
+  expectBreach(agg.checkOrder("a", 100.0, "buy"), "max_daily_loss", -550.25, -550.0);
+}
+
+TEST(PortfolioRiskFees, AboveTheProfitAreALoss)
+{
+  PortfolioRiskAggregator agg(lossCap(40.0), 10'000.0);
+  agg.update("a", paid(140.0, 100.0), kPnlAndFees);
+  EXPECT_FALSE(agg.snapshot().kill_switch_active);
+  agg.update("a", paid(140.5), field_mask::FEES);
+  EXPECT_TRUE(agg.snapshot().kill_switch_active);
+}
+
+TEST(PortfolioRiskFees, CountTowardsTheDrawdownLimit)
+{
+  PortfolioRiskAggregator agg(drawdownCap(0.125), 10'000.0);
+  agg.update("a", paid(250.0, -1'000.0), kPnlAndFees);
+  EXPECT_EQ(agg.snapshot().drawdown_pct, 0.125);
+  EXPECT_FALSE(agg.snapshot().kill_switch_active);
+  EXPECT_FALSE(agg.checkOrder("a", 100.0, "buy").has_value());
+
+  agg.update("a", paid(260.0), field_mask::FEES);
+  const auto snap = agg.snapshot();
+  EXPECT_TRUE(snap.kill_switch_active);
+  ASSERT_EQ(snap.active_breaches.size(), 1u);
+  expectBreach(snap.active_breaches.front(), "max_drawdown_pct", 0.126, 0.125);
+
+  agg.resetKillSwitch();
+  expectBreach(agg.checkOrder("a", 100.0, "buy"), "max_drawdown_pct", 0.126, 0.125);
+}
+
+TEST(PortfolioRiskFees, ANegativeValueIsRefusedAndTheMessageSaysWhatToDo)
+{
+  PortfolioRiskAggregator agg({}, 10'000.0);
+  const std::string what = refusal(agg, "maker", paid(-2.5), field_mask::FEES);
+  for (const char* part : {"fees for strategy", "\"maker\"", "-2.5", "paid", "rebate", "realized_pnl"})
+  {
+    EXPECT_NE(what.find(part), std::string::npos) << part << " in: " << what;
+  }
+}
+
+TEST(PortfolioRiskFees, EveryValueBelowZeroIsRefused)
+{
+  for (const double bad : {-1e300, -100.0, -0.01, -std::numeric_limits<double>::min(),
+                           -std::numeric_limits<double>::denorm_min()})
+  {
+    for (const uint8_t mask : {field_mask::FEES, field_mask::ALL})
+    {
+      SCOPED_TRACE(bad);
+      PortfolioRiskAggregator agg({}, 10'000.0);
+      EXPECT_NE(refusal(agg, "maker", paid(bad), mask).find("rebate"), std::string::npos);
+      EXPECT_TRUE(agg.snapshot().accounts.empty());
+    }
+  }
+}
+
+TEST(PortfolioRiskFees, ARefusedValueChangesNothing)
+{
+  RiskRules rules = lossCap(1'000.0);
+  rules.max_drawdown_pct = 0.5;
+  rules.max_gross_exposure = 10'000.0;
+  PortfolioRiskAggregator agg(rules, 10'000.0);
+  StrategyAccount good = paid(10.0, 200.0);
+  good.unrealized_pnl = 20.0;
+  good.gross_exposure = 9'000.0;
+  good.trade_count = 3;
+  agg.update("a", good, field_mask::ALL & ~field_mask::NET_EXPOSURE);
+  agg.update("a", pnl(100.0), field_mask::REALIZED_PNL);
+  const auto before = agg.snapshot();
+  ASSERT_FALSE(before.kill_switch_active);
+
+  // One would trip the kill switch, the other raise the peak.
+  for (const double realized : {-5'000.0, 5'000.0})
+  {
+    StrategyAccount bad = paid(-2.5, realized);
+    bad.unrealized_pnl = realized;
+    bad.gross_exposure = 50'000.0;
+    bad.net_exposure = -9'000.0;
+    bad.trade_count = 99;
+    for (const char* name : {"a", "new"})
+    {
+      SCOPED_TRACE(std::string(name) + ", " + std::to_string(realized));
+      refusal(agg, name, bad, field_mask::ALL);
+      expectSameState(agg.snapshot(), before);
+    }
+  }
+  // Still read as long 9000: no net has been taken from the refused calls.
+  EXPECT_FALSE(agg.checkOrder("a", 9'000.0, "sell").has_value());
+}
+
+TEST(PortfolioRiskFees, ARefusedValueDoesNotArmTheKillSwitchAgain)
+{
+  PortfolioRiskAggregator agg(lossCap(100.0), 10'000.0);
+  agg.update("a", pnl(-200.0), field_mask::REALIZED_PNL);
+  agg.resetKillSwitch();
+  refusal(agg, "a", paid(-2.5), field_mask::FEES);
+  EXPECT_FALSE(agg.snapshot().kill_switch_active);
+  agg.update("a", paid(2.5), field_mask::FEES);
+  EXPECT_TRUE(agg.snapshot().kill_switch_active);
+}
+
+TEST(PortfolioRiskFees, ANegativeValueOutsideTheMaskIsNotRead)
+{
+  PortfolioRiskAggregator agg({}, 10'000.0);
+  agg.update("a", paid(10.0), field_mask::FEES);
+  EXPECT_NO_THROW(agg.update("a", paid(-2.5, 100.0), field_mask::ALL & ~field_mask::FEES));
+  const auto snap = agg.snapshot();
+  EXPECT_EQ(snap.total_fees, 10.0);
+  EXPECT_EQ(snap.total_daily_pnl, 90.0);
+}
+
+TEST(PortfolioRiskFees, MinusZeroIsZero)
+{
+  PortfolioRiskAggregator agg({}, 10'000.0);
+  agg.update("a", paid(5.0, 100.0), kPnlAndFees);
+  EXPECT_NO_THROW(agg.update("a", paid(-0.0), field_mask::FEES));
+  EXPECT_EQ(agg.snapshot().total_fees, 0.0);
+  EXPECT_EQ(agg.snapshot().total_daily_pnl, 100.0);
+}
+
+TEST(PortfolioRiskFees, AValueThatIsNotFiniteIsCalledThat)
+{
+  for (const double bad : kNotFinite)
+  {
+    SCOPED_TRACE(bad);
+    PortfolioRiskAggregator agg({}, 10'000.0);
+    EXPECT_EQ(refusal(agg, "a", paid(bad), field_mask::FEES),
+              "portfolio risk: fees for strategy \"a\" is " + std::to_string(bad) +
+                  ", not a finite number");
+  }
+}
+
 // The side is a closed input set. Treat every spelling of the three valid
 // values identically, and never turn an unknown side into a buy.
 TEST(PortfolioRiskGate, CheckOrderValidatesSideCaseInsensitively)
@@ -404,14 +710,6 @@ RiskRules grossCap(double cap)
   RiskRules rules;
   rules.max_gross_exposure = cap;
   return rules;
-}
-
-void expectBreach(const std::optional<Breach>& breach, const std::string& rule, double value, double limit)
-{
-  ASSERT_TRUE(breach.has_value());
-  EXPECT_EQ(breach->rule, rule);
-  EXPECT_DOUBLE_EQ(breach->value, value);
-  EXPECT_DOUBLE_EQ(breach->limit, limit);
 }
 
 }  // namespace
@@ -713,20 +1011,42 @@ struct NamedRule
   std::optional<double> RiskRules::*member;
 };
 
-const NamedRule kRules[] = {
-    {"max_drawdown_pct", &RiskRules::max_drawdown_pct},
-    {"max_daily_loss", &RiskRules::max_daily_loss},
-    {"max_gross_exposure", &RiskRules::max_gross_exposure},
-    {"max_concentration_pct", &RiskRules::max_concentration_pct},
-};
+const NamedRule kDrawdown{"max_drawdown_pct", &RiskRules::max_drawdown_pct};
+const NamedRule kDailyLoss{"max_daily_loss", &RiskRules::max_daily_loss};
+const NamedRule kGrossExposure{"max_gross_exposure", &RiskRules::max_gross_exposure};
+const NamedRule kConcentration{"max_concentration_pct", &RiskRules::max_concentration_pct};
+
+const NamedRule kRules[] = {kDrawdown, kDailyLoss, kGrossExposure, kConcentration};
+const NamedRule kShares[] = {kDrawdown, kConcentration};
+const NamedRule kMoney[] = {kDailyLoss, kGrossExposure};
+
+RiskRules oneRule(const NamedRule& rule, std::optional<double> value)
+{
+  RiskRules rules;
+  rules.*rule.member = value;
+  return rules;
+}
+
+// What the constructor says about rules it refuses.
+std::string refusal(const RiskRules& rules, double equity)
+{
+  try
+  {
+    PortfolioRiskAggregator agg(rules, equity);
+  }
+  catch (const std::invalid_argument& e)
+  {
+    return e.what();
+  }
+  ADD_FAILURE() << "accepted";
+  return {};
+}
 
 // The book has a drawdown of 0.1, a loss of 1000, a gross exposure of 4000 and
 // 0.75 of it in one strategy.
 std::vector<Breach> breachesWithOneRule(const NamedRule& rule, std::optional<double> value)
 {
-  RiskRules rules;
-  rules.*rule.member = value;
-  PortfolioRiskAggregator agg(rules, 10'000.0);
+  PortfolioRiskAggregator agg(oneRule(rule, value), 10'000.0);
   StrategyAccount losing = gross(3'000.0);
   losing.realized_pnl = -1'000.0;
   agg.update("s", losing, field_mask::REALIZED_PNL | field_mask::GROSS_EXPOSURE);
@@ -770,48 +1090,210 @@ TEST(PortfolioRiskRules, ANanRuleIsRefusedByName)
   }
 }
 
-TEST(PortfolioRiskRules, AnUnsetOrInfiniteRuleIsNeverExceeded)
+TEST(PortfolioRiskRules, ANanShareIsCalledThat)
+{
+  for (const auto& rule : kShares)
+  {
+    EXPECT_EQ(refusal(oneRule(rule, std::numeric_limits<double>::quiet_NaN()), 10'000.0),
+              "portfolio risk: " + std::string(rule.name) + " is nan; leave the rule unset for no limit");
+  }
+}
+
+TEST(PortfolioRiskRules, AnUnsetRuleIsNeverExceeded)
 {
   for (const auto& rule : kRules)
   {
     SCOPED_TRACE(rule.name);
     EXPECT_TRUE(breachesWithOneRule(rule, std::nullopt).empty());
-    EXPECT_TRUE(breachesWithOneRule(rule, std::numeric_limits<double>::infinity()).empty());
   }
 }
 
-TEST(PortfolioRiskRules, AZeroOrNegativeRuleIsTaken)
+TEST(PortfolioRiskRules, ALimitInMoneyMayBeOfAnySize)
 {
-  for (const auto& rule : kRules)
+  for (const auto& rule : kMoney)
   {
-    for (const double value : {0.0, -0.0, -0.05})
+    for (const double value : {1.0, 1.0000001, 20.0, 100.0})
     {
       SCOPED_TRACE(std::string(rule.name) + " = " + std::to_string(value));
       const auto breaches = breachesWithOneRule(rule, value);
       ASSERT_EQ(breaches.size(), 1u);
       EXPECT_EQ(breaches.front().rule, rule.name);
-      EXPECT_EQ(breaches.front().limit, value);
+      EXPECT_EQ(std::abs(breaches.front().limit), value);
+    }
+    for (const double value : {1e9, std::numeric_limits<double>::infinity()})
+    {
+      SCOPED_TRACE(std::string(rule.name) + " = " + std::to_string(value));
+      EXPECT_TRUE(breachesWithOneRule(rule, value).empty());
     }
   }
 }
 
-TEST(PortfolioRiskRules, AMinusInfinityRuleIsTaken)
+TEST(PortfolioRiskRules, AZeroRuleIsTaken)
 {
   for (const auto& rule : kRules)
   {
-    SCOPED_TRACE(rule.name);
-    // The loss is compared with the absolute value of its cap.
-    const bool exceeded = std::string(rule.name) != "max_daily_loss";
-    EXPECT_EQ(breachesWithOneRule(rule, -std::numeric_limits<double>::infinity()).size(),
-              exceeded ? 1u : 0u);
+    for (const double value : {0.0, -0.0})
+    {
+      SCOPED_TRACE(std::string(rule.name) + " = " + std::to_string(value));
+      const auto breaches = breachesWithOneRule(rule, value);
+      ASSERT_EQ(breaches.size(), 1u);
+      EXPECT_EQ(breaches.front().rule, rule.name);
+      EXPECT_EQ(breaches.front().limit, 0.0);
+    }
   }
+}
+
+TEST(PortfolioRiskRules, ANegativeLimitInMoneyIsTaken)
+{
+  for (const auto& rule : kMoney)
+  {
+    SCOPED_TRACE(rule.name);
+    const auto breaches = breachesWithOneRule(rule, -0.05);
+    ASSERT_EQ(breaches.size(), 1u);
+    EXPECT_EQ(breaches.front().rule, rule.name);
+    EXPECT_EQ(breaches.front().limit, -0.05);
+  }
+}
+
+TEST(PortfolioRiskRules, AMinusInfinityLimitInMoneyIsTaken)
+{
+  const double minusInfinity = -std::numeric_limits<double>::infinity();
+  // The loss is compared with the absolute value of its cap.
+  EXPECT_TRUE(breachesWithOneRule(kDailyLoss, minusInfinity).empty());
+  EXPECT_EQ(breachesWithOneRule(kGrossExposure, minusInfinity).size(), 1u);
 }
 
 TEST(PortfolioRiskRules, ANegativeDailyLossCapsTheLossAtItsAbsoluteValue)
 {
-  const NamedRule dailyLoss{"max_daily_loss", &RiskRules::max_daily_loss};
-  EXPECT_TRUE(breachesWithOneRule(dailyLoss, -1'000.0).empty());
-  const auto breaches = breachesWithOneRule(dailyLoss, -999.0);
+  EXPECT_TRUE(breachesWithOneRule(kDailyLoss, -1'000.0).empty());
+  const auto breaches = breachesWithOneRule(kDailyLoss, -999.0);
   ASSERT_EQ(breaches.size(), 1u);
   EXPECT_EQ(breaches.front().limit, -999.0);
+}
+
+// No share is above 1, so a cap of 1 or more would never be exceeded: 20 meant
+// as percent would turn the rule off.
+TEST(PortfolioRiskRules, AShareOutsideZeroToOneIsRefused)
+{
+  const struct
+  {
+    double value;
+    const char* text;
+  } table[] = {
+      {1.0, "1"},
+      {1.0000001, "1"},
+      {20.0, "20"},
+      {37.5, "37.5"},
+      {100.0, "100"},
+      {std::numeric_limits<double>::infinity(), "inf"},
+      {-std::numeric_limits<double>::denorm_min(), "-"},
+      {-0.01, "-0.01"},
+      {-std::numeric_limits<double>::infinity(), "-inf"},
+  };
+  for (const auto& rule : kShares)
+  {
+    for (const auto& row : table)
+    {
+      // Without capital a drawdown rule is refused too, but the share is named
+      // first.
+      for (const double equity : {100'000.0, 0.0})
+      {
+        SCOPED_TRACE(std::string(rule.name) + " = " + std::to_string(row.value) + ", equity " +
+                     std::to_string(equity));
+        const std::string what = refusal(oneRule(rule, row.value), equity);
+        for (const char* part : {rule.name, row.text, "fraction", "0.20", "unset"})
+        {
+          EXPECT_NE(what.find(part), std::string::npos) << part << " in: " << what;
+        }
+        EXPECT_EQ(what.find("initial_equity"), std::string::npos) << what;
+      }
+    }
+  }
+}
+
+TEST(PortfolioRiskRules, AWrongShareIsNamedNextToGoodRules)
+{
+  RiskRules rules;
+  rules.max_drawdown_pct = 0.2;
+  rules.max_daily_loss = 1'000.0;
+  rules.max_gross_exposure = 50'000.0;
+  rules.max_concentration_pct = 60.0;
+  for (const double equity : {100'000.0, 0.0})
+  {
+    const std::string what = refusal(rules, equity);
+    EXPECT_NE(what.find("max_concentration_pct"), std::string::npos) << what;
+    EXPECT_EQ(what.find("max_drawdown_pct"), std::string::npos) << what;
+  }
+}
+
+TEST(PortfolioRiskRules, AShareIsUsedAsGiven)
+{
+  const double belowOne = std::nextafter(1.0, 0.0);
+  const struct
+  {
+    double cap;
+    double at;
+    double over;
+  } table[] = {
+      {0.0, 0.0, 0.5},
+      {-0.0, 0.0, 0.5},
+      {0.2, 200'000.0, 200'000.5},
+      {0.5, 500'000.0, 500'000.5},
+      {0.999999, 999'999.0, 999'999.5},
+      {belowOne, 999'999.5, 1'000'000.0},
+  };
+  // A loss of so much out of a million.
+  for (const auto& row : table)
+  {
+    SCOPED_TRACE(std::to_string(row.cap));
+    PortfolioRiskAggregator agg(drawdownCap(row.cap), 1'000'000.0);
+    agg.update("a", pnl(-row.at), field_mask::REALIZED_PNL);
+    EXPECT_TRUE(agg.snapshot().active_breaches.empty());
+    EXPECT_FALSE(agg.checkOrder("a", 1.0, "buy").has_value());
+
+    agg.update("a", pnl(-row.over), field_mask::REALIZED_PNL);
+    const auto snap = agg.snapshot();
+    EXPECT_TRUE(snap.kill_switch_active);
+    ASSERT_EQ(snap.active_breaches.size(), 1u);
+    EXPECT_EQ(snap.active_breaches.front().limit, row.cap);
+    agg.resetKillSwitch();
+    expectBreach(agg.checkOrder("a", 1.0, "buy"), "max_drawdown_pct", row.over / 1'000'000.0, row.cap);
+  }
+}
+
+TEST(PortfolioRiskRules, AConcentrationIsUsedAsGiven)
+{
+  const struct
+  {
+    double cap;
+    double large;
+    double small;
+    bool exceeded;
+  } table[] = {
+      {0.0, 1.0, 1.0, true},
+      {-0.0, 1.0, 1.0, true},
+      {0.2, 1.0, 1.0, true},
+      {0.6, 6.0, 4.0, false},
+      {0.6, 61.0, 39.0, true},
+      {0.999999, 999'999.0, 1.0, false},
+      {0.999999, 999'999.5, 0.5, true},
+      {std::nextafter(1.0, 0.0), 999'999.5, 0.5, false},
+      {std::nextafter(1.0, 0.0), 1e300, 1.0, true},
+  };
+  for (const auto& row : table)
+  {
+    SCOPED_TRACE(std::to_string(row.cap) + ", " + std::to_string(row.large) + " to " +
+                 std::to_string(row.small));
+    PortfolioRiskAggregator agg(oneRule(kConcentration, row.cap));
+    agg.update("small", gross(row.small), field_mask::GROSS_EXPOSURE);
+    EXPECT_FALSE(agg.snapshot().kill_switch_active);
+    agg.update("large", gross(row.large), field_mask::GROSS_EXPOSURE);
+    const auto snap = agg.snapshot();
+    EXPECT_EQ(snap.kill_switch_active, row.exceeded);
+    ASSERT_EQ(snap.active_breaches.size(), row.exceeded ? 1u : 0u);
+    if (row.exceeded)
+    {
+      EXPECT_EQ(snap.active_breaches.front().limit, row.cap);
+    }
+  }
 }
