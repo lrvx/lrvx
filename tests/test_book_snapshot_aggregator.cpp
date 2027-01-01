@@ -172,6 +172,49 @@ TEST(BookSnapshotAggregatorTest, EmptyBucketsProduceNoRows)
   EXPECT_EQ(rows[1].bucket_ts_ns - rows[0].bucket_ts_ns, 10 * kBucket);
 }
 
+// A read with a start time begins in the middle of the tape.
+TEST(BookSnapshotAggregatorTest, AfterAStartTimeABookBeginsWithItsSnapshot)
+{
+  BookSnapshotBinAggregator agg(kBucket, 5);
+  agg.reset();
+  agg.beginRun(/*has_start=*/true);
+  // Symbol 1 has a delta, then a snapshot two buckets later, then a delta.
+  // Symbol 2 only has deltas in the range.
+  agg.onEvent(bookEvent(kBase, 1, false, {lvl(9700, 9)}, {}));
+  agg.onEvent(bookEvent(kBase + 1, 2, false, {lvl(500, 1)}, {lvl(501, 1)}));
+  agg.onEvent(bookEvent(kBase + 2 * kBucket, 1, true, {lvl(10000, 5)}, {lvl(10100, 5)}));
+  agg.onEvent(bookEvent(kBase + 2 * kBucket + 1, 2, false, {lvl(499, 1)}, {}));
+  agg.onEvent(bookEvent(kBase + 3 * kBucket, 1, false, {lvl(10000, 6)}, {}));
+  agg.finalize();
+
+  const auto& rows = agg.result();
+  ASSERT_EQ(rows.size(), 2u);
+  const int64_t first = ((kBase + 2 * kBucket) / kBucket) * kBucket;
+  EXPECT_EQ(rows[0].bucket_ts_ns, first);
+  EXPECT_EQ(rows[0].symbol_id, 1u);
+  EXPECT_EQ(rows[0].bid_price_raw, 10000);
+  EXPECT_EQ(rows[0].bid_qty_raw, 5);
+  EXPECT_EQ(rows[0].ask_price_raw, 10100);
+  EXPECT_EQ(rows[1].bucket_ts_ns, first + kBucket);
+  EXPECT_EQ(rows[1].symbol_id, 1u);
+  EXPECT_EQ(rows[1].bid_qty_raw, 6);
+}
+
+// Without a start time a tape that has only deltas is still rebuilt, also
+// when the same instance was used for a read with a start time before.
+TEST(BookSnapshotAggregatorTest, WithoutAStartTimeDeltasAloneBuildTheBook)
+{
+  BookSnapshotBinAggregator agg(kBucket, 5);
+  for (const bool has_start : {true, false})
+  {
+    agg.reset();
+    agg.beginRun(has_start);
+    agg.onEvent(bookEvent(kBase, 1, false, {lvl(9700, 9)}, {}));
+    agg.finalize();
+    EXPECT_EQ(agg.result().size(), has_start ? 0u : 1u);
+  }
+}
+
 TEST(BookSnapshotAggregatorTest, RefusesParallelRun)
 {
   BookSnapshotBinAggregator agg(kBucket, 5);
