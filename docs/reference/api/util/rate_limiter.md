@@ -47,6 +47,10 @@ rather than a finite time nobody will ever reach.
 RateLimiter budget({.capacity = 5, .refillRate = 0});
 ```
 
+The order executors of the connectors refuse such a budget: nobody could reset
+it there, so a `RateLimitConfig` with a `refillRate` of 0 throws
+`std::invalid_argument`.
+
 ### Methods
 
 | Method | Description |

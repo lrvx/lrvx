@@ -131,8 +131,8 @@ struct HyperliquidExecutorOptions
   // Use the venue's fast cancel flag. A fast cancel cannot reach a trigger
   // order, so trigger-order cancels never carry it.
   bool fastCancel{true};
-  // Used by the policies the executor type enables, ignored otherwise. Unset
-  // takes the policy's defaults.
+  // Used by the policies the executor type enables, ignored otherwise. A
+  // rate-limit policy needs its config; an unset timeout takes the defaults.
   std::optional<RateLimitConfig> rateLimit;
   std::optional<OrderTimeoutConfig> timeout;
   // Default: perps of the first dex only. The constructor reads the asset map

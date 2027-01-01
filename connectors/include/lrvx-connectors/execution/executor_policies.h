@@ -26,6 +26,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <thread>
 
 namespace lrvx
@@ -129,13 +131,21 @@ class ActiveRateLimitPolicy
     }
   }
 
+  // Throws std::invalid_argument for a config that is not valid, which is also
+  // what an executor passes that was given none. Every order would otherwise go
+  // out without a limit.
   void init(RateLimitConfig config)
   {
-    _config = std::move(config);
-    if (_config.isValid())
+    if (!config.isValid())
     {
-      _state->limiter.emplace(_config.toRateLimiterConfig());
+      throw std::invalid_argument(
+          "RateLimitConfig: capacity and refillRate must be above 0, got capacity " +
+          std::to_string(config.capacity) + " and refillRate " + std::to_string(config.refillRate) +
+          ". To send without a limit, use an executor whose policies have none: NoPolicies or "
+          "WithTimeout");
     }
+    _config = std::move(config);
+    _state->limiter.emplace(_config.toRateLimiterConfig());
   }
 
   // onRejected fires whenever the request is refused -- REJECT and CALLBACK
@@ -149,9 +159,7 @@ class ActiveRateLimitPolicy
   void gate(OrderId orderId, Action&& action, OnRejected&& onRejected)
   {
     auto& limiter = _state->limiter;
-    // Fail-open: an invalid config leaves no limiter, and an unlimited
-    // executor is the documented outcome of a misconfiguration, not a mute
-    // one.
+    // No limiter before init().
     if (!limiter)
     {
       action();

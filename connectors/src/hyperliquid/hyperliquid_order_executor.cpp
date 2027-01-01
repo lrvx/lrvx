@@ -969,14 +969,7 @@ void HyperliquidOrderExecutorT<Policies>::setUp(HyperliquidExecutorOptions optio
 {
   _ledger = options.ledger ? std::move(options.ledger) : std::make_shared<HyperliquidOrderLedger>();
 
-  if (options.rateLimit)
-  {
-    _policies.rateLimit.init(std::move(*options.rateLimit));
-  }
-  else if (defaultPolicies)
-  {
-    _policies.rateLimit.init(RateLimitConfig{});
-  }
+  _policies.rateLimit.init(options.rateLimit ? std::move(*options.rateLimit) : RateLimitConfig{});
   if (options.timeout || defaultPolicies)
   {
     _policies.timeout.init(options.timeout ? std::move(*options.timeout) : OrderTimeoutConfig{});

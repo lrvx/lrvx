@@ -97,6 +97,7 @@ class BitgetOrderExecutorT : public IOrderExecutor
         _orderTracker(orderTracker),
         _params(std::move(params))
   {
+    _policies.rateLimit.init(RateLimitConfig{});
   }
 
   template <typename P = Policies, typename = std::enable_if_t<P::RateLimitType::enabled>>
@@ -120,6 +121,7 @@ class BitgetOrderExecutorT : public IOrderExecutor
         _orderTracker(orderTracker),
         _params(std::move(params))
   {
+    _policies.rateLimit.init(RateLimitConfig{});
     _policies.timeout.init(std::move(timeoutConfig));
     _policies.timeout.start();
   }

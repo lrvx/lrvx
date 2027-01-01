@@ -63,6 +63,7 @@ class BybitOrderExecutorT : public IOrderExecutor
                                SymbolRegistry* registry, OrderTracker* orderTracker)
       : _client(std::move(client)), _registry(registry), _orderTracker(orderTracker)
   {
+    _policies.rateLimit.init(RateLimitConfig{});
   }
 
   template <typename P = Policies, typename = std::enable_if_t<P::RateLimitType::enabled>>
@@ -80,6 +81,7 @@ class BybitOrderExecutorT : public IOrderExecutor
                                OrderTimeoutConfig timeoutConfig)
       : _client(std::move(client)), _registry(registry), _orderTracker(orderTracker)
   {
+    _policies.rateLimit.init(RateLimitConfig{});
     _policies.timeout.init(std::move(timeoutConfig));
     _policies.timeout.start();
   }
