@@ -67,6 +67,7 @@ struct TrailingState
 };
 
 class BacktestRunner;
+class StrategyLink;
 
 class SimulatedExecutor : public IOrderExecutor
 {
@@ -615,6 +616,8 @@ class SimulatedExecutor : public IOrderExecutor
     bool inHand{false};
     // For a REPLACE from a bar callback: when it was sent.
     std::optional<int64_t> sentOnBarNs{};
+    // For a REPLACE: fills of the order that its sender had not heard of.
+    Quantity filledBefore{};
   };
 
   MarketState& getMarketState(SymbolId symbol);
@@ -852,7 +855,7 @@ class SimulatedExecutor : public IOrderExecutor
   // What the calls from outside do.
   void requestCancel(OrderId orderId);
   void requestCancelAll(SymbolId symbol);
-  void requestReplace(OrderId oldOrderId, const Order& newOrder);
+  void requestReplace(OrderId oldOrderId, const Order& newOrder, Quantity filledBefore = {});
   void submitPair(Order first, Order second);
   void openBracket(const BracketOrder& bracket);
   void closeBracket(uint64_t bracketId);
@@ -923,7 +926,7 @@ class SimulatedExecutor : public IOrderExecutor
   // Why the venue would not take it: off the tick, off the lot.
   const char* replacementRefusal(const Order& newOrder) const;
   void sendReplace(const Target& of, const Order& newOrder, uint64_t seq,
-                   std::optional<int64_t> sentOnBarNs);
+                   std::optional<int64_t> sentOnBarNs, Quantity filledBefore);
   // `ackAtNs`: when the venue took the order; empty when it is now.
   void finishSubmission(Order& order, std::optional<int64_t> ackAtNs);
   void applyReplace(PendingReplace& replace, bool acknowledged);
@@ -1099,6 +1102,18 @@ class SimulatedExecutor : public IOrderExecutor
 
   // A BacktestRunner that keeps the account of a venue stack.
   friend class BacktestRunner;
+  // And its link to the strategy, which brings each request at the moment it
+  // arrives.
+  friend class StrategyLink;
+  // When the venue next has something to do by itself after `ns`: an ack or an
+  // expiry. The largest time there is when it has nothing.
+  int64_t nextDueAfter(int64_t ns) const;
+  // Does what is due by now, in between two events of the market.
+  void settleNow();
+  // A request about an order that is over: the venue's rate limit counts it.
+  void countLate(RateLimitPolicy::ActionKind action);
+  // replaceOrder() from a sender who had not heard of `filledBefore` of it.
+  void replaceAsOf(OrderId oldOrderId, const Order& newOrder, Quantity filledBefore);
   // The closing order of that account, 0 when there is none. The venue sends
   // it: no rate limit applies, no delay, and no outage that stops submits.
   OrderId _runClosing{0};

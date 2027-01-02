@@ -149,7 +149,7 @@ What was wrong was the read side. Until this was fixed, `ReplayConnector`, `Back
 
 History fed through a live host, as in a [backfill](../how-to/tape-record.md#historical-backfill), is stamped with the time of the backfill, since that is when the host was fed.
 
-The times of one recorder are in the order it was fed, as long as nobody sets its clock back. The times of two recorders are only as comparable as the clocks of their machines. `recv_ts_ns - exchange_ts_ns` includes the difference between the clocks of the exchange and the recorder, so it can be negative.
+The times of one recorder are in the order it was fed, as long as nobody sets its clock back. The times of two recorders are only as comparable as the clocks of their machines. `recv_ts_ns - exchange_ts_ns` includes the difference between the clocks of the exchange and the recorder, so it can be negative. A backtest can [show each record to the strategy at its receive time](../how-to/backtest-with-latency.md#delays-from-the-tape), with a correction for the clock.
 
 This is not the `recvNs` of a C++ market data event. The C++ connectors take that one from the [monotonic clock](../explanation/clock-domains.md), for latency measurements inside the process, and a recorder does not write it to the tape.
 

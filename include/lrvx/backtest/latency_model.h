@@ -52,6 +52,9 @@ class LatencyModel
   // Override only when the model owns an RNG. Default is a no-op so
   // ConstantLatency does not need to override it.
   virtual void reset(uint64_t /*seed*/) {}
+
+  // True for a model that answers zero to everything and always will.
+  virtual bool isInstant() const { return false; }
 };
 
 // Deterministic baseline. Returns the same nanoseconds every call.
@@ -63,6 +66,7 @@ class ConstantLatency final : public LatencyModel
   int64_t feedDelay() override { return _feed_ns; }
   int64_t orderDelay() override { return _order_ns; }
   int64_t fillDelay() override { return _fill_ns; }
+  bool isInstant() const override { return _feed_ns == 0 && _order_ns == 0 && _fill_ns == 0; }
 
  private:
   int64_t _feed_ns;
@@ -96,6 +100,30 @@ class GaussianLatency final : public LatencyModel
   double _order_stddev_ns;
   double _fill_mean_ns;
   double _fill_stddev_ns;
+};
+
+// The delays of a tape that was recorded live: a record reaches the strategy at
+// its own time of receipt, and the answers of an exchange take as long as its
+// last book did. Only the way of a request is not on the tape and is given.
+// For BacktestConfig::strategyTime Receive.
+//
+// `clock_offset_ns` is added to the times of receipt. It is for a recorder whose
+// clock was behind the exchange's: with 84 ms of it a record that says it was
+// received 80 ms before it was sent arrives 4 ms after.
+class RecordedLatency final : public LatencyModel
+{
+ public:
+  explicit RecordedLatency(int64_t order_ns, int64_t clock_offset_ns = 0);
+
+  // Of each record, not of the model: these two throw std::logic_error.
+  int64_t feedDelay() override;
+  int64_t fillDelay() override;
+  int64_t orderDelay() override { return _order_ns; }
+  int64_t clockOffset() const noexcept { return _clock_offset_ns; }
+
+ private:
+  int64_t _order_ns;
+  int64_t _clock_offset_ns;
 };
 
 // Exponential per component, parameterised by mean. Heavy right tail

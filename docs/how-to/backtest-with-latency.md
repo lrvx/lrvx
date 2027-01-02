@@ -4,9 +4,9 @@ A backtest runs in instant mode by default: no order latency. On tick and book r
 
 Latency models live in the C++ engine and have the same surface in Python. Each draw covers `feed` (event arrival to engine), `order` (engine submit to exchange), and `fill` (exchange match to engine notification).
 
-`BacktestConfig::latency` takes one of these models and the simulator applies its `order_delay()` itself: an order submitted at `T` is not marketable until `T + order_delay()`, and its fill is stamped at the time it actually matched. A cancel and a replace take effect `order_delay()` later too. In Python the same field is the `latency` argument of `BacktestRunner`, next to the venue ack latencies. `feed_delay()` and `fill_delay()` are a sampling primitive the user app applies to its own timestamps -- see [What is wired, what is not](#what-is-wired-what-is-not). On bar replay a deferred order moves by whole bars -- see [Latency on bar replay](#latency-on-bar-replay).
+`BacktestConfig::latency` takes one of these models and the simulator applies its `order_delay()` itself: an order submitted at `T` is not marketable until `T + order_delay()`, and its fill is stamped at the time it actually matched. A cancel and a replace take effect `order_delay()` later too. In Python the same field is the `latency` argument of `BacktestRunner`, next to the venue ack latencies. `feed_delay()` and `fill_delay()` are used by a run with [`strategy_time="receive"`](#the-strategy-behind-the-exchange), where the strategy learns of everything late; without it they are a sampling primitive the user app applies to its own timestamps -- see [What is wired, what is not](#what-is-wired-what-is-not). On bar replay a deferred order moves by whole bars -- see [Latency on bar replay](#latency-on-bar-replay).
 
-## The four models
+## The models
 
 | Model | Use when |
 |---|---|
@@ -14,8 +14,9 @@ Latency models live in the C++ engine and have the same surface in Python. Each 
 | `GaussianLatency` | Symmetric jitter around a mean. Good for stable links with a tight measured standard deviation. |
 | `ExponentialLatency` | Heavy right tail. Default for network-bound latency where the histogram is one-sided. |
 | `EmpiricalLatency` | Resample with replacement from observed values. Use this when you have a recording of live latencies and want backtest realism that matches the distribution shape, including bimodality. |
+| `RecordedLatency` | Take the delay of each record from the tape itself. For [`strategy_time="receive"`](#the-strategy-behind-the-exchange) only. |
 
-Every model implements `feed_delay() / order_delay() / fill_delay()` returning non-negative nanoseconds, plus a `sample()` that bundles all three.
+Every model implements `feed_delay() / order_delay() / fill_delay()` returning non-negative nanoseconds, plus a `sample()` that bundles all three. `RecordedLatency` has an `order_delay()` only: its other delays belong to a record, so asking the model for them raises.
 
 ## Quick start
 
@@ -155,15 +156,19 @@ A stochastic model keeps drawing from where it left off across a re-run; call
 
 ### Which delay to set
 
-The runner hands an event to the strategy at the time the exchange stamped it.
-A live strategy gets the same event later, and the runner does not add that
-part: it asks a model for `order_delay()` only. So `order_delay()` has to hold
-the whole way from the event to the matching engine:
+By default the runner hands an event to the strategy at the time the exchange
+stamped it. A live strategy gets the same event later, and the runner does not
+add that part: it asks a model for `order_delay()` only. So `order_delay()` has
+to hold the whole way from the event to the matching engine:
 
 **`order_delay()` = the delay of the data + the time of the decision + the way of the order to the exchange**
 
 With the way of the order alone, the order arrives earlier than a live one could
 and meets prices the live one would miss.
+
+With [`strategy_time="receive"`](#the-strategy-behind-the-exchange) the runner
+adds the delay of the data itself, and `order_delay()` is only the rest: the time
+of the decision and the way of the order.
 
 Cancels and replaces go the same way and take the same delay. Without it a quote
 is pulled in the same instant the market moves.
@@ -254,7 +259,10 @@ that holds only with the median depends on how often the delay is longer.
 
 #### What one number leaves out
 
-- **Exchanges with different delays.** There is one model per run, and
+[`strategy_time="receive"`](#the-strategy-behind-the-exchange) covers the first
+and the third of these, and the delay of the data in the second.
+
+- **Exchanges with different delays.** There is one model for the run, and
   `order_delay()` is not told the symbol. For a strategy that reads several
   exchanges take the slowest data and the slowest way of an order. Then it never
   acts on what it could not have seen, but an order that needs only the fast
@@ -269,6 +277,172 @@ that holds only with the median depends on how often the delay is longer.
 - **Bar replay.** Any sum from 1 ns up to the length of a bar gives the same
   run: orders one bar later than without a delay, cancels still before the next
   bar. See [Latency on bar replay](#latency-on-bar-replay).
+
+## The strategy behind the exchange
+
+With `strategy_time="receive"` the exchange lives by its own time, and the
+strategy is behind it. Each exchange has three delays:
+
+- `feed_delay()`: a trade or a book gets to the strategy that much later;
+- `order_delay()`: an order, a cancel or a replace gets to the exchange that much
+  after the strategy has sent it;
+- `fill_delay()`: the answer, a fill or a refusal, is back that much later.
+
+Use it for a strategy that quotes, that reads one exchange and trades on
+another, or that depends on when it learns of a fill.
+
+=== "Python"
+
+    ```python
+    MS = 1_000_000
+
+    bt = lrvx.BacktestRunner(
+        reg, fee_rate=0.0004, initial_capital=10_000.0,
+        strategy_time="receive",
+        latency={
+            "binance": lrvx.ConstantLatency(52 * MS, 50 * MS, 50 * MS),
+            "bybit": lrvx.RecordedLatency(order_ns=50 * MS),
+        },
+    )
+    ```
+
+=== "C++"
+
+    ```cpp
+    constexpr int64_t kMs = 1'000'000;
+
+    BacktestConfig cfg;
+    cfg.strategyTime = StrategyTime::Receive;
+    cfg.latencyByExchange = {
+        {"binance", std::make_shared<ConstantLatency>(52 * kMs, 50 * kMs, 50 * kMs)},
+        {"bybit", std::make_shared<RecordedLatency>(/*order_ns=*/50 * kMs)},
+    };
+    BacktestRunner runner(cfg);
+    ```
+
+The keys are the exchange names of the symbol registry. One model in place of the
+dict (`cfg.latency` in C++) stands for every exchange. The numbers are
+placeholders: [Which delay to set](#which-delay-to-set) says how to measure yours.
+Correct all of them for the clock: here each delay is used on its own, and the
+errors do not cancel out.
+
+With 52, 50 and 50 ms, a quote on an exchange whose price falls at 0 ms:
+
+| At | What happens |
+|---|---|
+| 0 ms | The price falls |
+| 52 ms | The strategy sees it and cancels the quote |
+| 80 ms | Somebody trades through the quote: it is filled |
+| 102 ms | The cancel gets to the exchange, too late |
+| 130 ms | The strategy hears of the fill |
+
+Without the mode and without a model the cancel takes effect at 0 ms and the
+quote is never filled. This example does that 20 times, with Binance as the
+exchange that is read and Bybit as the one that is traded:
+
+```python
+--8<-- "examples/python_receive_time.py"
+```
+
+It prints:
+
+```text
+falls: 20
+exchange: bought 0 times, net +0.00
+ receive: bought 12 times, net -12.00
+ binance: 40 records, 52 ms late, 0 fills while a cancel was on its way
+   bybit: 60 records, 52 ms late, 8 fills while a cancel was on its way
+```
+
+### What is late
+
+| Of the moment of the exchange | Of the moment the strategy has got to |
+|---|---|
+| Matching, stops, the end of a GTD order, the other leg of an OCO | `on_trade`, `on_book_update`, `on_touch`, the book and the prices in `ctx` |
+| The account of a venue stack, its funding and liquidation | `on_fill` and `on_order_update`, for refusals by the exchange and a liquidation too |
+| `trades()`, `equity_curve()` and the stats of the run | `position()`, the entry price, the open orders and the order statuses |
+| | The risk checks before an order, the PnL trackers and the other market-data subscribers |
+
+What the strategy does on its own side is known at once: `SUBMITTED`,
+`PENDING_CANCEL`, `REPLACE_SUBMITTED` and a refusal by a check before the order
+is sent.
+
+- A request gets to the exchange at its own time, not with the next record, so
+  its fill carries that time. The strategy can act on the answer before the next
+  record comes.
+- At one and the same time the record of the exchange goes first, then the
+  request, then the delivery to the strategy.
+- A model that draws its delays never lets a later record of an exchange
+  overtake an earlier one. Records of different exchanges do overtake each other.
+  The reports of one exchange keep their order.
+- The times on trades, books and order events stay those of the exchange.
+- After the last record, what is on its way to the strategy is still delivered,
+  and then `on_stop` is called. A request that would arrive after the last
+  delivery is not carried out, and neither is one sent from `on_stop`: a cancel
+  from there is answered with `PENDING_CANCEL` and nothing more.
+- A request about an order that is already over at the exchange counts towards its
+  [rate limit](rate-limits.md) like any other, since the exchange has to
+  answer it.
+
+The venue ack latencies (`submit_ack_latency_ns`, `cancel_ack_latency_ns`,
+`replace_ack_latency_ns`) are the exchange's own time and come on top. If a number
+of yours already holds the way there and back, leave them at `0`, or the network
+is counted twice.
+
+A [venue stack](realistic-backtest.md#attach-a-venuestack-to-backtestrunner) is
+the exchange, and so are the fills of the runner. Reading them from the strategy
+during the run would show what no one has told it yet, so in Python a call of the
+stack's executor, account, liquidation engine or fee schedule, and of
+`session_fills()`, raises [E_RUN_005](../errors/E_RUN_005.md). C++ does not stop
+you: there, do not read them from the strategy.
+
+### Delays from the tape
+
+`RecordedLatency` is for a tape you recorded live
+([Record and replay market data](tape-record.md)). Each trade and each book
+reaches the strategy at its own time of receipt, so a burst that was late when it
+was recorded is late in the backtest too. A report takes as long as the last book
+of that exchange did. The way of a request is not on the tape: give it as
+`order_ns`.
+
+`clock_offset_ns` is added to the times of receipt. It is what `sntp` printed for
+the host that recorded the tape: with a clock that was 84 ms slow, pass
+`84_000_000`.
+
+The run fails, rather than take a delay of zero, when
+
+- a record has no time of receipt, or the tape repeats the time of the exchange
+  there, as an import from an archive does;
+- more than 1% of the records of an exchange were received before they were sent.
+  The clock is off: the error names the smallest delay. Once an exchange has 1,000
+  records and more than half of them are early, the run stops right there;
+- a report is due and the tape has had no book of that exchange yet.
+
+Up to 1% of early records are delivered at the time of the exchange and counted.
+Tapes that were recorded on different machines have different clocks. Nothing on
+the tape tells them apart, so correct each one on its own.
+
+### What the run measured
+
+`run_tape` and `run_tapes` add `delays` to the stats, one entry for each exchange
+(`BacktestRunner::receiveStats()` in C++):
+
+| Key | Meaning |
+|---|---|
+| `records` | Trades and books of the exchange |
+| `typical_delay_ns` | Half of the records took longer |
+| `worst_1pct_delay_ns` | One in a hundred took longer |
+| `smallest_delay_ns` | Below zero when a record was received before it was sent |
+| `early_records` | How many of those there were |
+| `fills_during_cancel` | Fills of orders whose cancel was already sent |
+
+### What it does not do
+
+- It is for `run_tape` and `run_tapes` (`run`, `runTape` and `runTapes` in C++).
+  Bars, `run_tape_bars_on_ticks`, `run_csv`, `run_ohlcv`, the interactive mode and
+  an executor set with `set_executor` are refused.
+- A tape does not know how long your requests would have taken during a burst.
+  Only orders of your own can tell.
 
 ## Latency on bar replay
 
@@ -306,8 +480,8 @@ able to fill, for the bars in between.
 
 ## Applying feed and fill samples in your backtest loop
 
-The other two components are left to the user app. Around a
-`SimulatedExecutor` the pattern is:
+A `SimulatedExecutor` that you drive yourself leaves the other two components to
+your app. The pattern is:
 
 ```python
 import lrvx
@@ -359,10 +533,10 @@ For bar-driven strategies on minute-or-larger timeframes, instant mode is the ri
 | Component | Applied by | Effect |
 |---|---|---|
 | `order_delay()` | The engine, from `BacktestConfig::latency` (the runners' `latency` argument) | The order is not marketable until the delay has elapsed; the fill is stamped when it matched. A cancel or a replace takes effect after the delay, and the order can fill until then |
-| `feed_delay()` | Your app | Add it to the event timestamp before handing the event to the simulator. With a runner, make it part of `order_delay()`: see [Which delay to set](#which-delay-to-set) |
-| `fill_delay()` | Your app | The simulator dispatches the fill callback as soon as the order matches |
+| `feed_delay()` | The runner with [`strategy_time="receive"`](#the-strategy-behind-the-exchange), otherwise your app | Records reach the strategy that much later. In your app, add it to the event timestamp before handing the event to the simulator. With a runner at its default, make it part of `order_delay()`: see [Which delay to set](#which-delay-to-set) |
+| `fill_delay()` | The runner with `strategy_time="receive"`, otherwise your app | Fills and the other answers of the exchange reach the strategy that much later. The simulator itself dispatches the fill callback as soon as the order matches |
 
-Per-symbol calibration is not covered: the models are global per component.
+With `strategy_time="receive"` each exchange can have its own model. Calibration per symbol is not covered.
 
 The venue ack latencies are independent of the models above and wired into the
 fill path too. On `BacktestRunner` they are constructor arguments

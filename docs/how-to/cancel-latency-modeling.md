@@ -30,7 +30,9 @@ spells them in camelCase):
 It has no setter for the seed: the draw always uses the default one.
 
 A [latency model](backtest-with-latency.md) attached to the run delays cancels
-too: its `order_delay()` is added to the sampled ack latency.
+too: its `order_delay()` is added to the sampled ack latency. With
+[`strategy_time="receive"`](backtest-with-latency.md#the-strategy-behind-the-exchange)
+the strategy also hears late whether the cancel was in time.
 
 When the total is above zero, the simulator emits `PENDING_CANCEL`
 immediately and defers `CANCELED` until simulation time reaches the

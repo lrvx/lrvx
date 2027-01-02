@@ -12,6 +12,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "ahead_of_strategy.h"
 #include "bindings_common.h"
 #include "lrvx/backtest/fee_schedule.h"
 

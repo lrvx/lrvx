@@ -3,6 +3,9 @@ import tempfile
 
 reg = lrvx.SymbolRegistry()
 btc = reg.add_symbol("binance", "BTCUSDT", tick_size=0.01)
+bybit = reg.add_symbol("bybit", "BTCUSDT", tick_size=0.01)
+# The page has a `_levels` of its own.
+AROUND_100 = (_levels(100.0, 0), _levels(100.0, 1))
 feed_arr, order_arr, fill_arr = [100, 200, 300], [1000, 2000], [70, 80]
 
 
@@ -22,7 +25,7 @@ def order_waits_one_more_bar():
     strategy = BuyOnce([btc])
     bt.set_strategy(strategy)
     ts, *ohlcv = given_bars()
-    bt.run_bars(ts, ts + MINUTE, *ohlcv, symbol="BTCUSDT")
+    bt.run_bars(ts, ts + MINUTE, *ohlcv, symbol="binance:BTCUSDT")
     assert strategy.fill == ohlcv[0][2] != ohlcv[0][1]
 
 
@@ -58,7 +61,7 @@ def quote_is_filled_at(ms):
         if at == ms:
             writer.write_trade(ts, ts, 90.0, 1.0, i, btc, 1)
         else:
-            writer.write_book(ts, ts, i, btc, True, _levels(100.0, 0), _levels(100.0, 1))
+            writer.write_book(ts, ts, i, btc, True, *AROUND_100)
     writer.close()
     strategy = Quote([btc])
     bt.set_strategy(strategy)
@@ -82,11 +85,30 @@ def the_delay_is_read():
     assert (p50, delay.min(), delay.max()) == (50.0, 50.0, 150.0)
 
 
+def each_exchange_has_its_delay():
+    path = tempfile.mkdtemp(dir=".")
+    writer = lrvx.DataWriter(path)
+    for i in range(100):
+        ts = T0 + i * 10 * MS
+        for symbol, late in ((btc, 7), (bybit, 9)):
+            writer.write_book(ts, ts + late * MS, i, symbol, True, *AROUND_100)
+    writer.close()
+    bt.set_strategy(Quote([btc, bybit]))
+    delays = bt.run_tape(path)["delays"]
+    # Binance from its model, Bybit from the tape.
+    assert {name: of["typical_delay_ns"] for name, of in delays.items()} == {
+        "binance": 52 * MS, "bybit": 9 * MS}
+    assert set(delays["bybit"]) == {
+        "records", "typical_delay_ns", "worst_1pct_delay_ns", "smallest_delay_ns",
+        "early_records", "fills_during_cancel"}
+
+
 SUBST = {"/data/tapes/live": "tapes/live"}
 
 AFTER = {
     "latency=lrvx.ConstantLatency(0, 5_000_000, 0),   # 5 ms order delay": order_waits_one_more_bar,
     "latency=lrvx.ConstantLatency(0, total_ns, 0),": a_cancel_takes_the_whole_sum,
+    '"bybit": lrvx.RecordedLatency(order_ns=50 * MS),': each_exchange_has_its_delay,
     'reader = lrvx.DataReader("/data/tapes/live")': the_delay_is_read,
     "sim = lrvx.SimulatedExecutor()": the_loop_fills,
 }

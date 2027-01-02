@@ -13,8 +13,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -65,6 +67,13 @@ struct SlippageProfile
   Price tickSize{};         // FIXED_TICKS: price per tick; zero means 1 raw unit
   double bps{0.0};          // FIXED_BPS: basis points against the taker
   double impactCoeff{0.0};  // VOLUME_IMPACT: price_move = coeff * (orderQty / shown quantity)
+};
+
+// When the strategy learns of what happens at the venue.
+enum class StrategyTime : uint8_t
+{
+  Exchange,  // at once
+  Receive    // when the word of it arrives, by the latency model of the exchange
 };
 
 struct BacktestConfig
@@ -147,13 +156,29 @@ struct BacktestConfig
   // zero: the deferral is decided by the sampled value, not by whether a
   // model is attached.
   //
-  // Only orderDelay() is consumed today. feedDelay() and fillDelay() would
-  // have to move event timestamps and callback delivery, which the runner and
-  // the executor do not defer yet -- see docs/how-to/backtest-with-latency.md.
+  // feedDelay() and fillDelay() are used with strategyTime Receive alone.
+  // Without it the strategy sees a record and hears of a fill at once -- see
+  // docs/how-to/backtest-with-latency.md.
   //
   // Copied by value with the config, so every fold of a walk-forward run
   // shares the one model (and, for a stochastic one, its RNG stream).
   std::shared_ptr<LatencyModel> latency{};
+
+  // Receive: the venue lives by the exchange time of the tape, and the strategy
+  // behind it. A record gets to the strategy and the market-data subscribers
+  // feedDelay() later, a request gets to the venue orderDelay() after it was
+  // sent, and what came of it gets back fillDelay() after that. Positions, PnL
+  // trackers and the gates before a trade go by what has arrived; matching, the
+  // account of a venue stack and its liquidation by what has happened. The ack
+  // latencies above are still the venue's own time and come on top.
+  //
+  // For run(), runTape() and runTapes(); the other runs refuse it. It needs
+  // `latency`, which then stands for every exchange, or `latencyByExchange`.
+  StrategyTime strategyTime{StrategyTime::Exchange};
+
+  // With Receive, instead of `latency`: a model for each exchange of the tape,
+  // by the name the symbol registry has for it.
+  std::map<std::string, std::shared_ptr<LatencyModel>> latencyByExchange{};
 
   double riskFreeRate{0.0};
   // Annualization factor for Sharpe/Sortino/Calmar. NOTE: the equity curve is
