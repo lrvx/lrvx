@@ -857,7 +857,7 @@ HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(
       _info(std::move(info)),
       _lifeline(std::make_shared<Lifeline>())
 {
-  setUp(std::move(options), true);
+  setUp(std::move(options));
 }
 
 template <typename Policies>
@@ -891,7 +891,7 @@ HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(LegacySetup setup
   }
   options.rateLimit = std::move(setup.rateLimit);
   options.timeout = std::move(setup.timeout);
-  setUp(std::move(options), false);
+  setUp(std::move(options));
 }
 
 template <typename Policies>
@@ -964,24 +964,13 @@ HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::setUp(HyperliquidExecutorOptions options,
-                                                bool defaultPolicies)
+void HyperliquidOrderExecutorT<Policies>::setUp(HyperliquidExecutorOptions options)
 {
   _ledger = options.ledger ? std::move(options.ledger) : std::make_shared<HyperliquidOrderLedger>();
 
-  if (options.rateLimit)
-  {
-    _policies.rateLimit.init(std::move(*options.rateLimit));
-  }
-  else if (defaultPolicies)
-  {
-    _policies.rateLimit.init(RateLimitConfig{});
-  }
-  if (options.timeout || defaultPolicies)
-  {
-    _policies.timeout.init(options.timeout ? std::move(*options.timeout) : OrderTimeoutConfig{});
-    _policies.timeout.start();
-  }
+  _policies.rateLimit.init(options.rateLimit ? std::move(*options.rateLimit) : RateLimitConfig{});
+  _policies.timeout.init(options.timeout ? std::move(*options.timeout) : OrderTimeoutConfig{});
+  _policies.timeout.start();
   options.rateLimit.reset();
   options.timeout.reset();
   _options = std::move(options);
