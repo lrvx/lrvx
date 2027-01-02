@@ -5,9 +5,10 @@ A lrvx live-trading scaffold. Generated with `lrvx new __PROJECT_NAME__ --templa
 ## Read this first
 
 This template can place real orders on a real exchange. Defaults are
-conservative — `dry_run = true` and `sandbox = true` — but they are
-**defaults**, not hard guards. Confirm what mode you are in before
-running on production credentials. The first line printed at start tells
+conservative: without `LRVX_LIVE=1` no order is sent, whatever `dry_run`
+says in `config.toml`, and with it orders go to the testnet until you set
+`sandbox = false`. Confirm what mode you are in before running on
+production credentials. The first line printed at start tells
 you the mode; in live mode it is a WARNING that also names the exchange.
 
 Recommended path:
