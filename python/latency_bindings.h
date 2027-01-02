@@ -128,6 +128,7 @@ class BuiltInLatency : public LatencyModel
   int64_t orderDelay() override { return _model.orderDelay(); }
   int64_t fillDelay() override { return _model.fillDelay(); }
   void reset(uint64_t seed) override { _model.reset(seed); }
+  bool isInstant() const override { return _model.isInstant(); }
 
  private:
   Model _model;
@@ -182,6 +183,7 @@ class PyLatency : public Model, public LatencyFailure
   int64_t feedDelay() override { return delay("feed_delay", OwnDelay<Model>::feed); }
   int64_t orderDelay() override { return delay("order_delay", OwnDelay<Model>::order); }
   int64_t fillDelay() override { return delay("fill_delay", OwnDelay<Model>::fill); }
+  bool isInstant() const override { return false; }
 
   void reset(uint64_t seed) override
   {
@@ -347,6 +349,18 @@ inline void bindLatencyModels(py::module_& m)
                 py::arg("fill_samples") = std::vector<int64_t>{},
                 py::arg("seed") = 0);
   defineDelays(empirical);
+
+  py::class_<RecordedLatency, LatencyModel, std::shared_ptr<RecordedLatency>> ofTape(
+      m, "RecordedLatency", py::is_final(),
+      "The delays of a tape recorded live, for BacktestRunner(strategy_time='receive'). "
+      "A record reaches the strategy at its own recv_ts_ns, and the answers of an exchange "
+      "take as long as its last book did. Only the way of a request is not on the tape: that "
+      "is order_ns. clock_offset_ns is added to the times of receipt, for a recorder whose "
+      "clock was behind the exchange's. The delay is of each record, so feed_delay() and "
+      "fill_delay() raise.");
+  ofTape.def(py::init<int64_t, int64_t>(), py::arg("order_ns"), py::arg("clock_offset_ns") = 0)
+      .def_property_readonly("clock_offset_ns", &RecordedLatency::clockOffset);
+  defineDelays(ofTape);
 }
 
 }  // namespace lrvx

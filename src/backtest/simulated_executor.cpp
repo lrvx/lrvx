@@ -1127,7 +1127,8 @@ void SimulatedExecutor::sendHeld(size_t i)
   }
   if (request.action == BufferedAction::REPLACE)
   {
-    sendReplace(request.of, request.order, request.seq, request.sentOnBarNs);
+    sendReplace(request.of, request.order, request.seq, request.sentOnBarNs,
+                request.filledBefore);
     return;
   }
   if (!request.cancelAll)
@@ -1970,7 +1971,15 @@ void SimulatedExecutor::replaceOrder(OrderId oldOrderId, const Order& newOrder)
         { requestReplace(oldOrderId, newOrder); });
 }
 
-void SimulatedExecutor::requestReplace(OrderId oldOrderId, const Order& newOrder)
+void SimulatedExecutor::replaceAsOf(OrderId oldOrderId, const Order& newOrder,
+                                    Quantity filledBefore)
+{
+  inRun([&]
+        { requestReplace(oldOrderId, newOrder, filledBefore); });
+}
+
+void SimulatedExecutor::requestReplace(OrderId oldOrderId, const Order& newOrder,
+                                       Quantity filledBefore)
 {
   // A replacement the venue would not take as a new order is refused and the
   // original order stays as it was.
@@ -1991,13 +2000,14 @@ void SimulatedExecutor::requestReplace(OrderId oldOrderId, const Order& newOrder
   const Target of = namedNow(oldOrderId);
   if (isNoneAhead() && !mustWait(BufferedAction::REPLACE, of, 0))
   {
-    sendReplace(of, newOrder, ++_requestSeq, sentOnBarNs);
+    sendReplace(of, newOrder, ++_requestSeq, sentOnBarNs, filledBefore);
     return;
   }
   hold({.action = BufferedAction::REPLACE,
         .order = newOrder,
         .of = of,
-        .sentOnBarNs = sentOnBarNs});
+        .sentOnBarNs = sentOnBarNs,
+        .filledBefore = filledBefore});
 }
 
 void SimulatedExecutor::replaceUnsent(OrderId oldOrderId, const Order& newOrder, uint64_t seq)
@@ -2040,7 +2050,7 @@ const char* SimulatedExecutor::replacementRefusal(const Order& newOrder) const
 }
 
 void SimulatedExecutor::sendReplace(const Target& of, const Order& newOrder, uint64_t seq,
-                                    std::optional<int64_t> sentOnBarNs)
+                                    std::optional<int64_t> sentOnBarNs, Quantity filledBefore)
 {
   if (isUnsent(of))
   {
@@ -2073,10 +2083,11 @@ void SimulatedExecutor::sendReplace(const Target& of, const Order& newOrder, uin
   PendingReplace replace{.orderId = of.id,
                          .newOrder = newOrder,
                          .asked = seq,
+                         .filledSince = filledBefore,
                          .sentOnBarNs = sentOnBarNs};
   if (!_whileHeld.empty())
   {
-    replace.filledSince = bringUpToDate(replace.newOrder, seq, orderBehind(of));
+    replace.filledSince += bringUpToDate(replace.newOrder, seq, orderBehind(of));
   }
   const bool untriggered =
       coming != nullptr
@@ -2647,6 +2658,66 @@ void SimulatedExecutor::carryOutDue(int64_t untilNs)
 {
   deliverAcks(untilNs);
   expireOrders(untilNs);
+}
+
+int64_t SimulatedExecutor::nextDueAfter(int64_t ns) const
+{
+  int64_t nextNs = std::numeric_limits<int64_t>::max();
+  if (_firstExpiryNs > ns)
+  {
+    nextNs = _firstExpiryNs;
+  }
+  const auto look = [&](const auto& acks)
+  {
+    for (const auto& ack : acks)
+    {
+      if (ack.ackAtNs > ns)
+      {
+        nextNs = std::min(nextNs, ack.ackAtNs);
+      }
+    }
+  };
+  look(_pendingSubmissions);
+  look(_pendingCancels);
+  look(_pendingReplaces);
+  return nextNs;
+}
+
+void SimulatedExecutor::countLate(RateLimitPolicy::ActionKind action)
+{
+  if (_hasRateLimit)
+  {
+    _rateLimit.tryConsume(action, _clock.nowNs().raw());
+  }
+}
+
+void SimulatedExecutor::settleNow()
+{
+  inRun([&]
+        {
+          prepareRequest();
+          const int64_t now = _clock.nowNs().raw();
+          if (_venue != nullptr && !_venue->isUp(now))
+          {
+            return;
+          }
+          settleWaiting(now);
+          // One that came in between two events of the market meets the prices
+          // that stand.
+          if (_conditional_orders.empty())
+          {
+            return;
+          }
+          std::vector<SymbolId> symbols;
+          for (const Order& order : _conditional_orders)
+          {
+            if (isTriggered(order))
+            {
+              symbols.push_back(order.symbol);
+            }
+          }
+          std::ranges::for_each(symbols, [&](SymbolId symbol)
+                                { processConditionalOrders(symbol); }); });
 }
 
 void SimulatedExecutor::settleWaiting(int64_t atNs)
@@ -4257,7 +4328,7 @@ std::optional<Order> SimulatedExecutor::orderAsRequested(OrderId orderId) const
         request.of.order == of.order && request.of.comesWith == of.comesWith)
     {
       held = request.order;
-      filled = bringUpToDate(held, request.seq, of.order);
+      filled = request.filledBefore + bringUpToDate(held, request.seq, of.order);
       latest = &held;
     }
   }

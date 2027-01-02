@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "ahead_of_strategy.h"
 #include "bindings_common.h"
 #include "lrvx/backtest/account.h"
 

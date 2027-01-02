@@ -11,6 +11,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "ahead_of_strategy.h"
 #include "backtest_bindings.h"
 #include "bindings_common.h"
 #include "callback_guard.h"
@@ -2225,17 +2226,110 @@ inline lrvx::SlippageModel pySlippageModel(const std::string& name)
                                          "'");
 }
 
+// strategy_time as the Python keyword spells it.
+inline lrvx::StrategyTime pyStrategyTime(const std::string& name)
+{
+  if (name == "exchange")
+  {
+    return lrvx::StrategyTime::Exchange;
+  }
+  if (name == "receive")
+  {
+    return lrvx::StrategyTime::Receive;
+  }
+  throw lrvx::LrvxError("E_VAL_002",
+                        "BacktestRunner: strategy_time must be 'exchange' or 'receive'; got '" +
+                            name + "'");
+}
+
+// The `latency` keyword: one model for every exchange, or a dict with a model for
+// each.
+struct PyLatencyArg
+{
+  std::shared_ptr<lrvx::LatencyModel> one;
+  std::map<std::string, std::shared_ptr<lrvx::LatencyModel>> byExchange;
+  // Keeps the Python side of a model alive for as long as the engine holds the
+  // C++ side of it.
+  std::vector<py::object> owners;
+
+  static PyLatencyArg of(const py::object& latency, lrvx::StrategyTime strategyTime)
+  {
+    const bool receives = strategyTime == lrvx::StrategyTime::Receive;
+    const auto refuse = [](const char* why)
+    {
+      throw lrvx::LrvxError("E_VAL_002", std::string("BacktestRunner: ") + why);
+    };
+    PyLatencyArg arg;
+    const auto take = [&](const py::handle& model, const std::string& what)
+    {
+      if (!py::isinstance<lrvx::LatencyModel>(model))
+      {
+        throw py::type_error(
+            "BacktestRunner: " + what +
+            " must be a lrvx.LatencyModel (ConstantLatency, GaussianLatency, "
+            "ExponentialLatency, EmpiricalLatency, RecordedLatency or a subclass)" +
+            (what == "latency" ? ", a dict of them by exchange or None" : ""));
+      }
+      if (!receives && py::isinstance<lrvx::RecordedLatency>(model))
+      {
+        refuse(
+            "RecordedLatency reads the delay of each record from the tape, which takes "
+            "strategy_time='receive'");
+      }
+      arg.owners.push_back(py::reinterpret_borrow<py::object>(model));
+      lrvx::requirePythonLatencyOverrides(arg.owners.back());
+      return model.cast<std::shared_ptr<lrvx::LatencyModel>>();
+    };
+    if (py::isinstance<py::dict>(latency))
+    {
+      if (!receives)
+      {
+        refuse(
+            "a dict of latency models takes strategy_time='receive'; without it give one model "
+            "for every exchange");
+      }
+      for (const auto& [exchange, model] : latency.cast<py::dict>())
+      {
+        if (!py::isinstance<py::str>(exchange))
+        {
+          throw py::type_error("BacktestRunner: the keys of latency are the names of exchanges");
+        }
+        const auto name = exchange.cast<std::string>();
+        arg.byExchange[name] = take(model, "latency['" + name + "']");
+      }
+    }
+    else if (!latency.is_none())
+    {
+      arg.one = take(latency, "latency");
+    }
+    if (receives && arg.owners.empty())
+    {
+      refuse(
+          "strategy_time='receive' needs latency: how long records, requests and reports are on "
+          "their way");
+    }
+    return arg;
+  }
+};
+
 class PyBacktestRunner
 {
  public:
   PyBacktestRunner(SymbolRegistry* reg, double fee_rate, std::optional<double> initial_capital,
-                   lrvx::RunnerFillSettings fill = {}, py::object latencyOwner = py::none())
-      : _reg(reg), _initialCapital(initial_capital), _fill(std::move(fill)), _latencyOwner(std::move(latencyOwner))
+                   lrvx::RunnerFillSettings fill = {}, PyLatencyArg latency = {},
+                   lrvx::StrategyTime strategyTime = lrvx::StrategyTime::Exchange)
+      : _reg(reg),
+        _initialCapital(initial_capital),
+        _fill(std::move(fill)),
+        _latencyOwners(std::move(latency.owners))
   {
+    _fill.latency = std::move(latency.one);
     BacktestConfig cfg{};
     cfg.feeRate = fee_rate;
     cfg.initialCapital = initial_capital.value_or(cfg.initialCapital);
     cfg.usePercentageFee = true;
+    cfg.strategyTime = strategyTime;
+    cfg.latencyByExchange = std::move(latency.byExchange);
     try
     {
       _fill.applyTo(cfg);
@@ -2277,6 +2371,14 @@ class PyBacktestRunner
     const lrvx::RunVisit visit = _runner.visit();
     if (exec)
     {
+      if (receives())
+      {
+        throw lrvx::LrvxError(
+            "E_VAL_002",
+            "BacktestRunner.set_executor: strategy_time='receive' is for the built-in executor "
+            "and for set_venue_stack(): an executor of your own reports to the strategy itself, "
+            "and nothing would delay that.");
+      }
       refuseExternalExecutor("set_executor");
       _executor_adapter =
           std::make_unique<lrvx::cxx_adapters::PyExecutorCxxAdapter>(std::move(exec));
@@ -2312,11 +2414,14 @@ class PyBacktestRunner
     if (stack == nullptr)
     {
       _runner->releaseSimulatedExecutor();
+      _stack = nullptr;
       return;
     }
-    refuseExternalExecutor("set_venue_stack");
+    // With strategy_time='receive' the model is of the way to the stack.
+    refuseExternalExecutor("set_venue_stack", /*takesLatency=*/receives());
     _runner->releaseSimulatedExecutor();
     _runner->setVenueStack(stack, track_account);
+    _stack = stack;
     _lease->holdGil();
   }
 
@@ -2420,6 +2525,7 @@ class PyBacktestRunner
   py::object run_csv(const std::string& path, const SymbolArg& symbol = "")
   {
     refuseWithoutDepth("run_csv");
+    refuseReceive("run_csv");
     const auto id = registeredSymbol(*_reg, unnamed(symbol) ? SymbolArg(inferSymbol(path)) : symbol);
     auto bars = loadCsv(path, id);
     return runBars(std::move(bars));
@@ -2467,6 +2573,7 @@ class PyBacktestRunner
               std::to_string(interval_seconds));
     }
     refuseWithoutDepth("run_tape_bars");
+    refuseReceive("run_tape_bars");
     std::optional<SymbolId> sid;
     if (!unnamed(symbol))
     {
@@ -2506,6 +2613,7 @@ class PyBacktestRunner
           "BacktestRunner.run_tape_bars_on_ticks() called before set_strategy(). "
           "Attach a strategy with set_strategy(MyStrategy()) first.");
     }
+    refuseReceive("run_tape_bars_on_ticks");
     const bool finite = std::isfinite(interval_seconds);
     const auto interval = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::duration<double>(finite ? interval_seconds : 0.0));
@@ -2592,18 +2700,31 @@ class PyBacktestRunner
     // A venue stack and a latency model are objects other Python threads can
     // use at the same time, and nothing but the GIL keeps them apart.
     const bool holdGil =
-        _runner->simulatedExecutorOverride() != nullptr || _fill.latency != nullptr;
-    auto* model = dynamic_cast<lrvx::LatencyFailure*>(_fill.latency.get());
-    if (model != nullptr)
+        _runner->simulatedExecutorOverride() != nullptr || !_latencyOwners.empty();
+    std::vector<lrvx::LatencyFailure*> models;
+    for (const py::object& owner : _latencyOwners)
     {
-      model->forget();
+      if (auto* model = dynamic_cast<lrvx::LatencyFailure*>(owner.cast<lrvx::LatencyModel*>()))
+      {
+        model->forget();
+        models.push_back(model);
+      }
     }
+    std::vector<const void*> exchange;
+    if (receives())
+    {
+      exchange.push_back(&_runner->executor());
+      if (_stack != nullptr && _runner->simulatedExecutorOverride() != nullptr)
+      {
+        exchange.insert(exchange.end(), std::initializer_list<const void*>{
+                                            &_stack->executor(), &_stack->account(),
+                                            &_stack->liquidation(), &_stack->fees()});
+      }
+    }
+    const lrvx::AheadOfStrategy ahead(std::move(exchange));
     const lrvx::RunScope scope(_lease, holdGil);
     BacktestResult result = run(*_runner.get());
-    if (model != nullptr)
-    {
-      model->raise();
-    }
+    std::ranges::for_each(models, &lrvx::LatencyFailure::raise);
     return result;
   }
 
@@ -2616,6 +2737,22 @@ class PyBacktestRunner
     py::dict d = stats.cast<py::dict>();
     d["skipped_option_quotes"] = st.optionQuoteCount;
     d["skipped_pool_states"] = st.poolStateCount;
+    if (receives())
+    {
+      py::dict exchanges;
+      for (const lrvx::ReceiveStats& of : _runner->receiveStats())
+      {
+        py::dict one;
+        one["records"] = of.records;
+        one["typical_delay_ns"] = of.typicalDelayNs;
+        one["worst_1pct_delay_ns"] = of.worst1PctDelayNs;
+        one["smallest_delay_ns"] = of.smallestDelayNs;
+        one["early_records"] = of.earlyRecords;
+        one["fills_during_cancel"] = of.fillsDuringCancel;
+        exchanges[py::str(of.exchange)] = one;
+      }
+      d["delays"] = exchanges;
+    }
     return d;
   }
 
@@ -2661,6 +2798,7 @@ class PyBacktestRunner
                        const SymbolArg& symbol = "")
   {
     refuseWithoutDepth("run_ohlcv");
+    refuseReceive("run_ohlcv");
     auto id = resolveRunSymbol(symbol);
     auto n = ts.size();
     if (close.size() != n)
@@ -2703,6 +2841,7 @@ class PyBacktestRunner
           "Attach a strategy with set_strategy(MyStrategy()) first.");
     }
     refuseWithoutDepth("run_bars");
+    refuseReceive("run_bars");
     auto id = resolveRunSymbol(symbol);
     const auto n = start_ns.size();
     if (end_ns.size() != n || open.size() != n || high.size() != n || low.size() != n || close.size() != n || volume.size() != n)
@@ -2934,6 +3073,7 @@ class PyBacktestRunner
       throw lrvx::LrvxError("E_RUN_001",
                             "BacktestRunner.begin_session() called before set_strategy().");
     }
+    refuseReceive("begin_session");
     if (_sessionOpen)
     {
       throw lrvx::LrvxError("E_RUN_001", "BacktestRunner.begin_session(): a session is open.");
@@ -3042,6 +3182,7 @@ class PyBacktestRunner
   // SimulatedExecutor.fills() / fills_list() return.
   py::array_t<PyFill> session_fills() const
   {
+    lrvx::AheadOfStrategy::refuse(&_runner->executor(), "BacktestRunner.session_fills");
     const auto& f = _runner->executor().fills();
     py::array_t<PyFill> result(f.size());
     auto* out = result.mutable_data();
@@ -3054,6 +3195,7 @@ class PyBacktestRunner
 
   py::list session_fills_list() const
   {
+    lrvx::AheadOfStrategy::refuse(&_runner->executor(), "BacktestRunner.session_fills_list");
     py::list result;
     for (const auto& f : _runner->executor().fills())
     {
@@ -3146,16 +3288,21 @@ class PyBacktestRunner
 
   std::optional<double> _initialCapital;
   lrvx::RunnerFillSettings _fill;
-  // Keeps a Python-defined LatencyModel subclass alive for as long as the
-  // runner's config holds the C++ side of it.
-  py::object _latencyOwner;
+  std::vector<py::object> _latencyOwners;
+  // Kept alive by set_venue_stack().
+  lrvx::VenueStack* _stack{nullptr};
 
   // set_executor / set_venue_stack route orders to an executor this runner
   // did not configure, so slippage and latency given to the constructor would
   // silently stop applying. Refuse the combination instead.
-  void refuseExternalExecutor(const char* method) const
+  void refuseExternalExecutor(const char* method, bool takesLatency = false) const
   {
-    if (_fill.customized())
+    lrvx::RunnerFillSettings unused = _fill;
+    if (takesLatency)
+    {
+      unused.latency = nullptr;
+    }
+    if (unused.customized())
     {
       throw lrvx::LrvxError(
           "E_VAL_002",
@@ -3163,6 +3310,23 @@ class PyBacktestRunner
               ": this runner was built with slippage or latency settings, which apply to the "
               "built-in executor only; the attached executor would not use them. Configure "
               "the external executor itself and build the runner without those keywords.");
+    }
+  }
+
+  bool receives() const
+  {
+    return _runner->config().strategyTime == lrvx::StrategyTime::Receive;
+  }
+
+  void refuseReceive(const char* method) const
+  {
+    if (receives())
+    {
+      throw lrvx::LrvxError(
+          "E_VAL_002",
+          std::string("BacktestRunner.") + method +
+              ": strategy_time='receive' is for run_tape and run_tapes, which have records that "
+              "can be delayed one by one. Build the runner without it here.");
     }
   }
 
@@ -4108,7 +4272,8 @@ inline void bindStrategy(py::module_& m)
                   int64_t submit_ack_latency_ns, int64_t submit_ack_jitter_ns,
                   int64_t cancel_ack_latency_ns, int64_t cancel_ack_jitter_ns,
                   uint64_t cancel_ack_seed, int64_t replace_ack_latency_ns,
-                  int64_t replace_ack_jitter_ns, py::object latency)
+                  int64_t replace_ack_jitter_ns, py::object latency,
+                  const std::string& strategy_time)
                {
                  lrvx::RunnerFillSettings fill;
                  fill.slippageModel = pySlippageModel(slippage_model);
@@ -4123,20 +4288,11 @@ inline void bindStrategy(py::module_& m)
                  fill.cancelAckSeed = cancel_ack_seed;
                  fill.replaceAckLatencyNs = replace_ack_latency_ns;
                  fill.replaceAckJitterNs = replace_ack_jitter_ns;
-                 if (!latency.is_none())
-                 {
-                   if (!py::isinstance<lrvx::LatencyModel>(latency))
-                   {
-                     throw py::type_error(
-                         "BacktestRunner: latency must be a lrvx.LatencyModel (ConstantLatency, "
-                         "GaussianLatency, ExponentialLatency, EmpiricalLatency or a subclass) "
-                         "or None");
-                   }
-                   fill.latency = latency.cast<std::shared_ptr<lrvx::LatencyModel>>();
-                   lrvx::requirePythonLatencyOverrides(latency);
-                 }
+                 const lrvx::StrategyTime strategyTime = pyStrategyTime(strategy_time);
                  return std::make_unique<PyBacktestRunner>(reg, fee_rate, initial_capital,
-                                                           std::move(fill), latency);
+                                                           std::move(fill),
+                                                           PyLatencyArg::of(latency, strategyTime),
+                                                           strategyTime);
                }),
            py::arg("registry").none(false),
            py::arg("fee_rate") = 0.0004,
@@ -4155,6 +4311,7 @@ inline void bindStrategy(py::module_& m)
            py::arg("replace_ack_latency_ns") = 0,
            py::arg("replace_ack_jitter_ns") = 0,
            py::arg("latency") = py::none(),
+           py::arg("strategy_time") = "exchange",
            py::keep_alive<1, 2>(),
            "Backtest runner over the built-in SimulatedExecutor. initial_capital: 100000 "
            "when it is left out; a run that keeps the account of a venue stack starts "
@@ -4170,8 +4327,16 @@ inline void bindStrategy(py::module_& m)
            "whose order_delay() is added to the delay of every submit, cancel and "
            "replace. On bar replay the clock reads the bar's end, so any positive "
            "submit deferral moves a fill "
-           "to a later bar's open (docs/how-to/backtest-with-latency.md). The "
-           "defaults reproduce the instant, slippage-free run.")
+           "to a later bar's open (docs/how-to/backtest-with-latency.md). "
+           "strategy_time: 'exchange' shows the strategy a record, and tells it of "
+           "a fill, at the moment of the exchange. 'receive' puts the strategy "
+           "behind it: a record arrives feed_delay() after its exchange time, a "
+           "request gets to the exchange order_delay() after it was sent, and the "
+           "answer is back fill_delay() later. latency is then one model for every "
+           "exchange or a dict with a model for each, {'binance': ..., 'bybit': "
+           "...}, and RecordedLatency reads the delays from the tape. It is for "
+           "run_tape and run_tapes, whose stats then have 'delays' for each "
+           "exchange. The defaults reproduce the instant, slippage-free run.")
       .def("set_strategy", &PyBacktestRunner::set_strategy, py::arg("strategy").none(false),
            py::keep_alive<1, 2>())
       .def("set_executor", &PyBacktestRunner::set_executor, py::arg("executor"),
@@ -4287,8 +4452,8 @@ inline void bindStrategy(py::module_& m)
            { r.session_book_snapshot(symId(sym, r.registry()), bids, asks, ts_ns); }, py::arg("symbol"), py::arg("bid_levels"), py::arg("ask_levels"), py::arg("ts_ns") = 0, "bid_levels / ask_levels: sequences of (price, qty), best first.")
       .def("end_session", &PyBacktestRunner::end_session, "Close the session (strategy on_stop) and return its stats dict, with the numbers run_tape has for the same trades. An open position is valued at the last session_trade of its symbol; session_book_snapshot does not move that price.")
       .def_property_readonly("session_open", &PyBacktestRunner::session_open)
-      .def("session_fills", &PyBacktestRunner::session_fills, "The built-in simulator's fills, as a numpy structured array.")
-      .def("session_fills_list", &PyBacktestRunner::session_fills_list, "The built-in simulator's fills, as a list of dicts.")
+      .def("session_fills", &PyBacktestRunner::session_fills, "The built-in simulator's fills, as a numpy structured array. During a run with strategy_time=\"receive\" it raises LrvxError E_RUN_005.")
+      .def("session_fills_list", &PyBacktestRunner::session_fills_list, "The built-in simulator's fills, as a list of dicts. During a run with strategy_time=\"receive\" it raises LrvxError E_RUN_005.")
       .def("set_symbol_slippage", [](PyBacktestRunner& r, py::object sym, const std::string& model, int32_t ticks, double tick_size, double bps, double impact)
            { r.set_symbol_slippage(symId(sym, r.registry()), model, ticks, tick_size, bps, impact); }, py::arg("symbol"), py::arg("model"), py::arg("ticks") = 0, py::arg("tick_size") = 0.0, py::arg("bps") = 0.0, py::arg("impact") = 0.0,
            "Per-symbol slippage on the built-in simulator; the constructor's slippage_model "

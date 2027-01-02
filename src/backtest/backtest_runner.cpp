@@ -20,6 +20,8 @@
 #include "lrvx/strategy/signal_refusal.h"
 #include "lrvx/strategy/strategy.h"
 
+#include "strategy_link.h"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -68,12 +70,63 @@ Price middleOf(std::span<const BookLevel> bids, std::span<const BookLevel> asks)
 
 }  // namespace
 
+namespace
+{
+
+// The config of the simulator: with strategyTime Receive the latency model is
+// of the way to it, not of itself.
+BacktestConfig venueConfig(const BacktestConfig& config)
+{
+  const auto refuse = [](const char* why)
+  {
+    throw std::invalid_argument(std::string("BacktestConfig: ") + why);
+  };
+  BacktestConfig venue = config;
+  if (config.strategyTime != StrategyTime::Receive)
+  {
+    if (!config.latencyByExchange.empty())
+    {
+      refuse(
+          "a latency model for each exchange is for strategyTime Receive; without it give one "
+          "model");
+    }
+    if (dynamic_cast<const RecordedLatency*>(config.latency.get()) != nullptr)
+    {
+      refuse("RecordedLatency is for strategyTime Receive: it reads the delays of each record");
+    }
+    return venue;
+  }
+  if (config.latency && !config.latencyByExchange.empty())
+  {
+    refuse("give one latency model for all exchanges or one for each, not both");
+  }
+  if (!config.latency && config.latencyByExchange.empty())
+  {
+    refuse(
+        "strategyTime Receive needs a latency model: it says how long records, requests and "
+        "reports are on their way");
+  }
+  if (std::ranges::any_of(config.latencyByExchange, [](const auto& entry)
+                          { return entry.second == nullptr; }))
+  {
+    refuse("a latency model of latencyByExchange is null");
+  }
+  venue.latency = nullptr;
+  return venue;
+}
+
+}  // namespace
+
 BacktestRunner::BacktestRunner(const BacktestConfig& config)
     : _config(config), _executor(_clock)
 {
-  _executor.applyConfig(_config);
+  _executor.applyConfig(venueConfig(_config));
   _executor.setOrderEventCallback([this](const OrderEvent& ev)
                                   { onExecutorEvent(ev); });
+  if (_config.strategyTime == StrategyTime::Receive)
+  {
+    _link = std::make_unique<StrategyLink>(*this);
+  }
 }
 
 BacktestRunner::~BacktestRunner() { cutVenueLink(); }
@@ -85,6 +138,26 @@ void BacktestRunner::onExecutorEvent(const OrderEvent& ev)
   {
     return;
   }
+  if (_link)
+  {
+    _link->report(ev);
+  }
+  else
+  {
+    hear(ev);
+  }
+  // This fill may have closed the position that an order of the venue waits to
+  // close. A position opened since is not the one it was sent for.
+  if (_accountRunning && sim()._runClosing != 0 && ev.order.id != sim()._runClosing &&
+      (ev.status == OrderEventStatus::FILLED ||
+       ev.status == OrderEventStatus::PARTIALLY_FILLED))
+  {
+    _liquidation->dropStrayOrders();
+  }
+}
+
+void BacktestRunner::hear(const OrderEvent& ev)
+{
   // The built-in position tracker has to receive fills before
   // any user listener — strategies that read `ctx.position`
   // inside an order-event handler need the tracker already
@@ -116,14 +189,6 @@ void BacktestRunner::onExecutorEvent(const OrderEvent& ev)
   if (_strategy)
   {
     _strategy->onOrderEvent(ev);
-  }
-  // This fill may have closed the position that an order of the venue waits to
-  // close. A position opened since is not the one it was sent for.
-  if (_accountRunning && sim()._runClosing != 0 && ev.order.id != sim()._runClosing &&
-      (ev.status == OrderEventStatus::FILLED ||
-       ev.status == OrderEventStatus::PARTIALLY_FILLED))
-  {
-    _liquidation->dropStrayOrders();
   }
 }
 
@@ -319,7 +384,7 @@ std::unique_ptr<replay::IMultiSegmentReader> openTapeDir(const std::filesystem::
 // and a clock that never rewinds, so the equity curve still starts at the
 // first run's timestamps. The strategy would start on the last quotes and
 // closed bars of the first run.
-void BacktestRunner::resetRunState()
+void BacktestRunner::resetRunState(TapeExchanges tapeExchanges)
 {
   if (_venueExecutor != nullptr && _venueExecutor->runner() != this)
   {
@@ -353,6 +418,10 @@ void BacktestRunner::resetRunState()
   if (auto* strategy = dynamic_cast<Strategy*>(_strategy))
   {
     strategy->resetMarketState();
+  }
+  if (_link)
+  {
+    _link->reset(std::move(tapeExchanges));
   }
   enterAccount();
 }
@@ -407,8 +476,30 @@ void BacktestRunner::applyMarks(BacktestResult& res) const
 
 BacktestResult BacktestRunner::run(replay::IMultiSegmentReader& reader)
 {
+  return runFrom(reader, {});
+}
+
+BacktestResult BacktestRunner::runFrom(replay::IMultiSegmentReader& reader,
+                                       TapeExchanges tapeExchanges)
+{
   const AccountGuard guard{*this};
-  resetRunState();
+  if (_link)
+  {
+    if (_customExecutor != nullptr)
+    {
+      throw std::invalid_argument(
+          "BacktestRunner: strategyTime Receive is for the simulator: an executor of your own "
+          "reports to nobody the runner could pass it on to later");
+    }
+    if (sim().latencyModel() != nullptr)
+    {
+      throw std::invalid_argument(
+          "BacktestRunner: strategyTime Receive: the executor of the venue stack has a latency "
+          "model of its own, and a request would be on its way twice; give the model to the "
+          "runner alone");
+    }
+  }
+  resetRunState(std::move(tapeExchanges));
   _interactiveMode = false;
   _running.store(true, std::memory_order_release);
   _paused.store(false, std::memory_order_release);
@@ -424,6 +515,10 @@ BacktestResult BacktestRunner::run(replay::IMultiSegmentReader& reader)
                  {
     processEvent(event);
     return true; });
+  if (_link)
+  {
+    _link->finish();
+  }
 
   if (_strategy)
   {
@@ -470,12 +565,21 @@ BacktestResult BacktestRunner::runTapes(
           "BacktestRunner.runTapes: no readable segment in directory: " + d.string());
     }
   }
+  TapeExchanges exchanges;
+  if (_link)
+  {
+    for (const replay::MergedSymbol& symbol : merger.symbols())
+    {
+      exchanges.emplace(symbol.global_id, symbol.exchange);
+    }
+  }
   auto adapter = merger.asMultiSegmentReader();
-  return run(*adapter);
+  return runFrom(*adapter, std::move(exchanges));
 }
 
 BacktestResult BacktestRunner::runBars(const std::vector<BarEvent>& bars)
 {
+  refuseReceive("runBars", "a bar has no time of receipt; replay the tape it was built from");
   const AccountGuard guard{*this};
   beginBarRun();
   const std::span<const BarEvent> all{bars};
@@ -685,6 +789,7 @@ BacktestResult BacktestRunner::runTapeBars(const std::filesystem::path& data_dir
                                            std::chrono::nanoseconds interval,
                                            std::optional<SymbolId> symbol)
 {
+  refuseReceive("runTapeBars", "a bar has no time of receipt; use runTape");
   if (interval.count() <= 0)
   {
     throw std::invalid_argument("BacktestRunner.runTapeBars: interval must be positive, got " +
@@ -750,6 +855,7 @@ BacktestResult BacktestRunner::runTapeBarsOnTicks(const std::filesystem::path& d
                                                   std::chrono::nanoseconds interval,
                                                   std::optional<SymbolId> symbol)
 {
+  refuseReceive("runTapeBarsOnTicks", "its bars close by exchange time; use runTape");
   if (interval.count() <= 0)
   {
     throw std::invalid_argument(
@@ -868,6 +974,7 @@ BacktestResult BacktestRunner::runTapeBarsOnTicks(const std::filesystem::path& d
 
 void BacktestRunner::start(replay::IMultiSegmentReader& reader)
 {
+  refuseReceive("start", "a step is one record at its exchange time; use run");
   const AccountGuard guard{*this};
   resetRunState();
   _interactiveMode = true;
@@ -952,8 +1059,51 @@ void BacktestRunner::start(replay::IMultiSegmentReader& reader)
   notifyPaused();
 }
 
+void BacktestRunner::deliver(const TradeEvent& ev)
+{
+  if (_strategy)
+  {
+    _strategy->onTrade(ev);
+  }
+  for (auto* subscriber : _marketDataSubscribers)
+  {
+    subscriber->onTrade(ev);
+  }
+}
+
+void BacktestRunner::deliver(const BookUpdateEvent& ev)
+{
+  if (_strategy)
+  {
+    _strategy->onBookUpdate(ev);
+  }
+  for (auto* subscriber : _marketDataSubscribers)
+  {
+    subscriber->onBookUpdate(ev);
+  }
+}
+
+std::optional<SymbolInfo> BacktestRunner::symbolInfo(SymbolId symbol) const
+{
+  const SymbolRegistry* registry = symbolRegistry();
+  return registry != nullptr ? registry->getSymbolInfo(symbol) : std::nullopt;
+}
+
+void BacktestRunner::refuseReceive(const char* caller, const char* why) const
+{
+  if (_link)
+  {
+    throw std::invalid_argument(std::string("BacktestRunner.") + caller +
+                                ": strategyTime Receive is for run, runTape and runTapes: " + why);
+  }
+}
+
 void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatchMarketData)
 {
+  if (_link) [[unlikely]]
+  {
+    _link->passTime(event.timestamp_ns);
+  }
   advanceClocks(UnixNanos::fromRaw(event.timestamp_ns));
   ++_eventCount;
   _lastEventType = event.type;
@@ -982,6 +1132,10 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
     sim().onTrade(trade_ev.trade.symbol, trade_ev.trade.price, trade_ev.trade.quantity,
                   trade_ev.trade.isBuy);
     noteLastPrice(trade_ev.trade.symbol, trade_ev.trade.price);
+    if (_link) [[unlikely]]
+    {
+      _link->noteSettled();
+    }
     if (_accountRunning)
     {
       closeRecord(trade_ev.trade.symbol);
@@ -989,13 +1143,13 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
 
     if (dispatchMarketData && venueSends(&VenueAvailability::tradesAllowed))
     {
-      if (_strategy)
+      if (_link) [[unlikely]]
       {
-        _strategy->onTrade(trade_ev);
+        _link->sendTrade(trade_ev, event.trade.recv_ts_ns);
       }
-      for (auto* subscriber : _marketDataSubscribers)
+      else
       {
-        subscriber->onTrade(trade_ev);
+        deliver(trade_ev);
       }
     }
   }
@@ -1065,6 +1219,10 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
         break;
     }
 
+    if (_link) [[unlikely]]
+    {
+      _link->noteSettled();
+    }
     if (_accountRunning)
     {
       closeRecord(symbol);
@@ -1072,13 +1230,13 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
 
     if (dispatchMarketData && venueSends(&VenueAvailability::bookUpdatesAllowed))
     {
-      if (_strategy)
+      if (_link) [[unlikely]]
       {
-        _strategy->onBookUpdate(book_ev);
+        _link->sendBook(book_ev, event.book_header.recv_ts_ns);
       }
-      for (auto* subscriber : _marketDataSubscribers)
+      else
       {
-        subscriber->onBookUpdate(book_ev);
+        deliver(book_ev);
       }
     }
   }
@@ -1272,6 +1430,11 @@ BacktestState BacktestRunner::state() const
                        .isPaused = _paused.load(std::memory_order_acquire),
                        .isFinished = _finished.load(std::memory_order_acquire),
                        .lastEventType = _lastEventType};
+}
+
+std::vector<ReceiveStats> BacktestRunner::receiveStats() const
+{
+  return _link ? _link->stats() : std::vector<ReceiveStats>{};
 }
 
 // A result built off a venue executor prices its fills through that venue's
@@ -2096,8 +2259,12 @@ void BacktestRunner::tellRefused()
 {
   if (!_refused.empty())
   {
-    _refused.handOver([this](const OrderEvent& event)
-                      { onExecutorEvent(event); });
+    _refused.handOver(
+        [this](const OrderEvent& event)
+        {
+          // An answer of the strategy's own side is on no way.
+          _link ? hear(event) : onExecutorEvent(event);
+        });
   }
 }
 
@@ -2107,9 +2274,9 @@ void BacktestRunner::onSignal(const Signal& signal)
   _signalEmitted = true;
 
   // Route to custom executor if attached, else to the built-in simulator.
-  IOrderExecutor& exec = (_customExecutor != nullptr)
-                             ? *_customExecutor
-                             : static_cast<IOrderExecutor&>(sim());
+  IOrderExecutor& exec = _customExecutor != nullptr ? *_customExecutor
+                         : _link                    ? static_cast<IOrderExecutor&>(*_link)
+                                                    : static_cast<IOrderExecutor&>(sim());
 
   switch (signal.type)
   {
@@ -2271,7 +2438,7 @@ std::optional<Order> BacktestRunner::orderOnRecord(OrderId id) const
     const auto it = _customOrders.find(id);
     return it == _customOrders.end() ? std::nullopt : std::optional<Order>{it->second};
   }
-  return sim().orderAsRequested(id);
+  return _link ? _link->orderAsRequested(id) : sim().orderAsRequested(id);
 }
 
 OrderAtWork BacktestRunner::atWork(const Order& order, const Signal& sig) const

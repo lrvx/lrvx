@@ -10,6 +10,9 @@ Each model samples three independent components in nanoseconds:
 exchange), and ``fill`` (exchange match -> engine notification). The
 user app pulls samples and applies them to its observed timestamps
 before feeding orders into ``lrvx.SimulatedExecutor``.
+
+``RecordedLatency`` takes the delays of records and reports from the
+tape and is for ``lrvx.BacktestRunner(strategy_time="receive")`` only.
 """
 from __future__ import annotations
 
@@ -22,6 +25,7 @@ from lrvx._lrvx import (
     GaussianLatency,
     LatencyModel,
     LatencySample,
+    RecordedLatency,
 )
 
 
@@ -48,5 +52,6 @@ __all__ = [
     "GaussianLatency",
     "ExponentialLatency",
     "EmpiricalLatency",
+    "RecordedLatency",
     "calibrate_from_samples",
 ]

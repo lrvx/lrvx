@@ -51,6 +51,8 @@
 namespace lrvx
 {
 
+class StrategyLink;
+
 /// Execution mode for interactive backtest
 enum class BacktestMode
 {
@@ -106,6 +108,23 @@ struct BacktestState
   bool isFinished{false};
 
   std::optional<replay::EventType> lastEventType;
+};
+
+/// What the delays of one exchange came to in a run with
+/// BacktestConfig::strategyTime Receive.
+struct ReceiveStats
+{
+  std::string exchange;
+  uint64_t records{0};
+  /// Half of the records took longer, and one in a hundred.
+  int64_t typicalDelayNs{0};
+  int64_t worst1PctDelayNs{0};
+  /// Below zero when a record says it was received before it was sent.
+  int64_t smallestDelayNs{0};
+  /// These were delivered at their exchange time.
+  uint64_t earlyRecords{0};
+  /// Of orders that the strategy had sent a cancel of.
+  uint64_t fillsDuringCancel{0};
 };
 
 /// Backtest runner with optional interactive mode (pause/step/breakpoints)
@@ -321,7 +340,12 @@ class BacktestRunner : public ISignalHandler
   /// while the executor matches against the whole book it leaves; deltas
   /// before the symbol's first snapshot do not reach the executor. Records
   /// the venue would not have sent during an outage are not delivered
-  /// (setVenueAvailability). Use this to drive the strategy off a
+  /// (setVenueAvailability). With BacktestConfig::strategyTime Receive the
+  /// strategy and the subscribers get a record when it arrives, and the tape
+  /// ends for them when the last one has; throws std::invalid_argument for a
+  /// record that does not say when it was received when its latency model is a
+  /// RecordedLatency, and for a tape whose times of receipt cannot be right.
+  /// Use this to drive the strategy off a
   /// recorded session (the canonical path: `lrvx tape record` → write
   /// `.lrvx` → `bt.run_tape(path)`). Throws if `data_dir` is not a
   /// `.lrvx` directory or contains no segments.
@@ -420,6 +444,8 @@ class BacktestRunner : public ISignalHandler
 
   // State inspection
   [[nodiscard]] BacktestState state() const;
+  /// By the name of the exchange; empty without strategyTime Receive.
+  [[nodiscard]] std::vector<ReceiveStats> receiveStats() const;
   bool isPaused() const { return _paused.load(std::memory_order_acquire); }
   bool isFinished() const { return _finished.load(std::memory_order_acquire); }
 
@@ -449,9 +475,16 @@ class BacktestRunner : public ISignalHandler
   // Feeds one record to the executor and, with dispatchMarketData, hands it
   // to the strategy and the market-data subscribers.
   void processEvent(const replay::ReplayEvent& event, bool dispatchMarketData = true);
+  void deliver(const TradeEvent& ev);
+  void deliver(const BookUpdateEvent& ev);
+  std::optional<SymbolInfo> symbolInfo(SymbolId symbol) const;
+  void refuseReceive(const char* caller, const char* why) const;
+  // The venues of the symbols of merged tapes, by the ids the merger gave them.
+  using TapeExchanges = std::unordered_map<SymbolId, std::string>;
+  BacktestResult runFrom(replay::IMultiSegmentReader& reader, TapeExchanges tapeExchanges);
   // Clears everything a previous run left behind so run() / runBars() /
   // runTape() report their own run and not the sum of every run so far.
-  void resetRunState();
+  void resetRunState(TapeExchanges tapeExchanges = {});
   // The bar replay loop, split so runBars() and runTapeBars() share every
   // step: beginBarRun() resets and starts, stepBars() is the bars of one
   // moment, and endBarRun() stops and returns the result.
@@ -487,6 +520,8 @@ class BacktestRunner : public ISignalHandler
   // tracker and listener chain. Called by the built-in executor and by a
   // venue executor.
   void onExecutorEvent(const OrderEvent& ev);
+  // The part of it that is the strategy's side: the event has got to it.
+  void hear(const OrderEvent& ev);
   void attachVenue(SimulatedExecutor* executor, SimulatedClock* clock);
   // The account of the venue stack, kept by the run. _live holds the books; the
   // account gets the position and the balance after every fill and payment.
@@ -672,6 +707,11 @@ class BacktestRunner : public ISignalHandler
   // which is 256 levels.
   std::pmr::unsynchronized_pool_resource _bookMemory{
       std::pmr::pool_options{.max_blocks_per_chunk = 0, .largest_required_pool_block = 1024 * 1024}};
+
+  friend class StrategyLink;
+  // Set with strategyTime Receive. Holds book events, so it goes before their
+  // memory.
+  std::unique_ptr<StrategyLink> _link;
 };
 
 }  // namespace lrvx

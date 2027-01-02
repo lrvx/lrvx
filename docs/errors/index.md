@@ -38,6 +38,7 @@ representative entries:
 | [`E_SYM_002`](E_SYM_002.md) | Symbol name is ambiguous                       |
 | [`E_RUN_003`](E_RUN_003.md) | Invalid factory return value (GridSearch)      |
 | [`E_RUN_004`](E_RUN_004.md) | Order from another thread during a backtest    |
+| [`E_RUN_005`](E_RUN_005.md) | Exchange read during a receive-time backtest |
 | [`E_ADF_001`](E_ADF_001.md) | ADF — invalid regression mode                  |
 
 Browse the full set by opening any `E_*.md` in this folder.
