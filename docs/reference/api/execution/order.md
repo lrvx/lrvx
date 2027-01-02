@@ -48,7 +48,7 @@ struct Order
   // Metadata
   uint64_t clientOrderId{0};
   uint16_t strategyId{0};
-  uint16_t orderTag{0};  // for OCO grouping
+  uint16_t orderTag{0};  // position group in GROUPED mode; cancels nothing
 
   // Iceberg
   Quantity visibleQuantity{};  // visible size (0 = full)
@@ -119,7 +119,7 @@ struct Order
 | ------------- | ----------------------------------------------- |
 | clientOrderId | User-defined ID for correlation.                |
 | strategyId    | ID of the strategy that created the order.      |
-| orderTag      | Tag for order grouping (e.g., OCO pairs).       |
+| orderTag      | Position group in GROUPED mode; cancels nothing.       |
 | accountId     | STP account routing. Zero = the default account. `SimulatedExecutor` applies self-trade prevention only between orders sharing an `accountId`; extend the match across accounts with `setSTPGroupMembership`. |
 
 ## Iceberg Orders
@@ -134,4 +134,4 @@ struct Order
 * All timestamps are based on `steady_clock` for monotonic sequencing.
 * Immutable once submitted; all updates produce new events and/or replacement orders.
 * Advanced fields support conditional orders (stop-loss, take-profit, trailing stop).
-* `orderTag` enables OCO (one-cancels-other) order grouping.
+* `orderTag` puts positions into groups: in the `GROUPED` mode of [`MultiModePositionTracker`](../position/multi_mode_position_tracker.md), positions opened with the same tag form one group, and a close with that tag closes only them. A tag never cancels an order. For a one-cancels-other pair, use [`submitOCO`](abstract_executor.md#oco-orders).

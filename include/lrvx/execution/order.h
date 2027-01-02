@@ -64,7 +64,7 @@ struct Order
   // Metadata
   uint64_t clientOrderId{0};
   uint16_t strategyId{0};
-  uint16_t orderTag{0};  // for OCO grouping
+  uint16_t orderTag{0};  // position group in GROUPED mode; cancels nothing
 
   // Iceberg
   Quantity visibleQuantity{};  // visible size (0 = full)
