@@ -14,6 +14,7 @@ namespace lrvx
 
 void Runner::onTrade(const TradeEvent& event)
 {
+  const UnixNanos received = receiveTime();
   callStrategies(
       [&]
       {
@@ -22,14 +23,12 @@ void Runner::onTrade(const TradeEvent& event)
           strategy->onTrade(event);
         }
       });
-  if (const auto recorder = _recorder.get())
-  {
-    recorder->onTrade(event);
-  }
+  record(event, received);
 }
 
 void Runner::onBookUpdate(const BookUpdateEvent& event)
 {
+  const UnixNanos received = receiveTime();
   callStrategies(
       [&]
       {
@@ -38,10 +37,7 @@ void Runner::onBookUpdate(const BookUpdateEvent& event)
           strategy->onBookUpdate(event);
         }
       });
-  if (const auto recorder = _recorder.get())
-  {
-    recorder->onBookUpdate(event);
-  }
+  record(event, received);
 }
 
 void Runner::onBar(const BarEvent& event)

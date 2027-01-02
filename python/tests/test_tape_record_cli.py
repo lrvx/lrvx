@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -98,6 +99,19 @@ def test_a_second_run_adds_to_the_tape(record, tmp_path):
     assert [s["name"] for s in metadata["symbols"]] == ["BTCUSDT"]
     assert metadata["total_trades"] == 6
     assert len(lrvx.MergedTapeReader([str(tmp_path / "tape")]).read_trades()) == 6
+
+
+def test_the_tape_has_the_time_each_trade_was_received(record, tmp_path):
+    before = time.time_ns()
+    done = record("bybit", "BTCUSDT")
+    after = time.time_ns()
+    assert done.returncode == 0, done.stderr
+    trades = lrvx.DataReader(str(tmp_path / "tape")).read_trades()
+    assert [int(t) for t in trades["exchange_ts_ns"]] == [
+        (1_700_000_000_000 + i) * 1_000_000 for i in range(3)]
+    received = [int(t) for t in trades["recv_ts_ns"]]
+    assert before <= received[0] and received[-1] <= after
+    assert received == sorted(received)
 
 
 @pytest.mark.parametrize("exchange, symbol, words", [

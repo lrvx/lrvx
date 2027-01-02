@@ -124,6 +124,8 @@ Call `runner.start()` before the first event. A runner that is not started drops
 
 `recorder.stats()` returns a dict with `trades_written`, `book_updates_written`, `bytes_written`, `segments_created`, and `errors`: the events that were refused, and at least 1 when anything else did not reach the disk.
 
+Each record has two times: `exchange_ts_ns` is the one you pass, and `recv_ts_ns` is the wall clock when the runner was fed the event. [Receive time](../spec/lrvx.md#receive-time) lists what the second one holds on a tape from another source. Because of it two recordings of the same events are not equal byte for byte: compare them with `lrvx tape diff`, which ignores the receive time.
+
 ## Historical backfill
 
 `lrvx tape record` is the live capture path. For historical data — anything you need before the recorder was running — use `scripts/backfill_to_tape.py` with `ccxt` installed. It paginates `fetch_ohlcv` or `fetch_trades` into a `.lrvx` tape, deduplicates trades that share a millisecond, skips empty windows, and reports any millisecond where a page limit may have left a gap (`possible_gaps`). Use it when you need a quick tape for an exchange whose `ccxt` API supports starting from `since`; exchanges that require paginating trades by id or custom endpoints still need your own loop.
@@ -131,7 +133,7 @@ Call `runner.start()` before the first event. A runner that is not started drops
 The canonical pattern when you want a tape covering past data:
 
 1. Pull the raw history with `ccxt.fetch_ohlcv` (or `fetch_trades` if the exchange supports it). This is plain ccxt — no lrvx layer.
-2. Feed the rows into a `Runner` whose `BinaryLogRecorderHook` writes them to a `.lrvx`. The recorder does not care whether the trades are live or replayed from history; the wire format is the same.
+2. Feed the rows into a `Runner` whose `BinaryLogRecorderHook` writes them to a `.lrvx`. The recorder does not care whether the trades are live or replayed from history; the wire format is the same. The receive time on such a tape is the time of the backfill; write the tape with `lrvx.DataWriter` if you want to choose it.
 
 ```python
 import time, ccxt

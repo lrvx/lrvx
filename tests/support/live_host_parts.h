@@ -176,6 +176,30 @@ class JournalRecorder : public IMarketDataRecorder
   Journal& _journal;
 };
 
+// Keeps the receive time of everything it is shown.
+class ReceiptRecorder : public IMarketDataRecorder
+{
+ public:
+  void onTrade(const TradeEvent&, UnixNanos received) override { add(received); }
+  void onBookUpdate(const BookUpdateEvent&, UnixNanos received) override { add(received); }
+
+  std::vector<UnixNanos> received() const
+  {
+    std::lock_guard lock(_mutex);
+    return _received;
+  }
+
+ private:
+  void add(UnixNanos received)
+  {
+    std::lock_guard lock(_mutex);
+    _received.push_back(received);
+  }
+
+  mutable std::mutex _mutex;
+  std::vector<UnixNanos> _received;
+};
+
 inline TradeEvent tradeAt(SymbolId symbol, double price)
 {
   TradeEvent event;

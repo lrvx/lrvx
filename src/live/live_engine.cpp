@@ -274,12 +274,10 @@ void LiveEngine::stopFeed()
 
 void LiveEngine::publishTrade(const TradeEvent& event)
 {
+  const UnixNanos received = receiveTime();
   _buses->trades.publish(event);
   _buses->wakeWhoWaits();
-  if (const auto recorder = _recorder.get())
-  {
-    recorder->onTrade(event);
-  }
+  record(event, received);
 }
 
 void LiveEngine::publishBar(const BarEvent& event)
@@ -317,10 +315,7 @@ std::optional<pool::Handle<BookUpdateEvent>> LiveEngine::acquireBook()
 void LiveEngine::publishBook(pool::Handle<BookUpdateEvent> event)
 {
   // The recorder first: once published the event belongs to the bus.
-  if (const auto recorder = _recorder.get())
-  {
-    recorder->onBookUpdate(*event);
-  }
+  record(*event, receiveTime());
   _buses->books.publish(std::move(event));
   _buses->wakeWhoWaits();
 }
