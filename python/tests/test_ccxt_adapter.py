@@ -33,6 +33,7 @@ import asyncio
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -269,11 +270,13 @@ class CcxtBrokerTests(unittest.TestCase):
             btc = await broker.add_symbol("BTC/USDT")
             broker.add_strategy(S([btc]))
             fake.init_queues()
-            fake.feed_trades([
-                {"price": 100.5, "amount": 0.5, "side": "buy",  "timestamp": 1_700_000_000_000},
-                {"price": 101.0, "amount": 1.0, "side": "sell", "timestamp": 1_700_000_001_000},
-            ])
             run_task = asyncio.create_task(broker.run(streams=("trades",), reconcile=False))
+            await asyncio.sleep(0)
+            now_ms = round(time.time() * 1000)
+            fake.feed_trades([
+                {"price": 100.5, "amount": 0.5, "side": "buy",  "timestamp": now_ms},
+                {"price": 101.0, "amount": 1.0, "side": "sell", "timestamp": now_ms + 1},
+            ])
             await asyncio.sleep(0.05)
             await broker.stop()
             try:

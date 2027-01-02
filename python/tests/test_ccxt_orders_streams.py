@@ -703,7 +703,7 @@ def test_a_broker_that_only_watches_the_market_opens_no_private_stream(exchange_
 
     async def script(s):
         x.feed_trades([{"price": 100.0, "amount": 1.0, "side": "buy",
-                        "timestamp": 1_700_000_000_000}])
+                        "timestamp": round(time.time() * 1000)}])
         await s.later()
         assert x.watches == [] and x.asked == []
 

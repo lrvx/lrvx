@@ -14,6 +14,7 @@ import asyncio
 import math
 import os
 import sys
+import time
 import warnings
 
 import pytest
@@ -69,7 +70,7 @@ def _drive(fake, make_strategies, script=None, *, reconcile=True):
         run = asyncio.create_task(broker.run(streams=("trades",), reconcile=reconcile))
         await asyncio.sleep(0.02)
         fake.feed_trades([{"price": 100.0, "amount": 1.0, "side": "buy",
-                           "timestamp": 1_700_000_000_000}])
+                           "timestamp": round(time.time() * 1000)}])
         await asyncio.sleep(0.02)
         if script is not None:
             await script(fake, strategies, broker)
