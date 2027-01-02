@@ -814,8 +814,8 @@ TEST(LiveEngine, TheRecorderSeesTradesAndBooksOnTheThreadThatPublishesThem)
   class SeeingRecorder : public IMarketDataRecorder
   {
    public:
-    void onTrade(const TradeEvent& event) override { see("trade", event.trade.symbol); }
-    void onBookUpdate(const BookUpdateEvent& event) override { see("book", event.update.symbol); }
+    void onTrade(const TradeEvent& event, UnixNanos) override { see("trade", event.trade.symbol); }
+    void onBookUpdate(const BookUpdateEvent& event, UnixNanos) override { see("book", event.update.symbol); }
 
     Lines seen;
     std::set<std::thread::id> threads;
@@ -839,6 +839,76 @@ TEST(LiveEngine, TheRecorderSeesTradesAndBooksOnTheThreadThatPublishesThem)
 
   EXPECT_EQ(recorder->seen, (Lines{"trade of 1", "book of 2"}));
   EXPECT_EQ(recorder->threads, std::set<std::thread::id>{std::this_thread::get_id()});
+}
+
+TEST(LiveEngine, TheRecorderIsToldWhenEachEventWasPublished)
+{
+  const auto recorder = std::make_shared<ReceiptRecorder>();
+  LiveEngine engine;
+  engine.setMarketDataRecorder(recorder);
+  engine.start();
+  std::vector<UnixNanos> clock{nowUnixNanos()};
+  engine.publishTrade(tradeAt(1, 100.0));
+  clock.push_back(nowUnixNanos());
+  publishBookOf(engine, 2);
+  clock.push_back(nowUnixNanos());
+  engine.stop();
+
+  const auto received = recorder->received();
+  ASSERT_EQ(received.size(), 2u);
+  for (size_t i = 0; i < 2; ++i)
+  {
+    EXPECT_GE(received[i], clock[i]);
+    EXPECT_LE(received[i], clock[i + 1]);
+  }
+}
+
+// The strategy holds the first trade until the bus is full and the publisher
+// waits for room with one more.
+TEST(LiveEngine, AWaitForRoomOnTheBusIsNotPartOfTheReceiveTime)
+{
+  constexpr size_t kTrades = config::DEFAULT_EVENTBUS_CAPACITY * 2;
+  HeldCall first;
+  std::atomic<bool> held{false};
+  HookedStrategy strategy(1);
+  strategy.whenTrade = [&](const TradeEvent&)
+  {
+    if (!held.exchange(true))
+    {
+      first.hold();
+    }
+  };
+  const auto recorder = std::make_shared<ReceiptRecorder>();
+  LiveEngine engine;
+  engine.addStrategy(strategy);
+  engine.setMarketDataRecorder(recorder);
+  engine.start();
+
+  std::atomic<size_t> begun{0};
+  std::thread feed([&]
+                   {
+    for (size_t i = 0; i < kTrades; ++i)
+    {
+      ++begun;
+      engine.publishTrade(tradeAt(kSymbol, 100.0));
+    } });
+  first.waitUntilEntered();
+  for (size_t last = 0; last != begun.load() || last < config::DEFAULT_EVENTBUS_CAPACITY;)
+  {
+    last = begun.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  const size_t waiting = begun.load();
+  const UnixNanos released = nowUnixNanos();
+  first.release();
+  feed.join();
+  engine.stop();
+
+  ASSERT_LT(waiting, kTrades) << "the bus never was full";
+  const auto received = recorder->received();
+  ASSERT_EQ(received.size(), kTrades);
+  EXPECT_LE(received[waiting - 1], released);
+  EXPECT_GE(received[waiting], released);
 }
 
 // Each callback publishes what the next one is called with, so there is always

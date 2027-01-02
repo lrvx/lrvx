@@ -128,12 +128,14 @@ So a strategy that sends every refused order again is refused once for each even
 class IMarketDataRecorder : public ISubsystem
 {
  public:
-  virtual void onTrade(const TradeEvent& event) {}
-  virtual void onBookUpdate(const BookUpdateEvent& event) {}
+  virtual void onTrade(const TradeEvent& event, UnixNanos received) {}
+  virtual void onBookUpdate(const BookUpdateEvent& event, UnixNanos received) {}
 };
 ```
 
 Sees every trade and book event the host is fed, on the thread that feeds it. `Runner` calls it after the strategies.
+
+`received` is the wall clock when the host was fed the event, read before the strategies see it and before a wait for room on the bus. `BinaryLogRecorderHook` attached from Python writes it to the tape as [`recv_ts_ns`](../../../spec/lrvx.md#receive-time). A host without a recorder does not read the clock.
 
 ## Notes
 

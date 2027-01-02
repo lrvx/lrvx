@@ -144,9 +144,31 @@ class LiveHost
   /// Keeps the event until the strategies were called the next time.
   void holdRefused(OrderEvent event) { _refused.add(std::move(event)); }
 
-  AttachedSubsystem<IMarketDataRecorder> _recorder;
+  /// The wall clock, for a host to read before it does anything else with an
+  /// event it was fed and to give to record(). Zero when there is no recorder.
+  UnixNanos receiveTime() const { return _recorder.isAttached() ? nowUnixNanos() : UnixNanos{}; }
+
+  void record(const TradeEvent& event, UnixNanos received) const
+  {
+    if (const auto recorder = _recorder.get())
+    {
+      recorder->onTrade(event, orNow(received));
+    }
+  }
+  void record(const BookUpdateEvent& event, UnixNanos received) const
+  {
+    if (const auto recorder = _recorder.get())
+    {
+      recorder->onBookUpdate(event, orNow(received));
+    }
+  }
 
  private:
+  // A recorder attached while the event was on its way, by a strategy say.
+  static UnixNanos orNow(UnixNanos received) { return received ? received : nowUnixNanos(); }
+
+  AttachedSubsystem<IMarketDataRecorder> _recorder;
+
   enum class RunState : uint8_t
   {
     STOPPED,

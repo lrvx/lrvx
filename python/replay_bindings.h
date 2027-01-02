@@ -121,14 +121,14 @@ class PyBinaryLogRecorderAdapter : public lrvx::IMarketDataRecorder
   void start() override { _recorder->raw()->start(); }
   void stop() override { _recorder->raw()->stop(); }
 
-  void onTrade(const lrvx::TradeEvent& event) override
+  void onTrade(const lrvx::TradeEvent& event, lrvx::UnixNanos received) override
   {
     const lrvx::Trade& trade = event.trade;
     _recorder->raw()->onTrade(trade.symbol, trade.price.raw(), trade.quantity.raw(), trade.isBuy,
-                              trade.exchangeTsNs.raw(), 0);
+                              trade.exchangeTsNs.raw(), received.raw());
   }
 
-  void onBookUpdate(const lrvx::BookUpdateEvent& event) override
+  void onBookUpdate(const lrvx::BookUpdateEvent& event, lrvx::UnixNanos received) override
   {
     const lrvx::BookUpdate& book = event.update;
     const Levels bids(book.bids);
@@ -137,7 +137,7 @@ class PyBinaryLogRecorderAdapter : public lrvx::IMarketDataRecorder
                          : book.type == lrvx::BookUpdateType::DELTA  ? 0
                                                                      : 2;
     _recorder->raw()->onBookUpdate(book.symbol, type, bids.data(), bids.size(), asks.data(),
-                                   asks.size(), book.exchangeTsNs.raw(), 0);
+                                   asks.size(), book.exchangeTsNs.raw(), received.raw());
   }
 
  private:
