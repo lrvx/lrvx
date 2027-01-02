@@ -688,7 +688,7 @@ instant, slippage-free runner.
 | `cancel_ack_latency_ns`, `cancel_ack_jitter_ns` | `0`, `0` | Same for cancels; the order can still fill in the window |
 | `replace_ack_latency_ns`, `replace_ack_jitter_ns` | `0`, `0` | Same for replaces |
 | `cancel_ack_seed` | `42` | Seeds the ack-latency draws |
-| `latency` | `None` | A `lrvx.LatencyModel` (`ConstantLatency`, `GaussianLatency`, `ExponentialLatency`, `EmpiricalLatency` or a subclass); its `order_delay()` is added to every submit's deferral |
+| `latency` | `None` | A `lrvx.LatencyModel` (`ConstantLatency`, `GaussianLatency`, `ExponentialLatency`, `EmpiricalLatency` or a subclass); its `order_delay()` is added to the delay of every submit, cancel and replace |
 
 A setting the chosen slippage model does not read, an unknown model, or a negative latency raises
 `LrvxError` (`E_VAL_002`). A runner built with any of these settings refuses `set_executor` and

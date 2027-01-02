@@ -137,9 +137,11 @@ struct BacktestConfig
   // Wire latency between the strategy and the matching engine. When set, an
   // order submitted at T is not marketable until T + orderDelay(), and its
   // fill is stamped at the time it actually matched -- the market can move
-  // away in between, which is the whole point of modelling it. The delay is
-  // drawn once per order and added to the venue's own submitAckLatencyNs, so
-  // a model and an ack profile compose rather than override each other.
+  // away in between, which is the whole point of modelling it. A cancel and a
+  // replace take effect orderDelay() later too. The delay is drawn once per
+  // request (once for a whole cancel-all) and added to the venue's own ack
+  // latency for it, so a model and an ack profile compose rather than override
+  // each other.
   //
   // Default null keeps the instant baseline, and so does a model that draws
   // zero: the deferral is decided by the sampled value, not by whether a
