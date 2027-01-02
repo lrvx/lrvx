@@ -207,7 +207,7 @@ for a working example.
 
 An `update()` is one kernel step. The mixin keeps no input history, so the
 cost of a step depends only on the indicator's parameters. Recursive
-indicators (SMA's running sum, EMA, RMA, RSI, DEMA, TEMA, Slope, ATR, MACD)
+indicators (SMA's block sums, EMA, RMA, RSI, DEMA, TEMA, Slope, ATR, MACD)
 step in O(1). Indicators that recompute their window each step to keep the
 exact numerics of a two-pass computation (Skewness, Kurtosis, RollingZScore,
 Correlation, AutoCorrelation, ShannonEntropy, WMA, HMA, KAMA, CCI, CHOP, Bollinger,
