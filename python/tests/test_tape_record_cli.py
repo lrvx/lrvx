@@ -26,7 +26,8 @@ pytestmark = pytest.mark.skipif(
 _CCXT_PRO = '''
 import asyncio, os, signal
 
-START_MS = 1_700_000_000_000
+# Far ahead: a trade from before the start of the recording is left out.
+START_MS = 4_000_000_000_000
 
 
 class bybit:
@@ -108,7 +109,7 @@ def test_the_tape_has_the_time_each_trade_was_received(record, tmp_path):
     assert done.returncode == 0, done.stderr
     trades = lrvx.DataReader(str(tmp_path / "tape")).read_trades()
     assert [int(t) for t in trades["exchange_ts_ns"]] == [
-        (1_700_000_000_000 + i) * 1_000_000 for i in range(3)]
+        (4_000_000_000_000 + i) * 1_000_000 for i in range(3)]
     received = [int(t) for t in trades["recv_ts_ns"]]
     assert before <= received[0] and received[-1] <= after
     assert received == sorted(received)

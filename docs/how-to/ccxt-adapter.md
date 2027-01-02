@@ -161,6 +161,17 @@ never reported filled and never leaves the broker's maps. Naming `orders` opens 
 registered symbols at the start. A broker that only watches market data opens none, so it runs
 without credentials.
 
+Some exchanges, Hyperliquid and Bitget among them, send the last trades again each time the
+connection is made. The strategy gets each trade once. A trade made while the connection was down
+arrives after it is back, with the time the exchange gives it. On some exchanges, among them
+`bithumb`, `bitrue`, `lbank`, `mexc` and `woo`, ccxt 4.6 has no id of the exchange for a trade.
+Such trades cannot be told apart and are all passed on, repeated or not.
+
+Trades made before `run()` was called are left out of the first answer of each symbol, by the time
+the exchange gives them and the local clock. So the first trade a strategy gets is one made while it
+ran. Two exceptions: a trade without a time is passed on, and so is an old one without an id if the
+exchange sends it again after a reconnect.
+
 How many streams that takes depends on the exchange:
 
 | Exchange | Streams of orders | ccxt call |
