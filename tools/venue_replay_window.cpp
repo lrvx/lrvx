@@ -20,6 +20,7 @@
 #include "lrvx-venue/journal_window.h"
 #include "lrvx-venue/matching_book.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -37,11 +38,21 @@ void usage(const char* argv0)
 {
   std::fprintf(stderr,
                "usage: %s --symbol N --from NS --to NS [--account N] [--snapshot FILE]\n"
-               "          [--tick RAW --min-price RAW --max-price RAW] SEGMENT...\n"
+               "          [--tick RAW --min-price RAW --max-price RAW]\n"
+               "          [--ledger [--venue-account N]\n"
+               "                    [--fee-tier MINNOTIONAL:MAKERBPS:TAKERBPS]... | --no-ledger]\n"
+               "          SEGMENT...\n"
                "\n"
                "  --from/--to   sequencer nanoseconds, both ends included\n"
                "  --account     0 or omitted = every account\n"
                "  --snapshot    applied before the segments, as recovery does\n"
+               "  --ledger      the venue kept balances\n"
+               "  --venue-account  the account its fees went to\n"
+               "  --fee-tier    one tier of its fee schedule, a negative rate is a rebate\n"
+               "  --no-ledger   the venue kept none\n"
+               "\n"
+               "A history that moves money is refused without --ledger or --no-ledger:\n"
+               "whether the venue kept balances decides which of its orders were filled.\n"
                "\n"
                "The instrument parameters must match the engine that WROTE the\n"
                "journal: raw fixed-point state restored under other scales is\n"
@@ -52,6 +63,24 @@ void usage(const char* argv0)
 
 int64_t asI64(const char* s) { return std::strtoll(s, nullptr, 10); }
 uint64_t asU64(const char* s) { return std::strtoull(s, nullptr, 10); }
+
+// MINNOTIONAL:MAKERBPS:TAKERBPS, three finite numbers and nothing else.
+bool parseFeeTier(const char* s, FeeTier& out)
+{
+  double v[3];
+  for (int i = 0; i < 3; ++i)
+  {
+    char* end = nullptr;
+    v[i] = std::strtod(s, &end);
+    if (end == s || *end != (i < 2 ? ':' : '\0') || !std::isfinite(v[i]))
+    {
+      return false;
+    }
+    s = end + 1;
+  }
+  out = FeeTier{v[0], v[1], v[2]};
+  return v[0] >= 0;
+}
 
 }  // namespace
 
@@ -67,6 +96,12 @@ int main(int argc, char** argv)
   int64_t tickRaw = 0;
   int64_t minPriceRaw = 0;
   int64_t maxPriceRaw = 0;
+  bool withLedger = false;
+  bool withoutLedger = false;
+  bool haveVenueAccount = false;
+  uint64_t venueAccount = 0;
+  bool haveFees = false;
+  FeeSchedule fees;
 
   for (int i = 1; i < argc; ++i)
   {
@@ -115,6 +150,31 @@ int main(int argc, char** argv)
     {
       maxPriceRaw = asI64(next("--max-price"));
     }
+    else if (a == "--ledger")
+    {
+      withLedger = true;
+    }
+    else if (a == "--no-ledger")
+    {
+      withoutLedger = true;
+    }
+    else if (a == "--venue-account")
+    {
+      venueAccount = asU64(next("--venue-account"));
+      haveVenueAccount = true;
+    }
+    else if (a == "--fee-tier")
+    {
+      const char* text = next("--fee-tier");
+      FeeTier tier;
+      if (!parseFeeTier(text, tier))
+      {
+        std::fprintf(stderr, "--fee-tier takes MINNOTIONAL:MAKERBPS:TAKERBPS, not '%s'\n", text);
+        return 2;
+      }
+      fees.addTier(tier.minNotional30d, tier.makerBps, tier.takerBps);
+      haveFees = true;
+    }
     else if (a == "-h" || a == "--help")
     {
       usage(argv[0]);
@@ -142,14 +202,50 @@ int main(int argc, char** argv)
     std::fprintf(stderr, "--from is after --to\n");
     return 2;
   }
+  if (withLedger && withoutLedger)
+  {
+    std::fprintf(stderr, "--ledger and --no-ledger exclude each other\n");
+    return 2;
+  }
+  if ((haveFees || haveVenueAccount) && !withLedger)
+  {
+    std::fprintf(stderr, "%s needs --ledger\n", haveFees ? "--fee-tier" : "--venue-account");
+    return 2;
+  }
   cfg.tickSize = Price::fromRaw(tickRaw);
   cfg.minPrice = Price::fromRaw(minPriceRaw);
   cfg.maxPrice = Price::fromRaw(maxPriceRaw);
 
+  Ledger ledger;
+  WindowSetup<MatchingBook> setup;
+  if (withLedger)
+  {
+    setup = [&](MatchingEngine<MatchingBook>& eng)
+    {
+      eng.setLedger(&ledger, venueAccount);
+      if (haveFees)
+      {
+        eng.setFeeSchedule(fees);
+      }
+    };
+  }
+  else if (withoutLedger)
+  {
+    setup = [](MatchingEngine<MatchingBook>&) {};
+  }
+
   WindowResult r;
   try
   {
-    r = replayWindow<MatchingBook>(cfg, snapshot, segments, q);
+    r = replayWindow<MatchingBook>(cfg, snapshot, segments, q, setup);
+  }
+  catch (const WindowWiringError&)
+  {
+    std::fprintf(stderr,
+                 "refused: the history moves money: give --ledger (with the venue's "
+                 "--venue-account and --fee-tier) if the venue kept balances, --no-ledger if it "
+                 "kept none\n");
+    return 3;
   }
   catch (const std::runtime_error& e)
   {

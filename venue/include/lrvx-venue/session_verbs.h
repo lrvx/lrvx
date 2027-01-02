@@ -32,81 +32,245 @@
 #include "lrvx-venue/sbe_order_entry_codec.h"
 #include "lrvx-venue/session_registry.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace lrvx::venue
 {
 
-// Build the SBE verb handler over a matching engine (any Book instantiation).
-// The engine reference must outlive the gateway.
+template <class Book, size_t IngressCap, size_t OutboundCap>
+class SequencedShard;  // sequenced_shard.h
+
+namespace detail
+{
+
+// Answers a ResendRequest from the account's log. False for any other verb.
+inline bool serveSbeResend(const uint8_t* p, size_t n, uint64_t account, SessionRegistry& registry)
+{
+  if (SbeOrderEntryCodec::templateId(p, n) !=
+      static_cast<uint16_t>(SbeOrderEntryCodec::InTmpl::ResendRequest))
+  {
+    return false;
+  }
+  const auto fromSeq = SbeOrderEntryCodec::decodeResendRequest(p, n);
+  if (!fromSeq)
+  {
+    return true;  // malformed verb: consumed, nothing to serve
+  }
+  if (registry.resendFrom(account, *fromSeq) == SessionRegistry::ResendResult::TooOld)
+  {
+    std::vector<uint8_t> rsp;
+    SbeOrderEntryCodec::encodeSnapshotRequired(registry.lastSeq(account), rsp);
+    registry.enqueueRaw(account, std::move(rsp));
+  }
+  return true;
+}
+
+inline bool isSbeSnapshotRequest(const uint8_t* p, size_t n)
+{
+  return SbeOrderEntryCodec::templateId(p, n) ==
+         static_cast<uint16_t>(SbeOrderEntryCodec::InTmpl::AccountSnapshotRequest);
+}
+
+// Queues the snapshot of `account` to its connection. Called where the engine
+// may be read.
+template <class Engine>
+void sendSbeSnapshot(Engine& engine, uint64_t account, SessionRegistry& registry)
+{
+  if (!registry.live(account))
+  {
+    return;
+  }
+  const auto snap = engine.snapshotAccount(account);
+  const SymbolId sym = engine.config().id;
+  Frames frames;
+  std::vector<uint8_t> frame;
+  uint32_t count = 0;
+  for (const auto& o : snap.openOrders)
+  {
+    SbeOrderEntryCodec::encode(
+        OutboundEvent{OrderAccepted{o.id, sym, o.side, o.price, o.leaves, true, Quantity{}, account,
+                                    0, o.cumQty}},
+        frame);
+    frames.push_back(frame);
+    ++count;
+  }
+  for (const auto& st : snap.pendingStops)
+  {
+    // A pending stop has not triggered -- it has filled nothing.
+    SbeOrderEntryCodec::encode(
+        OutboundEvent{OrderAccepted{st.id, sym, st.side, st.trigger, st.quantity, false, Quantity{},
+                                    account}},
+        frame);
+    frames.push_back(frame);
+    ++count;
+  }
+  registry.enqueueReplay(account, std::move(frames),
+                         [&](uint64_t lastSeq)
+                         {
+                           SbeOrderEntryCodec::SnapshotEnd se;
+                           se.account = account;
+                           se.positionQtyRaw = snap.positionQty;
+                           se.positionEntryRaw = snap.positionEntry.raw();
+                           se.openOrders = count;
+                           se.lastSeq = lastSeq;
+                           SbeOrderEntryCodec::encodeSnapshotEnd(se, frame);
+                           return std::move(frame);
+                         });
+}
+
+// The snapshot requests that wait for the matching thread, at most one per
+// account. Nothing limits how fast a client asks, and every answer pauses
+// matching: requests that come while one waits are answered together, by one
+// more snapshot after it.
+class SbeSnapshotRequests
+{
+ public:
+  // False when a request of `account` waits already: it will see to this one.
+  bool add(uint64_t account)
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    const auto [it, added] = askedAgain_.try_emplace(account, false);
+    it->second = !added;
+    return added;
+  }
+
+  // The waiting request is over. True when another one came meanwhile.
+  bool remove(uint64_t account)
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    const auto it = askedAgain_.find(account);
+    const bool again = it != askedAgain_.end() && it->second;
+    askedAgain_.erase(account);
+    return again;
+  }
+
+ private:
+  std::mutex m_;
+  std::unordered_map<uint64_t, bool> askedAgain_;
+};
+
+// One request that waits. A shard that stops drops it without an answer, and the
+// account can ask again.
+class WaitingSbeSnapshot
+{
+ public:
+  WaitingSbeSnapshot(std::shared_ptr<SbeSnapshotRequests> requests, uint64_t account)
+      : requests_(std::move(requests)), account_(account)
+  {
+  }
+  WaitingSbeSnapshot(const WaitingSbeSnapshot&) = delete;
+  WaitingSbeSnapshot& operator=(const WaitingSbeSnapshot&) = delete;
+  ~WaitingSbeSnapshot() { over(); }
+
+  // True when another request came while this one waited.
+  bool over()
+  {
+    const auto requests = std::move(requests_);
+    return requests && requests->remove(account_);
+  }
+
+ private:
+  std::shared_ptr<SbeSnapshotRequests> requests_;
+  uint64_t account_;
+};
+
+template <class Shard>
+void querySbeSnapshot(Shard& shard, uint64_t account, SessionRegistry& registry,
+                      const std::shared_ptr<SbeSnapshotRequests>& requests)
+{
+  if (!requests->add(account))
+  {
+    return;
+  }
+  auto waiting = std::make_shared<WaitingSbeSnapshot>(requests, account);
+  shard.query(
+      [&shard, &registry, account, requests, waiting = std::move(waiting)](const auto& engine)
+      {
+        const bool again = waiting->over();
+        sendSbeSnapshot(engine, account, registry);
+        if (again)
+        {
+          querySbeSnapshot(shard, account, registry, requests);
+        }
+      });
+}
+
+}  // namespace detail
+
+// The SBE verb handler of a venue that matches in a SequencedShard. A snapshot
+// is taken on the matching thread, between two commands (SequencedShard::query).
+//
+// A report still on its way from the matching thread to the registry is in the
+// snapshot already, and reaches the client behind it with the next number. So
+// SnapshotEnd.lastSeq is never ahead of what the snapshot shows, and a report
+// above it may repeat what the snapshot has shown.
+//
+// One request of an account waits at a time. Those that come meanwhile get one
+// answer together, taken after the last of them.
+//
+// The shard must outlive the gateway. The registry must live until the shard
+// has stopped: a snapshot that waits for the matching thread writes to it. A
+// shard that has failed or stopped answers a snapshot request with nothing.
+template <class Book, size_t IngressCap, size_t OutboundCap>
+SessionVerbHandler makeSbeSessionVerbs(SequencedShard<Book, IngressCap, OutboundCap>& shard)
+{
+  auto requests = std::make_shared<detail::SbeSnapshotRequests>();
+  return [&shard, requests = std::move(requests)](const uint8_t* p, size_t n, uint64_t account,
+                                                  SessionRegistry& registry) -> bool
+  {
+    if (detail::serveSbeResend(p, n, account, registry))
+    {
+      return true;
+    }
+    if (!detail::isSbeSnapshotRequest(p, n))
+    {
+      return false;
+    }
+    if (registry.live(account))
+    {
+      detail::querySbeSnapshot(shard, account, registry, requests);
+    }
+    return true;
+  };
+}
+
+// The same over an engine (any Book instantiation) that is matched on the
+// thread that reads the connection, or under a lock the caller holds around
+// both. The engine must outlive the gateway.
+//
+// Throws std::logic_error for the engine of a SequencedShard: the matching
+// thread changes it while a snapshot would read it. Pass the shard.
 template <class Engine>
 SessionVerbHandler makeSbeSessionVerbs(Engine& engine)
 {
+  if constexpr (requires { engine.matchedByShard(); })
+  {
+    if (engine.matchedByShard())
+    {
+      throw std::logic_error(
+          "makeSbeSessionVerbs: this engine is matched by a SequencedShard, pass the shard itself");
+    }
+  }
   return [&engine](const uint8_t* p, size_t n, uint64_t account, SessionRegistry& registry) -> bool
   {
-    const uint16_t tid = SbeOrderEntryCodec::templateId(p, n);
-    if (tid == static_cast<uint16_t>(SbeOrderEntryCodec::InTmpl::ResendRequest))
+    if (detail::serveSbeResend(p, n, account, registry))
     {
-      const auto fromSeq = SbeOrderEntryCodec::decodeResendRequest(p, n);
-      if (!fromSeq)
-      {
-        return true;  // malformed verb: consumed, nothing to serve
-      }
-      if (registry.resendFrom(account, *fromSeq) == SessionRegistry::ResendResult::TooOld)
-      {
-        std::vector<uint8_t> rsp;
-        SbeOrderEntryCodec::encodeSnapshotRequired(registry.lastSeq(account), rsp);
-        registry.enqueueRaw(account, std::move(rsp));
-      }
       return true;
     }
-    if (tid == static_cast<uint16_t>(SbeOrderEntryCodec::InTmpl::AccountSnapshotRequest))
+    if (!detail::isSbeSnapshotRequest(p, n))
     {
-      if (!registry.live(account))
-      {
-        return true;
-      }
-      const auto snap = engine.snapshotAccount(account);
-      const SymbolId sym = engine.config().id;
-      Frames frames;
-      std::vector<uint8_t> frame;
-      uint32_t count = 0;
-      for (const auto& o : snap.openOrders)
-      {
-        // o.cumQty is the resting order's real running total -- honest
-        // the same way the earlier leavesQty/cumQty fix made the rest of this snapshot honest.
-        SbeOrderEntryCodec::encode(
-            OutboundEvent{OrderAccepted{o.id, sym, o.side, o.price, o.leaves, true, Quantity{},
-                                        account, 0, o.cumQty}},
-            frame);
-        frames.push_back(frame);
-        ++count;
-      }
-      for (const auto& st : snap.pendingStops)
-      {
-        // A pending stop has not triggered -- it has filled nothing.
-        SbeOrderEntryCodec::encode(
-            OutboundEvent{OrderAccepted{st.id, sym, st.side, st.trigger, st.quantity, false,
-                                        Quantity{}, account}},
-            frame);
-        frames.push_back(frame);
-        ++count;
-      }
-      SbeOrderEntryCodec::SnapshotEnd se;
-      se.account = account;
-      se.positionQtyRaw = snap.positionQty;
-      se.positionEntryRaw = snap.positionEntry.raw();
-      se.openOrders = count;
-      se.lastSeq = registry.lastSeq(account);
-      SbeOrderEntryCodec::encodeSnapshotEnd(se, frame);
-      frames.push_back(std::move(frame));
-      registry.enqueueReplay(account, std::move(frames));
-      return true;
+      return false;
     }
-    return false;
+    detail::sendSbeSnapshot(engine, account, registry);
+    return true;
   };
 }
 

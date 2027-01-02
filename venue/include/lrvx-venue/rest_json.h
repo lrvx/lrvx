@@ -247,6 +247,51 @@ class RestJson
       w.str("reason", adjustReasonName(pa->reason));
       w.str("note", noteText(pa->note).c_str());
     }
+    else if (const auto* lq = std::get_if<Liquidation>(&ev))
+    {
+      const SymbolScale scale = scales.of(lq->symbol);
+      w.str("type", "liquidation");
+      w.u64("account", lq->account);
+      w.u64("symbol", lq->symbol);
+      w.fixed("qty", lq->qty.raw(), scale.qty);
+      w.fixed("price", lq->price.raw(), scale.price);
+      w.boolean("bankrupt", lq->bankrupt);
+      w.boolean("adl", lq->adl);
+    }
+    else if (const auto* fee = std::get_if<FeeCharged>(&ev))
+    {
+      w.str("type", "feeCharged");
+      w.u64("id", fee->id);
+      w.u64("account", fee->account);
+      w.u64("symbol", fee->symbol);
+      // Money, like a balance of the quote asset: one scale on every instrument.
+      w.fixed("fee", fee->fee.raw(), kMoneyScale);
+      w.boolean("maker", fee->maker);
+    }
+    else if (const auto* mt = std::get_if<MmpTriggered>(&ev))
+    {
+      w.str("type", "mmpTriggered");
+      w.u64("account", mt->accountId);
+      w.u64("symbol", mt->symbol);
+    }
+    else if (const auto* ts = std::get_if<TradingStatusChanged>(&ev))
+    {
+      w.str("type", "tradingStatus");
+      w.u64("symbol", ts->symbol);
+      w.str("status", tradingStatusName(ts->status));
+      w.str("reason", statusReasonName(ts->reason));
+      w.i64("until", ts->untilNs);
+    }
+    else if (const auto* du = std::get_if<DerivativesUpdated>(&ev))
+    {
+      const SymbolScale scale = scales.of(du->symbol);
+      w.str("type", "derivatives");
+      w.u64("symbol", du->symbol);
+      w.fixed("mark", du->mark.raw(), scale.price);
+      w.fixed("fundingRate", du->fundingRateRaw, kFundingRateScale);
+      w.i64("nextFunding", du->nextFundingNs.raw());
+      w.fixed("openInterest", du->openInterest.raw(), scale.qty);
+    }
     // An alternative with no branch here emits an object with no "type" at
     // all: valid JSON that says nothing, which a reader cannot distinguish
     // from a bug on its own side.
@@ -271,6 +316,48 @@ class RestJson
         return "migration";
       case AdjustReason::Manual:
         return "manual";
+    }
+    return "unknown";
+  }
+
+  static const char* tradingStatusName(TradingStatus s) noexcept
+  {
+    switch (s)
+    {
+      case TradingStatus::Trading:
+        return "trading";
+      case TradingStatus::Halted:
+        return "halted";
+      case TradingStatus::LuldPause:
+        return "luldPause";
+      case TradingStatus::AuctionPreOpen:
+        return "auctionPreOpen";
+      case TradingStatus::AuctionUncross:
+        return "auctionUncross";
+      case TradingStatus::Closed:
+        return "closed";
+      case TradingStatus::Delisted:
+        return "delisted";
+    }
+    return "unknown";
+  }
+
+  static const char* statusReasonName(TradingStatusReason r) noexcept
+  {
+    switch (r)
+    {
+      case TradingStatusReason::None:
+        return "none";
+      case TradingStatusReason::Administrative:
+        return "administrative";
+      case TradingStatusReason::LuldBreach:
+        return "luldBreach";
+      case TradingStatusReason::LuldPauseElapsed:
+        return "luldPauseElapsed";
+      case TradingStatusReason::Auction:
+        return "auction";
+      case TradingStatusReason::Session:
+        return "session";
     }
     return "unknown";
   }
@@ -723,6 +810,8 @@ class RestJson
       key(k);
       decwire::appendU64(o, v);
     }
+
+    void i64(const char* k, int64_t v) { fixed(k, v, 1); }
 
     void boolean(const char* k, bool v)
     {

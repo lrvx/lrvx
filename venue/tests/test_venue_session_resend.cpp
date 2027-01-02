@@ -8,7 +8,8 @@
  *
  * Getting old reports again: how much of it a client may ask for, what happens
  * to the live reports meanwhile, when a client is given up as one that does
- * not read, and what a client is told whose numbers this run never gave.
+ * not read, and what a client is told whose numbers this run never gave. And
+ * the account snapshot that replaces them, taken from a venue that goes on.
  */
 #include "support/session_venue.h"
 
@@ -21,12 +22,18 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace lrvx;
@@ -854,11 +861,12 @@ TEST_F(SbeSnapshot, AskingAgainAndAgainWithoutReadingEndsTheConnection)
 class SbeVenue
 {
  public:
-  explicit SbeVenue(const JournalDir& dir, bool sidecar = true)
-      : venue_(dir, VenueSetup{.sessions = {}, .sidecar = sidecar}), gateway_(sbeDecoder(), 1)
+  explicit SbeVenue(const JournalDir& dir, bool sidecar = true, bool ownThreads = false)
+      : venue_(dir, VenueSetup{.sessions = {}, .sidecar = sidecar, .ownThreads = ownThreads}),
+        gateway_(sbeDecoder(), 1)
   {
     gateway_.setDelivery(&venue_.registry, sbeEncoder());
-    gateway_.setSessionVerbs(makeSbeSessionVerbs(venue_.shard().engine()));
+    gateway_.setSessionVerbs(makeSbeSessionVerbs(venue_.shard()));
     gateway_.setRateLimit(SessionRateLimit::off());
     venue_.start();
   }
@@ -880,6 +888,10 @@ class SbeVenue
   }
   // A report about account 1 that comes from the book.
   void report(OrderId id) { venue_.submit(order(id)); }
+
+  ShardVenue<>::Shard& shard() { return venue_.shard(); }
+  SessionRegistry& registry() { return venue_.registry; }
+  uint64_t slowConsumers() const { return venue_.counters.slowConsumerDisconnects.load(); }
 
   // What the client is told when it asks from `n` on.
   bool answersSnapshotRequired(uint64_t n)
@@ -1023,6 +1035,841 @@ TEST(NumbersOfAnotherRun, TheFirstJsonReportIsNumberOne)
   EXPECT_EQ(numbers, range(1, 2));
   EXPECT_FALSE(sent.empty());
   registry.detach(kAccount, writer);
+}
+
+// ---- a snapshot of a venue that goes on trading ----
+
+// Runs a step over and over on a thread of its own until it goes out of scope.
+class Meanwhile
+{
+ public:
+  explicit Meanwhile(std::function<void()> step)
+      : thread_([this, step = std::move(step)]
+                {
+                  while (!over_.load())
+                  {
+                    step();
+                  } })
+  {
+  }
+  ~Meanwhile()
+  {
+    over_ = true;
+    thread_.join();
+  }
+
+ private:
+  std::atomic<bool> over_{false};
+  std::thread thread_;
+};
+
+InboundCommand cancelOf(OrderId id, uint64_t account)
+{
+  CancelOrder c;
+  c.id = id;
+  c.symbol = kJournalSymbol;
+  c.accountId = account;
+  return InboundCommand{c};
+}
+
+// What a client has read up to the end of a snapshot.
+struct SnapshotRead
+{
+  std::vector<uint64_t> orders;    // in the snapshot, sorted
+  std::vector<uint64_t> accepted;  // orders in the reports that came before its end
+  uint64_t lastReport{0};          // the highest number among those reports
+  std::optional<SbeOrderEntryCodec::SnapshotEnd> end;
+
+  // Adds to what was read before.
+  void readOn(SbePeer& client)
+  {
+    orders.clear();
+    end.reset();
+    SbePeer::Frame f;
+    while (!end && client.read(f) == Got::Message)
+    {
+      end = SbeOrderEntryCodec::decodeSnapshotEnd(f.bytes.data(), f.bytes.size());
+      if (end)
+      {
+        break;
+      }
+      if (f.seq() == 0)
+      {
+        orders.push_back(f.orderId());
+        continue;
+      }
+      EXPECT_EQ(f.seq(), lastReport + 1) << "a report is missing or out of its order";
+      lastReport = f.seq();
+      if (f.is(SbePeer::Out::Accepted))
+      {
+        accepted.push_back(f.orderId());
+      }
+    }
+    std::sort(orders.begin(), orders.end());
+  }
+};
+
+constexpr uint64_t kClient = 1;  // the account of SbeVenue's endpoint
+constexpr Millis kAskFor{2000};
+constexpr int kAskTimes = 2000;
+
+TEST(SnapshotOfABusyVenue, HasEveryOrderAnAccountHolds)
+{
+  constexpr OrderId kOrders = 100;
+  const JournalDir dir("snapshot_busy");
+  SbeVenue venue(dir, /*sidecar*/ false, /*ownThreads*/ true);
+  for (OrderId id = 1; id <= kOrders; ++id)
+  {
+    const double off = 1.0 + 0.01 * static_cast<double>(id);
+    venue.shard().submit(id % 2 == 1 ? limit(id, Side::BUY, 100 - off, 1, kClient)
+                                     : limit(id, Side::SELL, 100 + off, 1, kClient));
+  }
+  venue.shard().flush();
+  ASSERT_NO_FATAL_FAILURE(venue.open());
+
+  // Two others trade between the client's orders, and put orders among them
+  // that are taken away again.
+  OrderId next = 1000;
+  std::atomic<uint64_t> trades{0};
+  const auto countTrades = [&](const MatchingEngine<MatchingBook>& engine)
+  { trades = engine.tradesGenerated(); };
+  const Meanwhile trading(
+      [&]
+      {
+        auto& shard = venue.shard();
+        const OrderId first = next;
+        next += 34;
+        for (OrderId i = 0; i < 16; ++i)
+        {
+          const double off = 1.0 + 0.01 * static_cast<double>((first + i * 7) % 110);
+          shard.submit(limit(first + 2 + 2 * i, Side::BUY, 100 - off, 1, 2));
+          shard.submit(limit(first + 3 + 2 * i, Side::SELL, 100 + off, 1, 3));
+        }
+        shard.submit(limit(first, Side::SELL, 100, 2, 2));
+        shard.submit(limit(first + 1, Side::BUY, 100, 2, 3));
+        for (OrderId i = 0; i < 16; ++i)
+        {
+          shard.submit(cancelOf(first + 2 + 2 * i, 2));
+          shard.submit(cancelOf(first + 3 + 2 * i, 3));
+        }
+      });
+
+  const auto until = std::chrono::steady_clock::now() + kAskFor;
+  SnapshotRead read;
+  int taken = 0;
+  while (taken < kAskTimes && std::chrono::steady_clock::now() < until && !::testing::Test::HasFailure())
+  {
+    SCOPED_TRACE("snapshot " + std::to_string(taken));
+    ASSERT_TRUE(venue.client.snapshotRequest());
+    read.readOn(venue.client);
+    ASSERT_TRUE(read.end.has_value()) << "the snapshot has no end";
+    EXPECT_EQ(read.orders, range(1, kOrders));
+    EXPECT_EQ(read.end->openOrders, kOrders);
+    EXPECT_EQ(read.end->positionQtyRaw, 0);
+    EXPECT_EQ(read.end->account, kClient);
+    ++taken;
+  }
+  EXPECT_GT(taken, 0);
+  EXPECT_TRUE(venue.shard().query(countTrades));
+  EXPECT_TRUE(waitFor([&]
+                      { return trades.load() > 0; }))
+      << "nobody traded meanwhile";
+  EXPECT_FALSE(venue.shard().failed());
+}
+
+// The client's own orders keep coming. It counts on from lastSeq, so everything
+// up to that number has to have reached it, and what it has been told is in.
+TEST(SnapshotOfABusyVenue, IsNeverAheadOfTheReports)
+{
+  constexpr uint64_t kAdded = 1500;
+  constexpr uint64_t kUnread = 64;  // far from what its queue takes
+  const JournalDir dir("snapshot_numbers");
+  SbeVenue venue(dir, /*sidecar*/ false, /*ownThreads*/ true);
+  ASSERT_NO_FATAL_FAILURE(venue.open());
+
+  std::atomic<uint64_t> seen{0};
+  OrderId next = 1;
+  const Meanwhile adding(
+      [&]
+      {
+        if (next > kAdded || next > seen.load() + kUnread)
+        {
+          std::this_thread::yield();
+          return;
+        }
+        venue.shard().submit(
+            limit(next, Side::BUY, 99 - 0.01 * static_cast<double>(next % 300), 1, kClient));
+        ++next;
+      });
+
+  const auto until = std::chrono::steady_clock::now() + kAskFor;
+  SnapshotRead read;
+  while (read.accepted.size() < kAdded && std::chrono::steady_clock::now() < until &&
+         !::testing::Test::HasFailure())
+  {
+    ASSERT_TRUE(venue.client.snapshotRequest());
+    read.readOn(venue.client);
+    ASSERT_TRUE(read.end.has_value()) << "the snapshot has no end";
+    EXPECT_LE(read.end->lastSeq, read.lastReport) << "names a report the client has not had";
+    EXPECT_EQ(read.end->openOrders, read.orders.size());
+    EXPECT_EQ(read.orders, range(1, read.orders.size())) << "not a state between two orders";
+    EXPECT_GE(read.orders.size(), read.accepted.size()) << "lacks an order that was reported";
+    seen = read.lastReport;
+  }
+  EXPECT_GT(read.accepted.size(), 0u);
+  EXPECT_EQ(venue.slowConsumers(), 0u);
+}
+
+// An engine whose account is reported on while it is read.
+struct ReportsWhileRead
+{
+  auto snapshotAccount(uint64_t account) const
+  {
+    registry.route(fillOf(account, 2));
+    return engine.snapshotAccount(account);
+  }
+  const SymbolConfig& config() const { return engine.config(); }
+
+  SessionRegistry& registry;
+  MatchingEngine<MatchingBook> engine{journalConfig(), [](const OutboundEvent&) {}};
+};
+
+// ---- who may be asked ----
+
+// The frames one request is answered with.
+template <class Ask>
+Frames answerTo(SessionRegistry& registry, Ask&& ask)
+{
+  Frames sent;
+  const auto writer = registry.attach(
+      kClient, sbeEncoder(),
+      [&sent](const uint8_t* p, size_t n)
+      {
+        sent.emplace_back(p, p + n);
+        return true;
+      },
+      [] {});
+  ask();
+  registry.detach(writer);
+  writer->stop();
+  return sent;
+}
+
+std::vector<uint8_t> snapshotRequest()
+{
+  std::vector<uint8_t> f;
+  SbeOrderEntryCodec::encodeSnapshotRequest(f);
+  return f;
+}
+
+// A report that comes while the engine is read goes out ahead of the snapshot,
+// and the client counts on from it.
+TEST(SnapshotOfABusyVenue, CountsTheReportsThatCameWhileItWasTaken)
+{
+  SessionRegistry registry;
+  const ReportsWhileRead engine{registry};
+  const Frames sent = answerTo(registry, [&]
+                               {
+                                 registry.route(fillOf(kClient, 1));
+                                 venue::detail::sendSbeSnapshot(engine, kClient, registry); });
+  ASSERT_EQ(sent.size(), 3u);
+  EXPECT_EQ(SbeOrderEntryCodec::seqOf(sent[1].data(), sent[1].size()), 2u);
+  const auto end = SbeOrderEntryCodec::decodeSnapshotEnd(sent[2].data(), sent[2].size());
+  ASSERT_TRUE(end.has_value());
+  EXPECT_EQ(end->lastSeq, 2u);
+}
+
+// The number given to the last frame of a replay is that of the report ahead of
+// it in the stream, whatever is reported meanwhile.
+TEST(SnapshotOfABusyVenue, EndsWithTheNumberOfTheReportAheadOfIt)
+{
+  constexpr int kReplays = 300;
+  constexpr uint64_t kUnread = 64;
+  SessionRegistry registry;
+  std::atomic<uint64_t> routed{0};
+  std::atomic<uint64_t> read{0};
+  uint64_t ahead = 0;  // the writer's until it has stopped
+  int ends = 0;
+  int wrong = 0;
+  const auto writer = registry.attach(
+      kClient, sbeEncoder(),
+      [&](const uint8_t* p, size_t n)
+      {
+        if (const auto end = SbeOrderEntryCodec::decodeSnapshotEnd(p, n))
+        {
+          ++ends;
+          wrong += end->lastSeq == ahead ? 0 : 1;
+        }
+        else
+        {
+          ahead = SbeOrderEntryCodec::seqOf(p, n);
+          read = ahead;
+        }
+        return true;
+      },
+      [] {});
+  {
+    const Meanwhile reporting(
+        [&]
+        {
+          if (routed.load() >= read.load() + kUnread)
+          {
+            std::this_thread::yield();
+            return;
+          }
+          registry.route(fillOf(kClient, 1));
+          ++routed;
+        });
+    for (int i = 0; i < kReplays; ++i)
+    {
+      const uint64_t before = read.load();
+      ASSERT_TRUE(waitFor([&]
+                          { return read.load() > before; }));
+      ASSERT_TRUE(registry.enqueueReplay(
+          kClient, Frames{},
+          [](uint64_t lastSeq)
+          {
+            for (int n = 0; n < 20; ++n)
+            {
+              std::this_thread::yield();  // a chance for the others to get in between
+            }
+            SbeOrderEntryCodec::SnapshotEnd end;
+            end.account = kClient;
+            end.lastSeq = lastSeq;
+            std::vector<uint8_t> frame;
+            SbeOrderEntryCodec::encodeSnapshotEnd(end, frame);
+            return frame;
+          }));
+    }
+  }
+  registry.detach(writer);
+  writer->stop();
+  EXPECT_EQ(ends, kReplays);
+  EXPECT_EQ(wrong, 0);
+}
+
+TEST(SnapshotOfAShard, IsTheOneItsEngineWouldGive)
+{
+  InboundCommand stop = limit(6, Side::BUY, 0, 1, kClient);
+  std::get<NewOrder>(stop).type = OrderType::STOP_MARKET;
+  std::get<NewOrder>(stop).triggerPrice = Price::fromDouble(105);
+  SymbolConfig config = journalConfig();
+  config.linearPerp = true;  // so that an account has a position
+  config.baseAsset = 0;
+  config.quoteAsset = 1;
+  config.initialMarginBps = 1000;
+  config.maintenanceMarginBps = 500;
+  std::vector<InboundCommand> commands;
+  for (const uint64_t account : {kClient, uint64_t{2}})
+  {
+    Deposit money;
+    money.accountId = account;
+    money.asset = 1;
+    money.amountRaw = Volume::fromDouble(1'000'000).raw();
+    money.symbol = kJournalSymbol;
+    commands.push_back(InboundCommand{money});
+  }
+  commands.insert(commands.end(),
+                  {limit(1, Side::BUY, 99, 5, kClient), limit(2, Side::SELL, 99, 2, 2),
+                   limit(3, Side::SELL, 104, 1, kClient), limit(4, Side::BUY, 98, 1, kClient),
+                   limit(5, Side::BUY, 97, 1, 2), stop, cancelOf(4, kClient)});
+  const std::vector<uint8_t> request = snapshotRequest();
+
+  const JournalDir dir("snapshot_shard");
+  struct Reports : IEngineEventListener
+  {
+    SessionRegistry registry;
+    void onEngineEvent(const EngineEventMsg& e) override { registry.route(e.event); }
+  } reports;
+  Ledger shardMoney;
+  const auto owned = std::make_unique<SequencedShard<>>(config, dir.base(), MatchingBook{},
+                                                        Journal::Sync::Off, dir.clock());
+  SequencedShard<>& shard = *owned;
+  shard.setOwnThreads(false);
+  shard.engine().setLedger(&shardMoney, 999);
+  shard.subscribeOutbound(&reports);
+  const SessionVerbHandler ofTheShard = makeSbeSessionVerbs(shard);
+  shard.start();
+
+  Perimeter plain({}, config);
+  Ledger plainMoney;
+  plain.engine.setLedger(&plainMoney, 999);
+  const SessionVerbHandler ofTheEngine = makeSbeSessionVerbs(plain.engine);
+
+  // The numbers of an account begin with its first session.
+  answerTo(reports.registry, [] {});
+  answerTo(plain.registry, [] {});
+  for (const InboundCommand& c : commands)
+  {
+    shard.submit(c);
+    plain.submit(c);
+  }
+  shard.flush();
+
+  const Frames expected = answerTo(
+      plain.registry,
+      [&]
+      { EXPECT_TRUE(ofTheEngine(request.data(), request.size(), kClient, plain.registry)); });
+  const Frames got = answerTo(
+      reports.registry,
+      [&]
+      {
+        EXPECT_TRUE(ofTheShard(request.data(), request.size(), kClient, reports.registry));
+        shard.flush();
+      });
+  ASSERT_EQ(expected.size(), 4u) << "two orders, a stop and the end";
+  EXPECT_EQ(got, expected);
+  ASSERT_FALSE(got.empty());
+  const auto end = SbeOrderEntryCodec::decodeSnapshotEnd(got.back().data(), got.back().size());
+  ASSERT_TRUE(end.has_value());
+  EXPECT_EQ(end->positionQtyRaw, Quantity::fromDouble(2).raw());
+  EXPECT_EQ(end->positionEntryRaw, Price::fromDouble(99).raw());
+  EXPECT_GT(end->lastSeq, 0u);
+  shard.stop();
+}
+
+TEST(SnapshotOfAShard, IsNotGivenByOneThatHasStopped)
+{
+  const JournalDir dir("snapshot_stopped");
+  ShardVenue<> venue(dir, VenueSetup{.sessions = {}, .sidecar = false});
+  const SessionVerbHandler verbs = makeSbeSessionVerbs(venue.shard());
+  venue.start();
+  venue.submit(limit(1, Side::BUY, 99, 1, kClient));
+  venue.stop();
+  const std::vector<uint8_t> request = snapshotRequest();
+  const Frames sent = answerTo(
+      venue.registry, [&]
+      { EXPECT_TRUE(verbs(request.data(), request.size(), kClient, venue.registry))
+            << "a session verb all the same, not an order"; });
+  EXPECT_TRUE(sent.empty());
+}
+
+// The connection may be gone by the time its request is read.
+TEST(SnapshotOfAShard, IsConsumedWhenNobodyIsConnected)
+{
+  const JournalDir dir("snapshot_nobody");
+  ShardVenue<> venue(dir, VenueSetup{.sessions = {}, .sidecar = false});
+  MatchingEngine<MatchingBook> alone(journalConfig(), [](const OutboundEvent&) {});
+  venue.start();
+  const std::vector<uint8_t> request = snapshotRequest();
+  const std::pair<const char*, SessionVerbHandler> handlers[] = {
+      {"of a shard", makeSbeSessionVerbs(venue.shard())},
+      {"of an engine", makeSbeSessionVerbs(alone)},
+  };
+  for (const auto& [what, verbs] : handlers)
+  {
+    EXPECT_TRUE(verbs(request.data(), request.size(), kClient, venue.registry))
+        << what << ": a session verb all the same, not an order";
+  }
+}
+
+// The engine of a shard belongs to the thread that matches.
+TEST(SnapshotOfAShard, IsNotToBeHadFromItsEngine)
+{
+  const JournalDir dir("snapshot_engine");
+  ShardVenue<> venue(dir, VenueSetup{.sessions = {}, .sidecar = false});
+  try
+  {
+    makeSbeSessionVerbs(venue.shard().engine());
+    ADD_FAILURE() << "accepted";
+  }
+  catch (const std::logic_error& e)
+  {
+    EXPECT_NE(std::string(e.what()).find("shard"), std::string::npos) << e.what();
+  }
+  MatchingEngine<MatchingBook> alone(journalConfig(), [](const OutboundEvent&) {});
+  EXPECT_NO_THROW(makeSbeSessionVerbs(alone));
+}
+
+// ---- a client that asks faster than it is answered ----
+
+// A connection of one account that keeps the snapshots it gets.
+class Listener
+{
+ public:
+  Listener(SessionRegistry& registry, uint64_t account)
+      : registry_(registry),
+        account_(account),
+        writer_(registry.attach(
+            account, sbeEncoder(),
+            [this](const uint8_t* p, size_t n)
+            {
+              take(p, n);
+              return true;
+            },
+            [] {}))
+  {
+  }
+  ~Listener() { close(); }
+
+  // The orders of every snapshot so far that has its end.
+  std::vector<std::vector<uint64_t>> answers() const
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    return answers_;
+  }
+
+  // The same once everything that is queued has come.
+  std::vector<std::vector<uint64_t>> allAnswers()
+  {
+    EXPECT_FALSE(writer_->dead()) << "given up as a slow client";
+    close();
+    return answers();
+  }
+
+ private:
+  void take(const uint8_t* p, size_t n)
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    if (const auto end = SbeOrderEntryCodec::decodeSnapshotEnd(p, n))
+    {
+      EXPECT_EQ(end->account, account_);
+      EXPECT_EQ(end->openOrders, orders_.size());
+      answers_.push_back(std::move(orders_));
+      orders_.clear();
+    }
+    else if (SbeOrderEntryCodec::seqOf(p, n) == 0)
+    {
+      orders_.push_back(sbe::getU64(p + sbe::kHeaderSize));
+    }
+  }
+  void close()
+  {
+    if (!closed_)
+    {
+      closed_ = true;
+      registry_.detach(writer_);
+      writer_->stop();
+    }
+  }
+
+  SessionRegistry& registry_;
+  uint64_t account_;
+  mutable std::mutex m_;
+  std::vector<uint64_t> orders_;
+  std::vector<std::vector<uint64_t>> answers_;
+  bool closed_{false};
+  std::shared_ptr<SessionWriter> writer_;
+};
+
+using Shard = ShardVenue<>::Shard;
+using Orders = std::vector<uint64_t>;
+using Answers = std::vector<Orders>;
+
+// Keeps the matching thread between two commands until it is let go.
+class Held
+{
+ public:
+  explicit Held(Shard& shard)
+  {
+    EXPECT_TRUE(shard.query(
+        [gate = gate_](const MatchingEngine<MatchingBook>&)
+        {
+          gate->entered = true;
+          gate->released.wait(false);
+        }));
+    EXPECT_TRUE(waitFor([&]
+                        { return gate_->entered.load(); }));
+  }
+  ~Held() { letGo(); }
+  void letGo()
+  {
+    gate_->released = true;
+    gate_->released.notify_all();
+  }
+
+ private:
+  struct Gate
+  {
+    std::atomic<bool> entered{false};
+    std::atomic<bool> released{false};
+  };
+  std::shared_ptr<Gate> gate_{std::make_shared<Gate>()};
+};
+
+class SnapshotRequests : public ::testing::Test
+{
+ public:
+  static constexpr uint64_t kOther = 2;
+
+  static VenueSetup setup()
+  {
+    VenueSetup s;
+    s.sessions = {};
+    s.sidecar = false;
+    s.ownThreads = true;
+    // These are not about a client that does not keep up.
+    s.delivery.queueCapacity = size_t{1} << 20;
+    s.delivery.replayCapacity = size_t{1} << 20;
+    return s;
+  }
+
+  void ask(uint64_t account = kClient)
+  {
+    EXPECT_TRUE(verbs(request.data(), request.size(), account, venue.registry));
+  }
+  void add(OrderId id, uint64_t account = kClient)
+  {
+    EXPECT_GE(venue.shard().submit(
+                  limit(id, Side::BUY, 99 - 0.01 * static_cast<double>(id), 1, account)),
+              0);
+  }
+
+  // Waits until every request so far is answered. The second round is for the
+  // snapshots that the first one asked for.
+  void settle()
+  {
+    for (int round = 0; round < 2; ++round)
+    {
+      const auto ran = std::make_shared<std::atomic<bool>>(false);
+      ASSERT_TRUE(venue.shard().query([ran](const MatchingEngine<MatchingBook>&)
+                                      { *ran = true; }));
+      ASSERT_TRUE(waitFor([&]
+                          { return ran->load(); }));
+    }
+  }
+
+  const JournalDir dir{"snapshot_requests"};
+  ShardVenue<> venue{dir, setup()};
+  const SessionVerbHandler verbs{makeSbeSessionVerbs(venue.shard())};
+  const std::vector<uint8_t> request{snapshotRequest()};
+};
+
+TEST_F(SnapshotRequests, ThatComeWhileOneWaitsGetOneAnswerTogether)
+{
+  venue.start();
+  add(1);
+  Listener client(venue.registry, kClient);
+  {
+    const Held held(venue.shard());
+    for (int i = 0; i < 50; ++i)
+    {
+      ask();
+    }
+    EXPECT_TRUE(client.answers().empty());
+  }
+  ASSERT_NO_FATAL_FAILURE(settle());
+  const Answers answers = client.allAnswers();
+  ASSERT_FALSE(answers.empty());
+  EXPECT_EQ(answers.size(), 2u);
+  EXPECT_EQ(answers.back(), (Orders{1}));
+}
+
+TEST_F(SnapshotRequests, AreAnsweredWithWhatWasThereWhenTheLastOneCame)
+{
+  venue.start();
+  Listener client(venue.registry, kClient);
+  {
+    const Held held(venue.shard());
+    add(1);
+    ask();
+    add(2);
+    ask();
+    add(3);
+    ask();
+  }
+  ASSERT_NO_FATAL_FAILURE(settle());
+  const Answers answers = client.allAnswers();
+  ASSERT_EQ(answers.size(), 2u);
+  EXPECT_GE(answers.front().size(), 1u);
+  EXPECT_EQ(answers.back(), (Orders{1, 2, 3}));
+}
+
+TEST_F(SnapshotRequests, OfOneAccountAreNotThoseOfAnother)
+{
+  venue.start();
+  add(1);
+  add(2, kOther);
+  Listener client(venue.registry, kClient);
+  Listener other(venue.registry, kOther);
+  {
+    const Held held(venue.shard());
+    ask();
+    ask(kOther);
+    ask();
+  }
+  ASSERT_NO_FATAL_FAILURE(settle());
+  EXPECT_EQ(client.allAnswers(), (Answers{{1}, {1}}));
+  EXPECT_EQ(other.allAnswers(), (Answers{{2}}));
+}
+
+TEST_F(SnapshotRequests, AreAnsweredAgainAfterAnAnswer)
+{
+  venue.start();
+  Listener client(venue.registry, kClient);
+  Answers expected;
+  Orders orders;
+  const auto askTimes = [&](int times)
+  {
+    add(orders.size() + 1);
+    orders.push_back(orders.size() + 1);
+    {
+      const Held held(venue.shard());
+      for (int i = 0; i < times; ++i)
+      {
+        ask();
+      }
+    }
+    settle();
+    expected.insert(expected.end(), times > 1 ? 2 : 1, orders);
+  };
+  for (const int times : {1, 1, 3, 1, 2, 2, 1})
+  {
+    ASSERT_NO_FATAL_FAILURE(askTimes(times));
+  }
+  EXPECT_EQ(client.allAnswers(), expected);
+}
+
+// Two threads ask at once while the account's orders come in.
+TEST_F(SnapshotRequests, FromTwoThreadsEndWithTheFinalState)
+{
+  constexpr OrderId kOrders = 400;
+  constexpr int kMost = 500;  // of each thread while the orders come
+  venue.start();
+  Listener client(venue.registry, kClient);
+  std::atomic<bool> allIn{false};
+  std::atomic<size_t> asked{0};
+  std::vector<std::thread> askers;
+  for (int t = 0; t < 2; ++t)
+  {
+    askers.emplace_back(
+        [&]
+        {
+          for (int i = 0; i < kMost && !allIn.load(); ++i)
+          {
+            ask();
+            ++asked;
+          }
+          while (!allIn.load())
+          {
+            std::this_thread::yield();
+          }
+          ask();
+          ++asked;
+        });
+  }
+  for (OrderId id = 1; id <= kOrders; ++id)
+  {
+    add(id);
+  }
+  allIn = true;
+  for (std::thread& t : askers)
+  {
+    t.join();
+  }
+  ASSERT_NO_FATAL_FAILURE(settle());
+  const Answers answers = client.allAnswers();
+  ASSERT_GE(answers.size(), 1u);
+  EXPECT_LE(answers.size(), asked.load());
+  EXPECT_EQ(answers.back(), range(1, kOrders));
+  size_t before = 0;
+  for (const Orders& orders : answers)
+  {
+    EXPECT_GE(orders.size(), before) << "older than the answer ahead of it";
+    before = orders.size();
+  }
+}
+
+TEST_F(SnapshotRequests, OneThatWasRefusedDoesNotSilenceTheAccount)
+{
+  Listener client(venue.registry, kClient);
+  ask();
+  ask();  // the shard takes no queries before it starts
+  venue.start();
+  ask();
+  ASSERT_NO_FATAL_FAILURE(settle());
+  EXPECT_EQ(client.allAnswers(), (Answers{{}}));
+}
+
+TEST_F(SnapshotRequests, AStopDropsTheOnesThatWait)
+{
+  venue.start();
+  Listener client(venue.registry, kClient);
+  std::thread stopping;
+  {
+    const Held held(venue.shard());
+    ask();
+    ask();
+    stopping = std::thread([&]
+                           { venue.stop(); });
+    // The stop has begun when the shard takes no more queries.
+    EXPECT_TRUE(waitFor([&]
+                        { return !venue.shard().query([](const MatchingEngine<MatchingBook>&) {}); }));
+    ask();
+  }
+  stopping.join();
+  EXPECT_EQ(client.allAnswers(), Answers{});
+}
+
+// A shard cannot be started twice, so this one is a list of what it was asked.
+struct ListedQueries
+{
+  using Engine = MatchingEngine<MatchingBook>;
+
+  bool query(std::function<void(const Engine&)> fn)
+  {
+    waiting.push_back(std::move(fn));
+    return true;
+  }
+  void run()
+  {
+    const auto now = std::exchange(waiting, {});
+    for (const auto& fn : now)
+    {
+      fn(engine);
+    }
+  }
+
+  Engine engine{journalConfig(), [](const OutboundEvent&) {}};
+  std::vector<std::function<void(const Engine&)>> waiting;
+};
+
+TEST(SnapshotRequestsOfAShard, TakeItsThreadTwiceAtMost)
+{
+  SessionRegistry registry;
+  ListedQueries shard;
+  const auto requests = std::make_shared<venue::detail::SbeSnapshotRequests>();
+  Listener client(registry, kClient);
+  for (int i = 0; i < 50; ++i)
+  {
+    venue::detail::querySbeSnapshot(shard, kClient, registry, requests);
+  }
+  EXPECT_EQ(shard.waiting.size(), 1u);
+  shard.run();
+  EXPECT_EQ(shard.waiting.size(), 1u);
+  shard.run();
+  EXPECT_EQ(shard.waiting.size(), 0u);
+  EXPECT_EQ(client.allAnswers().size(), 2u);
+}
+
+TEST(SnapshotRequestsOfAShard, ThatAreDroppedDoNotSilenceTheAccount)
+{
+  SessionRegistry registry;
+  ListedQueries shard;
+  const auto requests = std::make_shared<venue::detail::SbeSnapshotRequests>();
+  Listener client(registry, kClient);
+  const auto ask = [&]
+  { venue::detail::querySbeSnapshot(shard, kClient, registry, requests); };
+  for (const int times : {1, 3})
+  {
+    for (int i = 0; i < times; ++i)
+    {
+      ask();
+    }
+    shard.waiting.clear();
+  }
+  // The one a run asks for is dropped too.
+  ask();
+  ask();
+  shard.run();
+  shard.waiting.clear();
+  EXPECT_TRUE(shard.waiting.empty());
+
+  ask();
+  EXPECT_EQ(shard.waiting.size(), 1u);
+  shard.run();
+  EXPECT_TRUE(shard.waiting.empty()) << "answers a request that was dropped";
+  EXPECT_EQ(client.allAnswers().size(), 2u);
 }
 
 }  // namespace

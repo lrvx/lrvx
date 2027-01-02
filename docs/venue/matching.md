@@ -1131,6 +1131,9 @@ the order the command names.
   quoting a book it did not ask for.
 - The refusal happens before any side effect, including resolving the order's
   open last-look holds. A stranger cannot reach the order at all.
+- A new order, quote or ladder on an id from the quoting block of another
+  account is refused with `DuplicateOrderId`, live order there or not
+  ([fix-quoting.md](fix-quoting.md#the-order-id-block)).
 - An id nobody owns stays `UnknownOrder`. Answering "not yours" for an id that
   does not exist would turn every rejection into an existence oracle.
 - `accountId == 0` is the "unbound / trusted transport" sentinel

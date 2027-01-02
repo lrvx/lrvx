@@ -53,6 +53,7 @@ BUILD_TIMEOUT = 900
 TEST_TIMEOUT = 120
 
 CODEC = "venue/include/lrvx-venue/fix_codec.h"
+QUOTE_IDS = "venue/include/lrvx-venue/quote_ids.h"
 FIELD_PARSE = "venue/include/lrvx-venue/fix_field_parse.h"
 SESSION = "venue/include/lrvx-venue/fix_session.h"
 
@@ -349,11 +350,9 @@ MUTATIONS: list[Mutation] = [
         why="account and symbol trade places in the fold -- symbol in the high bits, account "
             "in the low 32 -- which is still injective but not what the block-adjacency "
             "contract promises",
-        file=CODEC,
-        old="""    return static_cast<OrderId>(
-        kMarker + (((accountId << kSymbolBits) | static_cast<uint64_t>(symbol)) * kBlock));""",
-        new="""    return static_cast<OrderId>(
-        kMarker + (((static_cast<uint64_t>(symbol) << kSymbolBits) | accountId) * kBlock));""",
+        file=QUOTE_IDS,
+        old="""      (((accountId << quoteid::kSymbolBits) | static_cast<uint64_t>(symbol)) * quoteid::kBlock));""",
+        new="""      (((static_cast<uint64_t>(symbol) << quoteid::kSymbolBits) | accountId) * quoteid::kBlock));""",
     ),
     Mutation(
         name="account-limit-raised-past-documented-value",
@@ -361,17 +360,17 @@ MUTATIONS: list[Mutation] = [
             "docs/venue/fix-quoting.md states) to 2^27 -- still inside the range the "
             "static_assert allows without wrapping, so nothing overflows, but the documented "
             "bound is now just wrong and nothing pins the literal",
-        file=CODEC,
-        old="  static constexpr uint64_t kQuoteAccountLimit = 1ULL << 24;",
-        new="  static constexpr uint64_t kQuoteAccountLimit = 1ULL << 27;",
+        file=QUOTE_IDS,
+        old="inline constexpr uint64_t kQuoteAccountLimit = 1ULL << 24;",
+        new="inline constexpr uint64_t kQuoteAccountLimit = 1ULL << 27;",
     ),
     Mutation(
         name="block-width-off-by-one-narrower",
         why="the block is one id narrower than 2*kQuoteLadderLevels, so adjacent symbols' "
             "blocks overlap by one leg",
-        file=CODEC,
-        old="    constexpr uint64_t kBlock = 2ULL * kQuoteLadderLevels;",
-        new="    constexpr uint64_t kBlock = 2ULL * kQuoteLadderLevels - 1;",
+        file=QUOTE_IDS,
+        old="inline constexpr uint64_t kBlock = 2ULL * kQuoteLadderLevels;",
+        new="inline constexpr uint64_t kBlock = 2ULL * kQuoteLadderLevels - 1;",
     ),
     Mutation(
         name="out-of-range-account-refusal-removed-on-quotecancel-only",
@@ -484,17 +483,11 @@ MUTATIONS: list[Mutation] = [
             "has, so a Symbol with its top bit set overlaps Account's low bit -- a sanity "
             "check that the boundary values in the acceptance/contract suites actually catch "
             "this rather than a real hole",
-        file=CODEC,
-        old="""    constexpr uint64_t kMarker = 0x51'00000000ULL;  // 'Q'
-    constexpr uint64_t kSymbolBits = 32;
-    static_assert((((kQuoteAccountLimit - 1) << kSymbolBits) | 0xFFFFFFFFULL) <=
-                      (std::numeric_limits<uint64_t>::max() - kMarker) / kBlock,
-                  "the widest pair in range must still fit above the marker without wrapping");""",
-        new="""    constexpr uint64_t kMarker = 0x51'00000000ULL;  // 'Q'
-    constexpr uint64_t kSymbolBits = 31;
-    static_assert((((kQuoteAccountLimit - 1) << kSymbolBits) | 0x7FFFFFFFULL) <=
-                      (std::numeric_limits<uint64_t>::max() - kMarker) / kBlock,
-                  "the widest pair in range must still fit above the marker without wrapping");""",
+        file=QUOTE_IDS,
+        old="""inline constexpr uint64_t kSymbolBits = 32;
+static_assert((((kQuoteAccountLimit - 1) << kSymbolBits) | 0xFFFFFFFFULL) <=""",
+        new="""inline constexpr uint64_t kSymbolBits = 31;
+static_assert((((kQuoteAccountLimit - 1) << kSymbolBits) | 0x7FFFFFFFULL) <=""",
     ),
     Mutation(
         name="adv-clordid-uint64-max-spuriously-refused",
