@@ -14,7 +14,7 @@ Position tracking with configurable aggregation: net, per-side (hedging), or gro
 |------|----------|
 | `NET` | Single position per symbol. BUY adds, SELL deducts. Automatic flip through zero. |
 | `PER_SIDE` | Separate long and short positions. Intent via `reduceOnly`/`closePosition` flags or explicit API. |
-| `GROUPED` | Each order creates an individual position. Contingent orders (TP/SL/OCO) grouped by `orderTag`. |
+| `GROUPED` | Each order creates an individual position. Positions opened with the same `orderTag` form one group. |
 
 ## Explicit Intent API
 
