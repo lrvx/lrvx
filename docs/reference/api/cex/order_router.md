@@ -39,15 +39,15 @@ Smart order routing across multiple exchanges.
 enum class RoutingStrategy : uint8_t {
   BestPrice,      // Route to exchange with best price
   LowestLatency,  // Route to exchange with lowest latency
-  LargestSize,    // Route to exchange with most liquidity
+  LargestSize,    // Route to exchange with largest size at its own best price
   RoundRobin      // Cycle through available exchanges
   // No Explicit strategy: route() carries no per-order exchange. To target a
   // specific venue use routeTo(), which is the explicit API.
 };
 
 enum class FailoverPolicy : uint8_t {
-  Reject,         // Reject if target unavailable
-  FailoverToBest  // Failover to best available
+  Reject,         // One exchange is asked, and its refusal is the answer
+  FailoverToBest  // The strategy picks again among the exchanges not asked yet
   // No Notify policy: there is no callback member to notify through.
 };
 
@@ -112,6 +112,10 @@ public:
 
 ## Routing Strategies
 
+Every strategy picks among the enabled exchanges only. With the best one disabled, the order goes to the next best
+by the same rule, under either failover policy. An exchange that the strategy knows nothing about (no quote, a stale
+book, no latency sample) is picked only when no other is left, the lowest index first.
+
 ### BestPrice
 
 Routes to the exchange with the best price for the order:
@@ -138,6 +142,19 @@ router.setRoutingStrategy(RoutingStrategy::LowestLatency);
 router.route(symbol, Side::BUY, price, quantity, orderId);
 ```
 
+### LargestSize
+
+Routes to the exchange with the largest size at its own best price: the best ask for a BUY, the best bid for a SELL.
+The prices of the exchanges are not compared, so the order may go where the price is worse.
+
+Requires `setCompositeBook()` to be called.
+
+```cpp
+router.setCompositeBook(&matrix);
+router.setRoutingStrategy(RoutingStrategy::LargestSize);
+router.route(symbol, Side::BUY, price, quantity, orderId);
+```
+
 ### RoundRobin
 
 Cycles through available exchanges in sequence.
@@ -159,14 +176,15 @@ router.routeTo(exchangeId, symbol, side, price, quantity, orderId);
 
 ### Reject (Default)
 
-Returns `RoutingError::NoExecutor` or `RoutingError::ExchangeDisabled` if the target exchange is unavailable, and
-`RoutingError::NotSent` if its executor could not send the order.
+One exchange is asked. `route()` returns `RoutingError::NotSent` if its executor could not send the order, and
+`RoutingError::NoExecutor` if no exchange is enabled. `RoutingError::ExchangeDisabled` is the answer of `routeTo()` for
+a disabled exchange; `route()` gives it only when the exchange is disabled at the moment it is picked.
 
 ### FailoverToBest
 
-If the target exchange is unavailable, routes to the best available exchange. If its executor could not send the
-order, for example because a FIX session is down, the other enabled exchanges are tried in index order, each once.
-`NotSent` means that none of them sent it.
+If the executor of the picked exchange could not send the order, for example because a FIX session is down, the
+strategy picks again among the exchanges not asked yet: the next best price for `BestPrice`, the next in turn for
+`RoundRobin`. Each enabled exchange is asked once at most. `NotSent` means that none of them sent it.
 
 A refusal of one executor is not the end of the order. `RateLimitedExecutor` calls its `onReject` when its budget is
 spent, and the router may then send the same order to another exchange. Do not mark the order as rejected in that
@@ -174,11 +192,10 @@ callback: what became of it is in the answer of `route()`.
 
 ```cpp
 router.setFailoverPolicy(FailoverPolicy::FailoverToBest);
-router.setEnabled(0, false);  // Disable exchange 0
 
 ExchangeId routedTo;
 auto err = router.route(symbol, side, price, quantity, orderId, &routedTo);
-// err == Success, routedTo is next best exchange
+// err == Success, routedTo is the best exchange that took the order
 ```
 
 ## Usage
@@ -234,7 +251,7 @@ All routing methods return `RoutingError`:
 | Error | Description |
 |-------|-------------|
 | `Success` | Order successfully routed |
-| `NoExecutor` | No executor registered for selected exchange |
+| `NoExecutor` | No exchange is enabled, or the one given to `routeTo()` has no executor |
 | `ExchangeDisabled` | Exchange is disabled via `setEnabled(false)` |
 | `NotSent` | The executor could not send the order, or the cancel. A cancel that was not sent leaves the order working |
 
@@ -242,13 +259,13 @@ All routing methods return `RoutingError`:
 
 | Operation | Complexity |
 |-----------|------------|
-| route() with BestPrice | O(MaxExchanges) |
+| route() with BestPrice or LargestSize | O(MaxExchanges) |
 | route() with LowestLatency | O(MaxExchanges) |
 | route() with RoundRobin | O(MaxExchanges) worst case |
 | routeTo() | O(1) |
 | selectExchange() | O(MaxExchanges) |
 
-No allocations in any routing path.
+With `FailoverToBest` every refusal adds one more pick. No allocations in any routing path.
 
 ## Thread Safety
 

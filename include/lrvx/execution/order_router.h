@@ -18,6 +18,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <limits>
 
 namespace lrvx
 {
@@ -26,7 +27,7 @@ enum class RoutingStrategy : uint8_t
 {
   BestPrice,      // Route to exchange with best price
   LowestLatency,  // Route to exchange with lowest latency
-  LargestSize,    // Route to exchange with largest size at best price
+  LargestSize,    // Route to exchange with largest size at its own best price
   RoundRobin      // Round-robin across enabled exchanges
   // (No "Explicit" strategy: route() carries no per-order exchange. To target a
   //  specific venue use routeTo(exchange, ...), which is the explicit API.)
@@ -34,8 +35,8 @@ enum class RoutingStrategy : uint8_t
 
 enum class FailoverPolicy : uint8_t
 {
-  Reject,         // Reject order if target exchange unavailable
-  FailoverToBest  // Failover to best available exchange
+  Reject,         // One exchange is asked, and its refusal is the answer
+  FailoverToBest  // The strategy picks again among the exchanges not asked yet
   // (No "Notify" policy: there is no callback member to notify through. A
   //  caller that wants notify-and-wait builds it around Reject.)
 };
@@ -92,61 +93,34 @@ class OrderRouter : public ISubsystem
                      OrderId orderId,
                      ExchangeId* outExchange = nullptr)
   {
-    ExchangeId target = selectExchange(symbol, side);
-
-    if (target == InvalidExchangeId || target >= MaxExchanges || !executor(target))
+    const bool isFailover =
+        _failoverPolicy.load(std::memory_order_relaxed) == FailoverPolicy::FailoverToBest;
+    Asked asked{};
+    RoutingError answer = RoutingError::NoExecutor;
+    for (ExchangeId target = select(symbol, side, asked); target != InvalidExchangeId;
+         target = select(symbol, side, asked))
     {
-      if (_failoverPolicy.load(std::memory_order_relaxed) == FailoverPolicy::FailoverToBest)
+      const RoutingError err = routeTo(target, symbol, side, price, quantity, orderId);
+      if (err == RoutingError::Success)
       {
-        target = findAnyEnabled();
-        if (target == InvalidExchangeId)
+        if (outExchange)
         {
-          return RoutingError::NoExecutor;
+          *outExchange = target;
         }
+        return err;
       }
-      else
+      // An exchange switched off after it was picked does not hide a refusal.
+      if (answer != RoutingError::NotSent)
       {
-        return RoutingError::NoExecutor;
+        answer = err;
       }
-    }
-
-    if (!_enabled[target].load(std::memory_order_acquire))
-    {
-      return RoutingError::ExchangeDisabled;
-    }
-
-    // Re-read after the enabled check rather than reusing the earlier probe:
-    // the pointer is what the call below dereferences.
-    auto* targetExecutor = executor(target);
-    if (!targetExecutor)
-    {
-      return RoutingError::NoExecutor;
-    }
-
-    bool sent = targetExecutor->submit(symbol, side, price, quantity, orderId);
-    if (!sent && _failoverPolicy.load(std::memory_order_relaxed) == FailoverPolicy::FailoverToBest)
-    {
-      const ExchangeId refused = target;
-      for (size_t ex = 0; ex < MaxExchanges && !sent; ++ex)
+      if (!isFailover)
       {
-        auto* next = executor(static_cast<ExchangeId>(ex));
-        if (ex != refused && next && _enabled[ex].load(std::memory_order_acquire))
-        {
-          target = static_cast<ExchangeId>(ex);
-          sent = next->submit(symbol, side, price, quantity, orderId);
-        }
+        break;
       }
+      asked[target] = true;
     }
-    if (!sent)
-    {
-      return RoutingError::NotSent;
-    }
-
-    if (outExchange)
-    {
-      *outExchange = target;
-    }
-    return RoutingError::Success;
+    return answer;
   }
 
   RoutingError routeTo(ExchangeId exchange,
@@ -191,19 +165,7 @@ class OrderRouter : public ISubsystem
 
   ExchangeId selectExchange(SymbolId symbol, Side side) const
   {
-    switch (_strategy.load(std::memory_order_relaxed))
-    {
-      case RoutingStrategy::BestPrice:
-        return selectByBestPrice(symbol, side);
-      case RoutingStrategy::LowestLatency:
-        return selectByLowestLatency();
-      case RoutingStrategy::LargestSize:
-        return selectByLargestSize(symbol, side);
-      case RoutingStrategy::RoundRobin:
-        return selectRoundRobin();
-      default:
-        return findAnyEnabled();
-    }
+    return select(symbol, side, Asked{});
   }
 
   size_t enabledCount() const
@@ -225,42 +187,89 @@ class OrderRouter : public ISubsystem
     return _executors[exchange].load(std::memory_order_acquire);
   }
 
-  ExchangeId selectByBestPrice(SymbolId symbol, Side side) const
+  // The exchanges that one route() has asked already.
+  using Asked = std::array<bool, MaxExchanges>;
+
+  bool isOpen(size_t ex, const Asked& asked) const
+  {
+    return !asked[ex] && _enabled[ex].load(std::memory_order_acquire);
+  }
+
+  ExchangeId select(SymbolId symbol, Side side, const Asked& asked) const
+  {
+    ExchangeId best = InvalidExchangeId;
+    switch (_strategy.load(std::memory_order_relaxed))
+    {
+      case RoutingStrategy::BestPrice:
+        best = selectByBestPrice(symbol, side, asked);
+        break;
+      case RoutingStrategy::LowestLatency:
+        best = selectByLowestLatency(asked);
+        break;
+      case RoutingStrategy::LargestSize:
+        best = selectByLargestSize(symbol, side, asked);
+        break;
+      case RoutingStrategy::RoundRobin:
+        best = selectRoundRobin(asked);
+        break;
+    }
+    return best != InvalidExchangeId ? best : findAnyOpen(asked);
+  }
+
+  // What the exchange offers to an order of this side.
+  static auto quoteFor(const CompositeBookMatrix<MaxExchanges>& book, SymbolId symbol, Side side, size_t ex)
+  {
+    const auto exchange = static_cast<ExchangeId>(ex);
+    return side == Side::BUY ? book.askForExchange(symbol, exchange) : book.bidForExchange(symbol, exchange);
+  }
+
+  ExchangeId selectByBestPrice(SymbolId symbol, Side side, const Asked& asked) const
   {
     auto* book = _book.load(std::memory_order_acquire);
     if (!book)
     {
-      return findAnyEnabled();
+      return InvalidExchangeId;
     }
 
-    if (side == Side::BUY)
+    // The best of all exchanges, when it can take the order, needs no search.
+    const auto top = side == Side::BUY ? book->bestAsk(symbol) : book->bestBid(symbol);
+    if (top.valid && isOpen(top.exchange, asked))
     {
-      // For buy, we want the lowest ask price
-      auto ask = book->bestAsk(symbol);
-      if (ask.valid && ask.exchange < MaxExchanges && _enabled[ask.exchange].load(std::memory_order_acquire))
-      {
-        return ask.exchange;
-      }
+      return top.exchange;
     }
-    else
+
+    ExchangeId best = InvalidExchangeId;
+    int64_t bestPrice = 0;
+
+    for (size_t ex = 0; ex < MaxExchanges; ++ex)
     {
-      // For sell, we want the highest bid price
-      auto bid = book->bestBid(symbol);
-      if (bid.valid && bid.exchange < MaxExchanges && _enabled[bid.exchange].load(std::memory_order_acquire))
+      if (!isOpen(ex, asked))
       {
-        return bid.exchange;
+        continue;
+      }
+
+      const auto quote = quoteFor(*book, symbol, side, ex);
+      if (!quote.valid)
+      {
+        continue;
+      }
+      const bool isBetter = side == Side::BUY ? quote.priceRaw < bestPrice : quote.priceRaw > bestPrice;
+      if (best == InvalidExchangeId || isBetter)
+      {
+        bestPrice = quote.priceRaw;
+        best = static_cast<ExchangeId>(ex);
       }
     }
 
-    return findAnyEnabled();
+    return best;
   }
 
-  ExchangeId selectByLowestLatency() const
+  ExchangeId selectByLowestLatency(const Asked& asked) const
   {
     auto* clockSync = _clockSync.load(std::memory_order_acquire);
     if (!clockSync)
     {
-      return findAnyEnabled();
+      return InvalidExchangeId;
     }
 
     ExchangeId best = InvalidExchangeId;
@@ -268,7 +277,7 @@ class OrderRouter : public ISubsystem
 
     for (size_t ex = 0; ex < MaxExchanges; ++ex)
     {
-      if (!_enabled[ex].load(std::memory_order_acquire))
+      if (!isOpen(ex, asked))
       {
         continue;
       }
@@ -281,15 +290,15 @@ class OrderRouter : public ISubsystem
       }
     }
 
-    return best != InvalidExchangeId ? best : findAnyEnabled();
+    return best;
   }
 
-  ExchangeId selectByLargestSize(SymbolId symbol, Side side) const
+  ExchangeId selectByLargestSize(SymbolId symbol, Side side, const Asked& asked) const
   {
     auto* book = _book.load(std::memory_order_acquire);
     if (!book)
     {
-      return findAnyEnabled();
+      return InvalidExchangeId;
     }
 
     ExchangeId best = InvalidExchangeId;
@@ -297,40 +306,23 @@ class OrderRouter : public ISubsystem
 
     for (size_t ex = 0; ex < MaxExchanges; ++ex)
     {
-      if (!_enabled[ex].load(std::memory_order_acquire))
+      if (!isOpen(ex, asked))
       {
         continue;
       }
 
-      int64_t size = 0;
-      if (side == Side::BUY)
+      const auto quote = quoteFor(*book, symbol, side, ex);
+      if (quote.valid && quote.qtyRaw > bestSize)
       {
-        auto ask = book->askForExchange(symbol, static_cast<ExchangeId>(ex));
-        if (ask.valid)
-        {
-          size = ask.qtyRaw;
-        }
-      }
-      else
-      {
-        auto bid = book->bidForExchange(symbol, static_cast<ExchangeId>(ex));
-        if (bid.valid)
-        {
-          size = bid.qtyRaw;
-        }
-      }
-
-      if (size > bestSize)
-      {
-        bestSize = size;
+        bestSize = quote.qtyRaw;
         best = static_cast<ExchangeId>(ex);
       }
     }
 
-    return best != InvalidExchangeId ? best : findAnyEnabled();
+    return best;
   }
 
-  ExchangeId selectRoundRobin() const
+  ExchangeId selectRoundRobin(const Asked& asked) const
   {
     // One fetch_add per probe: two routing threads each get their own slot
     // instead of read-modify-writing a plain counter, and neither can hand
@@ -338,7 +330,7 @@ class OrderRouter : public ISubsystem
     for (size_t i = 0; i < MaxExchanges; ++i)
     {
       const size_t idx = _rrIndex.fetch_add(1, std::memory_order_relaxed) % MaxExchanges;
-      if (_enabled[idx].load(std::memory_order_acquire))
+      if (isOpen(idx, asked))
       {
         return static_cast<ExchangeId>(idx);
       }
@@ -346,11 +338,11 @@ class OrderRouter : public ISubsystem
     return InvalidExchangeId;
   }
 
-  ExchangeId findAnyEnabled() const
+  ExchangeId findAnyOpen(const Asked& asked) const
   {
     for (size_t ex = 0; ex < MaxExchanges; ++ex)
     {
-      if (_enabled[ex].load(std::memory_order_acquire))
+      if (isOpen(ex, asked))
       {
         return static_cast<ExchangeId>(ex);
       }
