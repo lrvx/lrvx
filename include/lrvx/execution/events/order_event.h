@@ -125,6 +125,13 @@ struct OrderEvent
   Price fillPrice{};
   Price newTrailingPrice{};
 
+  // For fills of a spot pair on a live venue: what the venue has kept of the
+  // coin itself as its fee, negative for a rebate paid in the coin. fillQty is
+  // the size of the trade and does not count it. The live runner takes it off
+  // the position of the strategy that owns the order. Zero where the fee is
+  // paid in another currency, or is not known.
+  Quantity baseFee{0};
+
   // For PARTIALLY_FILLED / FILLED: true if the order rested in the
   // book and was consumed by an aggressive opposite trade (maker);
   // false if the order arrived marketable and crossed the book

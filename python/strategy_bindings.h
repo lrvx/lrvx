@@ -1853,9 +1853,10 @@ class PyRunner
   void on_order_event(uint64_t order_id, uint32_t symbol, const std::string& side,
                       const std::string& status, const std::string& order_type, double fill_qty,
                       double fill_price, int64_t ts_ns, const std::string& reject_reason,
-                      bool is_maker)
+                      bool is_maker, double base_fee)
   {
-    requireFinite("Runner.on_order_event", {{"fill_qty", fill_qty}, {"fill_price", fill_price}});
+    requireFinite("Runner.on_order_event",
+                  {{"fill_qty", fill_qty}, {"fill_price", fill_price}, {"base_fee", base_fee}});
     OrderEvent event;
     event.order.id = order_id;
     event.order.symbol = symbol;
@@ -1876,10 +1877,16 @@ class PyRunner
     event.exchangeTsNs = UnixNanos{ts_ns};
     event.rejectReason = reject_reason;
     event.isMaker = is_maker;
+    event.baseFee = Quantity::fromDouble(base_fee);
     if (event.status == OrderEventStatus::FILLED ||
         event.status == OrderEventStatus::PARTIALLY_FILLED)
     {
       event.timestamps.lastFillAtNs = UnixNanos{ts_ns};
+    }
+    else if (base_fee != 0.0)
+    {
+      throw py::value_error("Runner.on_order_event: base_fee is the fee of a fill, and " + status +
+                            " is none");
     }
     try
     {
@@ -4001,9 +4008,9 @@ inline void bindStrategy(py::module_& m)
            "snapshots and tops; a live runner has no delta entry, so deltas reach the simulator "
            "only. Returns a dict: events, trades, books, book_deltas_not_delivered, "
            "skipped_option_quotes, skipped_pool_states.")
-      .def("on_order_event", [](PyRunner& r, uint64_t order_id, py::object sym, const std::string& side, const std::string& status, const std::string& order_type, double fill_qty, double fill_price, int64_t ts_ns, const std::string& reject_reason, bool is_maker)
+      .def("on_order_event", [](PyRunner& r, uint64_t order_id, py::object sym, const std::string& side, const std::string& status, const std::string& order_type, double fill_qty, double fill_price, int64_t ts_ns, const std::string& reject_reason, bool is_maker, double base_fee)
            { r.on_order_event(order_id, symId(sym, r.registry()), side, status, order_type, fill_qty,
-                              fill_price, ts_ns, reject_reason, is_maker); }, py::arg("order_id"), py::arg("symbol"), py::arg("side"), py::arg("status"), py::arg("order_type") = "limit", py::arg("fill_qty") = 0.0, py::arg("fill_price") = 0.0, py::arg("ts_ns") = 0, py::arg("reject_reason") = "", py::arg("is_maker") = false,
+                              fill_price, ts_ns, reject_reason, is_maker, base_fee); }, py::arg("order_id"), py::arg("symbol"), py::arg("side"), py::arg("status"), py::arg("order_type") = "limit", py::arg("fill_qty") = 0.0, py::arg("fill_price") = 0.0, py::arg("ts_ns") = 0, py::arg("reject_reason") = "", py::arg("is_maker") = false, py::arg("base_fee") = 0.0,
            "Report one order event a venue sent (a broker's order update or fill) to the "
            "strategy that issued the order, through the callbacks a backtest uses: "
            "PARTIALLY_FILLED and FILLED reach Strategy.on_fill(ctx, event) and only on_fill, "
@@ -4012,13 +4019,19 @@ inline void bindStrategy(py::module_& m)
            "strategy that issued the order, before on_fill runs, so ctx.position inside on_fill "
            "counts it. side is 'buy' or 'sell'; status and order_type are the names "
            "OrderEventData carries ('ACCEPTED', 'CANCELED', 'limit', ...); fill_qty and "
-           "fill_price are this fill's own, not the order's running totals. An order id no "
+           "fill_price are this fill's own, not the order's running totals. base_fee is for a "
+           "spot exchange that takes its fee out of the coins bought: how much of the coin it has "
+           "kept of this fill, negative for a rebate. The position changes by fill_qty less "
+           "base_fee, on_fill still says fill_qty, and the entry price and the realized PnL do "
+           "not count the fee. Leave it 0 when the fee is paid in any other currency. "
+           "An order id no "
            "attached strategy issued goes to every strategy subscribed to the symbol and counts "
            "in no position. On a synchronous runner the callbacks run on the calling thread. On "
            "a threaded runner the event is queued and the callbacks run on the strategy's "
            "order-event consumer thread, after every trade, book and bar published before the "
            "report has been handed to that strategy; before start() and after stop() they run "
-           "on the calling thread. ValueError for an unknown side, status or order type.")
+           "on the calling thread. ValueError for an unknown side, status or order type, and for "
+           "a base_fee with a status that is not a fill.")
       .def("seed_position", [](PyRunner& r, PyStrategyBase* strategy, py::object sym, double position, double avg_entry_price)
            { r.seed_position(strategy, symId(sym, r.registry()), position, avg_entry_price); }, py::arg("strategy"), py::arg("symbol"), py::arg("position"), py::arg("avg_entry_price") = 0.0,
            "Set what `strategy` holds in `symbol` before any fill is reported: the position an "

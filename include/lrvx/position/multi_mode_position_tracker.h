@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -161,6 +162,59 @@ class MultiModePositionTracker : public IPositionManager
     order.price = avgEntry;
     order.quantity = Quantity::fromRaw(std::abs(position.raw()));
     applyFillInternal(order, order.quantity, precomputeFill(order, order.quantity));
+  }
+
+  // What is held changes by `change` with no trade: a venue keeps its fee in the
+  // coin itself, or pays a rebate in it. The realized PnL stays, and what is
+  // left keeps its entry prices. `price` is the entry of what is held on the
+  // other side, or from nothing. For the NET mode.
+  void changeWithoutTrade(SymbolId symbol, Quantity change, Price price)
+  {
+    if (_mode != PositionAggregationMode::NET)
+    {
+      throw std::logic_error("changeWithoutTrade: the position has no single side to change");
+    }
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (change.isZero())
+    {
+      return;
+    }
+    if (_published)
+    {
+      _published->expire(symbol);
+    }
+    auto& s = (*_netStates)[symbol];
+    // Less than 1e-8 of an average price, counted for the size there was.
+    s.averageRest = 0;
+    int64_t left = change.raw();
+    if (!s.lots.empty() && (s.cachedNetQty > 0) == (left > 0))
+    {
+      Quantity& last = s.lots.back().quantity;
+      last = Quantity::fromRaw(checkedAddI64(last.raw(), left));
+      left = 0;
+    }
+    // The last lot is the one of the fill that the fee is for.
+    while (left != 0 && !s.lots.empty())
+    {
+      const int64_t last = s.lots.back().quantity.raw();
+      if (std::abs(last) > std::abs(left))
+      {
+        s.lots.back().quantity = Quantity::fromRaw(last + left);
+        left = 0;
+        break;
+      }
+      left += last;
+      s.lots.pop_back();
+    }
+    if (left != 0)
+    {
+      addLot(s.lots, s.averageRest, Quantity::fromRaw(left), price);
+    }
+    s.cachedNetQty = checkedAddI64(s.cachedNetQty, change.raw());
+    if (_onChange)
+    {
+      _onChange(symbol, snapshotUnlocked(symbol));
+    }
   }
 
   PositionAggregationMode mode() const { return _mode; }
