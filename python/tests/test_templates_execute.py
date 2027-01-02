@@ -20,7 +20,9 @@ These tests execute the scaffold the way a user does.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -43,6 +45,13 @@ try:
     _HAVE_EXT = True
 except Exception:  # pragma: no cover - depends on the local build
     _HAVE_EXT = False
+
+try:
+    from pydantic import BaseModel, Field, field_validator  # noqa: F401
+
+    _HAVE_PYDANTIC = True
+except ImportError:
+    _HAVE_PYDANTIC = False
 
 
 def _trade_count(stdout: str) -> int:
@@ -346,6 +355,164 @@ mod.main()
             )
             self.assertIn("BROKER_AEXIT_DONE", full_out)
             self.assertGreaterEqual(full_out.count("shutdown signal received"), 2)
+
+
+@unittest.skipUnless(_HAVE_EXT, "needs the compiled lrvx extension")
+class LiveTemplateSendsOnlyWithLrvxLive(unittest.TestCase):
+    """config.toml alone must not be able to turn order sending on."""
+
+    # CI has no pydantic. This covers what config.py uses, without validation.
+    _PYDANTIC_STUB = """
+class Field:
+    def __init__(self, default_factory):
+        self.default_factory = default_factory
+
+def field_validator(*names):
+    return lambda method: method
+
+class BaseModel:
+    def __init__(self, **data):
+        for name in type(self).__annotations__:
+            value = getattr(type(self), name)
+            if isinstance(value, Field):
+                value = value.default_factory()
+            setattr(self, name, data.get(name, value))
+"""
+
+    _LOAD = """
+import json
+import logging
+import sys
+
+records = []
+handler = logging.Handler()
+handler.emit = records.append
+logging.getLogger().addHandler(handler)
+
+from config import load_config
+
+out = {}
+for path in sys.argv[1:]:
+    records.clear()
+    dry_run = load_config(path).dry_run
+    out[path] = [dry_run, [[r.levelname, r.getMessage()] for r in records]]
+print(json.dumps(out))
+"""
+
+    _RUN = """
+import asyncio
+import signal
+
+import lrvx
+import lrvx.ccxt
+
+class FakeBroker:
+    def __init__(self, **kwargs):
+        self.registry = lrvx.SymbolRegistry()
+        self.sent = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    async def add_symbol(self, sym):
+        self.symbol = self.registry.add_symbol("fake", sym, 0.01)
+        return self.symbol
+
+    def add_strategy(self, strat):
+        self.strat = strat
+
+    def on_signal(self, sig):
+        self.sent += 1
+
+    async def run(self, **kwargs):
+        runner = lrvx.Runner(self.registry, on_signal=self.on_signal)
+        runner.add_strategy(self.strat)
+        runner.start()
+        for i in range(40):
+            runner.on_trade(self.symbol, 100.0 + i, 1.0, True, (i + 1) * 1_000_000_000)
+        runner.stop()
+        print(f"ORDERS_SENT={self.sent}", flush=True)
+        signal.raise_signal(signal.SIGINT)
+        await asyncio.Future()
+
+lrvx.ccxt.CcxtBroker = FakeBroker
+
+import main
+main.main()
+"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.proj = _scaffold(tmp.name, "livebot", template="live")
+        if not _HAVE_PYDANTIC:
+            (cls.proj / "pydantic.py").write_text(cls._PYDANTIC_STUB)
+
+    def _python(self, code: str, *args: str,
+                live: str | None) -> subprocess.CompletedProcess:
+        env = _subprocess_env()
+        env.pop("LIVEBOT_CONFIG", None)
+        env.pop("LRVX_LIVE", None)
+        if live is not None:
+            env["LRVX_LIVE"] = live
+        return subprocess.run([sys.executable, "-c", code, *args], cwd=self.proj,
+                              env=env, capture_output=True, text=True, timeout=60)
+
+    def _load(self, live: str | None) -> dict:
+        (self.proj / "false.toml").write_text("dry_run = false\n")
+        (self.proj / "true.toml").write_text("dry_run = true\n")
+        (self.proj / "absent.toml").write_text("order_qty = 0.5\n")
+        r = self._python(self._LOAD, "false.toml", "true.toml", "absent.toml",
+                         live=live)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_without_lrvx_live_the_config_is_dry_run(self) -> None:
+        for live in (None, "0", "", "true", "yes", "1 "):
+            with self.subTest(LRVX_LIVE=live):
+                loaded = self._load(live)
+                dry_run, records = loaded["false.toml"]
+                self.assertIs(dry_run, True)
+                self.assertEqual([level for level, _ in records], ["WARNING"])
+                self.assertIn("LRVX_LIVE=1", records[0][1])
+                self.assertEqual(loaded["true.toml"], [True, []])
+                self.assertEqual(loaded["absent.toml"], [True, []])
+
+    def test_lrvx_live_turns_dry_run_off(self) -> None:
+        for path, got in self._load("1").items():
+            with self.subTest(path=path):
+                self.assertEqual(got, [False, []])
+
+    @unittest.skipUnless(_HAVE_PYDANTIC, "the stub does not validate")
+    def test_invalid_config_exits_with_code_2(self) -> None:
+        (self.proj / "bad.toml").write_text("dry_run = false\norder_qty = 0\n")
+        for live in (None, "1"):
+            with self.subTest(LRVX_LIVE=live):
+                r = self._python(self._LOAD, "bad.toml", live=live)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("config validation failed", r.stderr)
+
+    def test_project_sends_orders_only_with_lrvx_live(self) -> None:
+        text = (self.proj / "config.toml.example").read_text(encoding="utf-8")
+        for key in ("dry_run", "sandbox"):
+            text, n = re.subn(rf"(?m)^({key}\s*=\s*)true\b", r"\1false", text)
+            self.assertEqual(n, 1, f"no `{key} = true` in config.toml.example")
+        (self.proj / "config.toml").write_text(text, encoding="utf-8")
+
+        r = self._python(self._RUN, live=None)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ORDERS_SENT=0\n", r.stdout)
+        self.assertIn("dry-run mode", r.stdout)
+        self.assertIn("[dry] would buy", r.stdout)
+
+        r = self._python(self._RUN, live="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"ORDERS_SENT=[1-9]")
+        self.assertNotIn("dry-run", r.stdout)
 
 
 if __name__ == "__main__":

@@ -4,12 +4,13 @@ Loads ``config.toml`` (or the path set via ``__PROJECT_PREFIX___CONFIG``)
 into a typed ``LiveConfig`` model. Validation errors fail fast at
 startup rather than midway through a live session.
 
-The ``dry_run`` and ``sandbox`` defaults are intentionally
-conservative — flip both off only after you have verified the
-strategy works on testnet keys.
+Orders are sent only with ``LRVX_LIVE=1`` in the environment; without it
+``dry_run`` is true whatever the file says. ``sandbox`` is on by default:
+turn it off only after you have verified the strategy on testnet keys.
 """
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from pathlib import Path
@@ -21,6 +22,9 @@ except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore[no-redef]
 
 from pydantic import BaseModel, Field, field_validator
+
+
+logger = logging.getLogger(__name__)
 
 
 class LiveConfig(BaseModel):
@@ -91,12 +95,19 @@ def load_config(path: str | Path | None = None) -> LiveConfig:
     with p.open("rb") as f:
         data = tomllib.load(f)
 
-    # Honor LRVX_LIVE env var as a global override on dry_run.
-    if os.environ.get("LRVX_LIVE", "0") == "1":
+    # Only LRVX_LIVE=1 sends orders; without it the file cannot either.
+    live = os.environ.get("LRVX_LIVE") == "1"
+    if live:
         data["dry_run"] = False
 
     try:
-        return LiveConfig(**data)
+        config = LiveConfig(**data)
     except Exception as e:
         print(f"config validation failed:\n{e}", file=sys.stderr)
         sys.exit(2)
+
+    if not live and not config.dry_run:
+        logger.warning("dry_run = false in %s has no effect without "
+                       "LRVX_LIVE=1: orders will be logged, not placed", p)
+        config.dry_run = True
+    return config
