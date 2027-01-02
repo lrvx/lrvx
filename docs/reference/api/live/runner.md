@@ -97,6 +97,8 @@ An exception from a strategy's `start()` leaves the host running, with that stra
 
 Report what the venue says about an order with `onOrderEvent()` (`reportOrderEvent()` of `LiveEngine`). An order id is `(subscriber id << 32) + n`, so the event goes to the strategy that issued the order. That strategy's position counts the fill before the strategy hears of it. The second leg of an OCO belongs to the strategy of the first leg, also when its fill arrives after the strategy cancelled the pair. An order that no attached strategy issued, such as one placed by hand, is heard by every strategy and counted by no position.
 
+A spot venue may take its fee out of the coin bought. The event of such a fill has it in `baseFee`, and the position changes by `fillQty` less `baseFee`. What is left after a sale and is less than one step of the symbol counts as 0. The step is the one the venue has reported, or else the `lotSize` of the registry; where neither is known, the rest stays. The position after an order does not depend on how many fills the order had. A rebate in the coin (`baseFee` below 0) is added, but not by the sale that closes the position: that leaves 0, and the rebate stays in the account only. An event that brings nothing but a fee (`isFeeAlone()`) changes the position, and `onOrderEvent()` of the strategy is not called for it.
+
 A reported status alone does not take the order off the host's record. Call `orderClosed()` for that.
 
 ### Refused orders

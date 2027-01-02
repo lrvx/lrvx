@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from random import Random
 
 import pytest
 
@@ -17,6 +18,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 import lrvx  # noqa: E402
 import lrvx.ccxt  # noqa: E402
+from lrvx.ccxt import _CoinFees  # noqa: E402
 from support.fake_ccxt import InsufficientFunds, RequestTimeout  # noqa: E402
 from test_ccxt_contract_sizes import market  # noqa: E402
 from test_ccxt_initial_position import PERP, Account  # noqa: E402
@@ -471,6 +473,53 @@ def test_a_rest_that_no_fee_has_left_stays():
     assert trade(script, Spot(step=0.01, fee_in="USDT")).errors == []
 
 
+@pytest.mark.parametrize("step", [0.00001, 0.01])
+@pytest.mark.parametrize("parts", [(1.0,), (0.99, 0.01), (0.5, 0.49, 0.01)])
+def test_the_parts_of_an_order_leave_what_one_fill_would(parts, step):
+    """The account had coins before, so that as much can be sold as was bought."""
+    async def script(s, x):
+        await buy_and_wait(s)
+        s.strategy.limit_sell(101.0, 1.0)
+        await asyncio.sleep(1)
+        for part in parts:
+            x.fill("101", part, 101.0)
+            await asyncio.sleep(1)
+        assert held(s) == 0.0
+        # Another order is another position.
+        s.strategy.market_sell(0.01)
+        await asyncio.sleep(1)
+        assert held(s) == -0.01
+
+    s = trade(script, Spot(have=2.0, step=step), spot_position="zero")
+    assert len(s.strategy.held) == len(parts) + 2 and s.errors == []
+
+
+@pytest.mark.parametrize("parts", [(1.5,), (0.99, 0.51), (0.99, 0.01, 0.5)])
+def test_the_parts_of_an_order_that_turns_the_position_over(parts):
+    async def script(s, x):
+        await buy_and_wait(s)
+        s.strategy.limit_sell(101.0, 1.5)
+        await asyncio.sleep(1)
+        for part in parts:
+            x.fill("101", part, 101.0)
+            await asyncio.sleep(1)
+        assert held(s) == -0.501
+        assert s.strategy.entry_price(s.strategy.symbols[0]) == 101.0
+
+    assert trade(script, Spot(have=2.0, step=0.01), spot_position="zero").errors == []
+
+
+def test_another_order_does_not_go_on_from_the_rest():
+    async def script(s, x):
+        await buy_and_wait(s)
+        for size, left in ((0.99, 0.0), (0.01, -0.01)):
+            s.strategy.market_sell(size)
+            await asyncio.sleep(1)
+            assert held(s) == left
+
+    assert trade(script, Spot(have=2.0, step=0.01), spot_position="zero").errors == []
+
+
 def test_a_position_sold_before_its_fee_was_known():
     async def script(s, x):
         s.strategy.market_buy(1.0)
@@ -480,6 +529,55 @@ def test_a_position_sold_before_its_fee_was_known():
         assert x.asked_trades == ["100"] and held(s) == 0.0
 
     assert trade(script, Spot("trades", have=2.0), spot_position="zero").errors == []
+
+
+@pytest.mark.parametrize("step, events", [
+    # The late fee of the purchase comes between two parts of the sale.
+    (0.01, [(1, 1.0, 0.005, 0.995), (2, -0.99, 0.0, 0.0), (1, 0.0, 0.002, 0.0),
+            (2, -0.01, 0.0, 0.0)]),
+    # The late fee is all that was left. It has no part in the next position.
+    (0.0, [(1, 1.0, 0.0, 1.0), (2, -0.999, 0.0, 0.001), (1, 0.0, 0.001, 0.0),
+           (3, 1.0, 0.0, 1.0), (4, -1.001, 0.0, -0.001)]),
+    # Each part of the sale has a rebate, told with it or after it.
+    (0.0, [(1, 1.0, 0.001, 0.999), (2, -0.5, -0.001, 0.5), (2, -0.499, -0.001, 0.0)]),
+    (0.0, [(1, 1.0, 0.001, 0.999), (2, -0.5, 0.0, 0.499), (2, 0.0, -0.001, 0.5),
+           (2, -0.499, 0.0, 0.0)]),
+])
+def test_what_is_left_after_each_fill(step, events):
+    fees, held = _CoinFees(), 0.0
+    for order, fill, fee, left in events:
+        held = fees.settle(order, held, fill, fee, lambda size: size < step)
+        assert held == left, (order, fill)
+
+
+def test_no_split_of_an_order_changes_the_position():
+    """Orders of whole steps, each split at random, with its fees told with the
+    fills or after them, against the same orders filled at once."""
+    random = Random(7)
+
+    def below(step):
+        return lambda size: size < step
+
+    def told(fees, held, order, fill, fee):
+        return fees.settle(order, held, round(fill, 8), round(fee, 8), below(step))
+
+    for turn in range(3000):
+        step = 0.01 if turn % 3 else 0.0
+        once, split, left, left_of_parts = _CoinFees(), _CoinFees(), 0.0, 0.0
+        for order in range(1, 9):
+            way, steps = random.choice((1, -1)), random.randint(1, 21)
+            rate = random.randint(-1, 2) * 0.0001
+            left = told(once, left, order, way * steps * 0.01, steps * rate)
+            while steps:
+                size = random.randint(1, steps)
+                steps -= size
+                fill, fee = way * size * 0.01, size * rate
+                if random.random() < 0.5:
+                    left_of_parts = told(split, left_of_parts, order, fill, fee)
+                else:
+                    left_of_parts = told(split, left_of_parts, order, fill, 0.0)
+                    left_of_parts = told(split, left_of_parts, order, 0.0, fee)
+            assert left_of_parts == left, (turn, order)
 
 
 # ── Trades ───────────────────────────────────────────────────────────
@@ -942,9 +1040,9 @@ def test_a_fee_of_a_contract_changes_nothing():
 # ── Runner.on_order_event(base_fee=) ─────────────────────────────────
 
 
-def runner_with(strategy_class=Positions):
+def runner_with(strategy_class=Positions, lot_size=None):
     registry = lrvx.SymbolRegistry()
-    sym = registry.add_symbol("x", "BTCUSDT", 0.01)
+    sym = registry.add_symbol("x", "BTCUSDT", 0.01, lot_size=lot_size)
     signals = []
     runner = lrvx.Runner(registry, on_signal=signals.append)
     strategy = strategy_class([sym])
@@ -968,6 +1066,54 @@ def test_the_runner_takes_the_fee_off_the_position():
     assert strategy.entry_price(sym) == pytest.approx(105.005)
     assert fill("sell", 1.0, 120.0, base_fee=0.001) == 0.0
     assert [qty for qty, _ in strategy.held] == [1.0, 1.0, 0.999, 1.0]
+    runner.stop()
+
+
+@pytest.mark.parametrize("lot, left", [(0.01, 0.0), (None, 0.009), (0.001, 0.009)])
+def test_the_runner_drops_a_rest_that_cannot_be_sold(lot, left):
+    runner, strategy, sym, _ = runner_with(lot_size=lot)
+    for side, qty, fee in (("buy", 1.0, 0.001), ("sell", 0.99, 0.0)):
+        order = strategy.market_buy(qty) if side == "buy" else strategy.market_sell(qty)
+        runner.on_order_event(order, sym, side, "FILLED", "market", qty, 100.0, base_fee=fee)
+    assert round(strategy.position(sym), 8) == left
+    runner.stop()
+
+
+@pytest.mark.parametrize("parts", [(1.0,), (0.99, 0.01), (0.5, 0.49, 0.01)])
+def test_the_runner_is_left_with_what_one_fill_would_leave(parts):
+    runner, strategy, sym, _ = runner_with(lot_size=0.01)
+    bought, sold = strategy.market_buy(1.0), strategy.market_sell(1.0)
+    runner.on_order_event(bought, sym, "buy", "FILLED", "market", 1.0, 100.0, base_fee=0.001)
+    for part in parts:
+        runner.on_order_event(sold, sym, "sell", "PARTIALLY_FILLED", "market", part, 100.0)
+    assert round(strategy.position(sym), 8) == 0.0
+    runner.on_order_event(strategy.market_sell(0.01), sym, "sell", "FILLED", "market", 0.01, 100.0)
+    assert round(strategy.position(sym), 8) == -0.01
+    runner.stop()
+
+
+def test_the_runner_hears_of_a_fee_after_the_sale():
+    runner, strategy, sym, _ = runner_with(lot_size=0.01)
+    bought, sold = strategy.market_buy(1.0), strategy.market_sell(0.99)
+    runner.on_order_event(bought, sym, "buy", "FILLED", "market", 1.0, 100.0)
+    runner.on_order_event(sold, sym, "sell", "FILLED", "market", 0.99, 100.0)
+    runner.on_order_event(bought, sym, "buy", "PARTIALLY_FILLED", "market", 0.0, 0.0,
+                          base_fee=0.001)
+    assert round(strategy.position(sym), 8) == 0.0
+    runner.stop()
+
+
+def test_a_fee_told_of_later_is_no_fill():
+    runner, strategy, sym, _ = runner_with()
+    order = strategy.market_buy(1.0)
+    runner.on_order_event(order, sym, "buy", "FILLED", "market", 1.0, 100.0)
+    runner.on_order_event(order, sym, "buy", "PARTIALLY_FILLED", "market", 0.0, 0.0,
+                          base_fee=0.001)
+    runner.on_order_event(777, sym, "buy", "PARTIALLY_FILLED", "market", 0.0, 0.0,
+                          base_fee=0.001)
+    assert round(strategy.position(sym), 8) == 0.999
+    assert strategy.entry_price(sym) == 100.0
+    assert [qty for qty, _ in strategy.held] == [1.0]
     runner.stop()
 
 

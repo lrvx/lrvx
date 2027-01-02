@@ -57,6 +57,8 @@ void LiveHost::attach(IStrategy& strategy, SignalPath::Observer onSignal)
   }
 
   auto positions = std::make_shared<MultiModePositionTracker>(kPositionTrackerId);
+  positions->setSizeSteps([&strategy](SymbolId symbol)
+                          { return strategy.sizeStep(symbol); });
   strategy.setPositionManager(positions.get());
   _positions.emplace(strategy.id(), Positions{&strategy, std::move(positions)});
   _handlers.push_back(_signals.handler(std::move(onSignal)));
@@ -239,11 +241,11 @@ void LiveHost::deliverTo(IStrategy& owner, const OrderEvent& event) const
   if (const auto positions = positionsOf(owner))
   {
     event.dispatchTo(*positions);
-    if (!event.baseFee.isZero())
-    {
-      positions->changeWithoutTrade(event.order.symbol, Quantity::fromRaw(-event.baseFee.raw()),
-                                    event.fillPrice);
-    }
+  }
+  if (event.isFeeAlone())
+  {
+    owner.onPositionSet(event.order.symbol, std::nullopt);
+    return;
   }
   owner.onOrderEvent(event);
 }
@@ -255,7 +257,11 @@ void LiveHost::deliver(const OrderEvent& event) const
   {
     if (!owner)
     {
-      strategy->onOrderEvent(event);
+      // Nothing has traded, and no position here counts the fee.
+      if (!event.isFeeAlone())
+      {
+        strategy->onOrderEvent(event);
+      }
     }
     else if (strategy->id() == *owner)
     {

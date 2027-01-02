@@ -490,6 +490,10 @@ says that 1 BTC was traded. A rebate in the coin is negative. The entry price an
 not count the fee. Leave it out when the fee is paid in another currency; with a status that is not a
 fill it is a `ValueError`. `CcxtBroker` passes it by itself.
 
+What is left after a sale and is less than the symbol's `lot_size` counts as 0: it cannot be sold. A
+fee that becomes known after its fill is reported alone, as `PARTIALLY_FILLED` with `fill_qty=0`; it
+changes the position and does not call `on_fill`.
+
 `seed_position(strategy, symbol, position, avg_entry_price=0.0)` sets what a strategy holds before
 any fill is reported: after a restart the account may not be flat, and no `on_order_event` will tell
 of that position. `position` is signed, negative for a short. The strategy reads it from
