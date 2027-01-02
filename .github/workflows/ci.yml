@@ -592,7 +592,8 @@ jobs:
     needs: [format-check]
     runs-on: ubuntu-24.04
     # Observed: ~6 min warm, 3 to 5 of them the tests (thread is the
-    # slowest); a cold-cache build alone is ~17 min.
+    # slowest). Building from an empty cache took up to 38 min when every venue
+    # test still compiled an engine (venue/tests/support/shared_engines.h).
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -654,13 +655,22 @@ jobs:
     # other two put together, and the ThreadSanitizer manual asks for -O1 or
     # higher. address and undefined stay unoptimised, where the compiler has
     # not dropped any of the accesses they check.
+    #
+    # -g1: functions and lines, which is all a sanitizer report shows, in a
+    # smaller cache than -g. It stands in CMAKE_CXX_FLAGS_DEBUG because CMake
+    # puts that after CMAKE_CXX_FLAGS: its default, -g, would win.
+    #
+    # The two --param let GCC collect its garbage less often, which saves a
+    # tenth of the compile time and takes up to 2.2 GB in one compiler. gold
+    # links a test in less than half the time of the default linker.
     - name: Configure with sanitizer
       if: needs.format-check.outputs.cpp != 'false'
       run: |
         cmake -B build -G Ninja \
               -DCMAKE_CXX_COMPILER=g++-14 \
-              -DCMAKE_CXX_FLAGS="-fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer -g ${{ matrix.sanitizer == 'thread' && '-O1' || '' }}" \
-              -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=${{ matrix.sanitizer }}" \
+              -DCMAKE_CXX_FLAGS="-fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer --param ggc-min-expand=300 --param ggc-min-heapsize=1000000 ${{ matrix.sanitizer == 'thread' && '-O1' || '' }}" \
+              -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
+              -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=${{ matrix.sanitizer }} -fuse-ld=gold" \
               -DCMAKE_C_COMPILER_LAUNCHER=ccache \
               -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
               -DCMAKE_BUILD_TYPE=Debug \
@@ -1174,9 +1184,15 @@ jobs:
   affinity-tests:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
-    # Weekly-only; not on the PR critical path. Build + full suite + demo +
-    # benchmarks, comparable to linux-gcc/linux-clang.
+    # Weekly-only; not on the PR critical path. Two jobs, because the build is
+    # always a cold one: nothing caches it. Link-time optimisation stays on, as
+    # in the Linux wheels. No other job runs the tests of the core that way
+    # with GCC.
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tests, benchmarks]
 
     steps:
     - uses: actions/checkout@v5
@@ -1186,6 +1202,7 @@ jobs:
         scripts/ci-apt-install.sh cmake ninja-build liblz4-dev libnuma-dev g++-14
 
     - name: Build and Install GoogleTest
+      if: matrix.part == 'tests'
       run: |
         git clone --depth=1 https://github.com/google/googletest.git
         cmake -B gtest-build -S googletest -G Ninja \
@@ -1195,6 +1212,7 @@ jobs:
         cmake --install gtest-build
 
     - name: Build and Install Google Benchmark
+      if: matrix.part == 'benchmarks'
       run: |
         git clone --depth=1 https://github.com/google/benchmark.git
         cmake -B benchmark-build -S benchmark -G Ninja \
@@ -1211,9 +1229,9 @@ jobs:
               -DCMAKE_CXX_COMPILER=g++-14 \
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_PREFIX_PATH="$HOME/gtest-install;$HOME/benchmark-install" \
-              -DLRVX_BUILD_TESTS=ON \
-              -DLRVX_BUILD_BENCHMARKS=ON \
-              -DLRVX_BUILD_DEMO=ON \
+              -DLRVX_BUILD_TESTS=${{ matrix.part == 'tests' && 'ON' || 'OFF' }} \
+              -DLRVX_BUILD_BENCHMARKS=${{ matrix.part == 'benchmarks' && 'ON' || 'OFF' }} \
+              -DLRVX_BUILD_DEMO=${{ matrix.part == 'tests' && 'ON' || 'OFF' }} \
               -DLRVX_ENABLE_LZ4=ON \
               -DLRVX_ENABLE_CPU_AFFINITY=ON \
               -DLRVX_ENABLE_BACKTEST=ON
@@ -1222,12 +1240,15 @@ jobs:
       run: cmake --build build -j"$(nproc)"
 
     - name: Run all tests including affinity
-      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build
+      if: matrix.part == 'tests'
+      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build -j"$(nproc)"
 
     - name: Run demo
+      if: matrix.part == 'tests'
       run: scripts/run-with-sanitizer-scan.sh ./build/demo/lrvx_demo
 
     - name: Run benchmarks
+      if: matrix.part == 'benchmarks'
       run: ./scripts/run-benchmarks.sh build/benchmarks
 
   connectors-build:
