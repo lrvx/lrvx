@@ -4167,8 +4167,9 @@ inline void bindStrategy(py::module_& m)
            "submit/cancel/replace_ack_latency_ns and *_jitter_ns: venue ack delay, "
            "drawn uniformly from [latency - jitter, latency + jitter] floored at 0, "
            "with cancel_ack_seed seeding the draw. latency: a lrvx.LatencyModel "
-           "whose order_delay() is added to the submit deferral. On bar replay the "
-           "clock reads the bar's end, so any positive submit deferral moves a fill "
+           "whose order_delay() is added to the delay of every submit, cancel and "
+           "replace. On bar replay the clock reads the bar's end, so any positive "
+           "submit deferral moves a fill "
            "to a later bar's open (docs/how-to/backtest-with-latency.md). The "
            "defaults reproduce the instant, slippage-free run.")
       .def("set_strategy", &PyBacktestRunner::set_strategy, py::arg("strategy").none(false),

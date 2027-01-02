@@ -164,10 +164,12 @@ class SimulatedExecutor : public IOrderExecutor
   bool applyLatencyProfile(const char* name);
 
   // Wire latency model (BacktestConfig::latency). Its orderDelay() is drawn
-  // once per submitted order and holds that order out of matching until the
-  // delay has elapsed on the simulated clock; the fill is then stamped at
-  // the time it matched. Adds to the venue's submit-ack latency rather than
-  // replacing it. Passing nullptr removes the model.
+  // once per request to the venue: a submit, a cancel, a replace, or a
+  // cancel-all as a whole. An order is held out of matching until the delay
+  // has elapsed on the simulated clock, and its fill is stamped at the time
+  // it matched; a cancel or a replace takes effect that much later. Adds to
+  // the venue's ack latency of the request rather than replacing it. Passing
+  // nullptr removes the model.
   void setLatencyModel(std::shared_ptr<LatencyModel> model) noexcept
   {
     _latency = std::move(model);
@@ -251,11 +253,12 @@ class SimulatedExecutor : public IOrderExecutor
 
   void submitOrder(const Order& order) override;
   void cancelOrder(OrderId orderId) override;
-  // Without a cancel ack latency every order of the symbol is CANCELED before
-  // this returns. With one it is the same request as cancelOrder() on each of
-  // them: held orders cancel at once, the rest go PENDING_CANCEL and stay live
-  // until their own sampled ack. Like today, cancel-all spends no rate-limit
-  // token per order.
+  // With no delay every order of the symbol is CANCELED before this returns.
+  // With a cancel ack latency or a latency model it is the same request as
+  // cancelOrder() on each of them: held orders cancel at once, the rest go
+  // PENDING_CANCEL and stay live until their own sampled ack. The delay of the
+  // model is drawn once and is the same for all of them. Like today, cancel-all
+  // spends no rate-limit token per order.
   void cancelAllOrders(SymbolId symbol) override;
   void replaceOrder(OrderId oldOrderId, const Order& newOrder) override;
 
@@ -604,6 +607,8 @@ class SimulatedExecutor : public IOrderExecutor
     uint64_t seq{0};
     // For a CANCEL: a part of a cancel-all.
     bool cancelAll{false};
+    // For a part of a cancel-all: orderDelay() as drawn for a part sent before.
+    std::optional<int64_t> wayNs{};
     // For a SUBMIT: the order has its id already.
     bool holdsId{false};
     // The simulator is still behind the time it is made at.
@@ -866,8 +871,14 @@ class SimulatedExecutor : public IOrderExecutor
   // asked for so far ends the order.
   bool goesOn(OrderId id) const;
   // `of` has the number of the order only while it is there, see isThere().
-  void sendCancel(const Target& of, bool counted);
-  void sendCancelAll(const std::vector<Target>& orders, std::vector<Order> cancelled = {});
+  // `wayOfAll`: it is a part of a cancel-all, whose orderDelay() is this. Such a
+  // part spends no token.
+  void sendCancel(const Target& of, std::optional<int64_t> wayOfAll = {});
+  void sendCancelAll(const std::vector<Target>& orders, int64_t wayNs,
+                     std::vector<Order> cancelled = {});
+  // The one orderDelay() of the cancel-all `seq`; 0 without `orders`, which are at
+  // the venue or on their way there.
+  int64_t wayOfCancelAll(const std::vector<Target>& orders, uint64_t seq);
   // Takes the orders the venue has not seen out of the wait. They are part of
   // "all orders" as far as the strategy is concerned, unless it submitted them
   // after `lastOrder`, the `_idSerial` a cancel-all was called at.
@@ -1021,7 +1032,7 @@ class SimulatedExecutor : public IOrderExecutor
   void noteExpiry(const Order& order);
   int64_t sampleAck(LatencyDistribution& distribution);
   // Order-side wire delay from the attached LatencyModel; 0 when none is
-  // attached. Negative draws are clamped -- an order cannot arrive before it
+  // attached. Negative draws are clamped -- a request cannot arrive before it
   // was sent.
   int64_t sampleOrderLatency();
 

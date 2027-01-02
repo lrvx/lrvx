@@ -111,6 +111,9 @@ Two BacktestConfig knobs:
 
 RNG sampling shares cancelAckSeed.
 
+A [latency model](backtest-with-latency.md) attached to the run delays
+replaces too: its order_delay() is added to the sampled ack delay.
+
 In Python, BacktestRunner takes the pair as constructor arguments
 (replace_ack_latency_ns, replace_ack_jitter_ns) and applies them to its
 built-in executor. A SimulatedExecutor you drive yourself takes them
@@ -170,7 +173,7 @@ class ReplaceWatcher(lrvx.Strategy):
   deadline passes.
 - A stop, take-profit or trailing order that has not triggered yet is
   replaced in place and goes on waiting, on the same async path when
-  replaceAckLatencyNs > 0. The one price a Modify carries is the price
+  the replace is delayed. The one price a Modify carries is the price
   the order works at: the trigger of a stop-market, take-profit-market
   or trailing-stop order, the limit of a stop-limit or take-profit-limit
   (its trigger stays). A trailing stop keeps trailing from the trigger
