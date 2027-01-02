@@ -32,6 +32,7 @@
 #include "lrvx-venue/matcher.h"
 #include "lrvx-venue/matching_book.h"
 #include "lrvx-venue/messages.h"
+#include "lrvx-venue/quote_ids.h"
 #include "lrvx-venue/stop_book.h"
 #include "lrvx-venue/symbol_config.h"
 #include "lrvx/book/resting_order.h"
@@ -298,7 +299,14 @@ class MatchingEngine
   Ledger* ledger() const noexcept;
   uint64_t venueAccount() const noexcept;
 
+  // Set by a SequencedShard on the engine it runs. Such an engine belongs to
+  // the matching thread; another thread reads it through the shard's query().
+  void setMatchedByShard() noexcept { matchedByShard_ = true; }
+  bool matchedByShard() const noexcept { return matchedByShard_; }
+
  private:
+  bool matchedByShard_{false};
+
   // engine/dispatch.inl
   void publishTracked(const OutboundEvent& e);
 
@@ -443,6 +451,10 @@ class MatchingEngine
   // so it is K Quotes by construction rather than by resemblance.
   void onQuoteLadder(const QuoteLadder& l);
   void applyQuote(const Quote& q, bool clOrdIdChecked);
+  bool quoteIdTaken(OrderId id, uint64_t account) const noexcept
+  {
+    return quoteIdOfAnother(id, account, cfg_.id);
+  }
   RejectReason quoteRefusal(const std::array<NewOrder, 2>& legs, uint8_t n);
 
   // ---- market-maker protection: pull all quotes on a fill-rate breach ----

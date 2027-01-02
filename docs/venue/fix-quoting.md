@@ -187,7 +187,8 @@ The decode is refused (no command is built, no engine call happens) when:
 FIX `MassQuote` carries no per-leg order id -- 117 QuoteID is the *ladder's*
 own name, not an id base for its `kQuoteLadderLevels` legs a side. The venue
 therefore derives `bidIdBase`/`askIdBase` deterministically from
-`(accountId, symbol)` (`FixCodec::quoteLadderIdBase`): every MassQuote or
+`(accountId, symbol)` (`quoteLadderIdBase` in
+`venue/include/lrvx-venue/quote_ids.h`): every MassQuote or
 QuoteCancel from one account on one symbol addresses the same
 `2*kQuoteLadderLevels`-id block, bid block then ask block. That is what lets
 a QuoteCancel -- which names no ids of its own -- take down exactly the legs
@@ -200,7 +201,9 @@ This is also why Account (1) is required rather than left to the session to
 stamp after decode, unlike `NewOrderSingle`: the id block is derived from
 `accountId` *inside* `decode()`, before any session-level stamping could run,
 so a decode that tolerated a missing Account would leave the ladder's own
-`accountId` field disagreeing with the id block it was built from.
+`accountId` field disagreeing with the id block it was built from. `1=0` on a
+bound session means "my account": the session stamps its own number over the 0
+and moves the ladder to that account's block.
 
 "Exactly the legs the last MassQuote on *that* account/symbol put up" is a
 claim in two directions: one pair always reaches its own block, and no other
@@ -229,6 +232,16 @@ is not negotiable -- so the choice is between refusing the pairs that do not
 fit and wrapping two makers onto one ladder. A maker told "your account id is
 outside the quoting range" can be given an account id inside it; a maker whose
 quotes are cancelled by a stranger cannot tell that is what happened.
+
+**The block is kept for its account.** The ids are easy to compute, so the
+engine does not let anyone else take them. A `NewOrder`, `Quote` or
+`QuoteLadder` of one account whose id lies in the block of another account on
+this engine's symbol is refused with `DuplicateOrderId`, whatever transport it
+came over and whether or not that account is quoting. A refused quote leaves
+the quotes it would have replaced standing. Ids in the block of another symbol,
+below the marker and above the last block are free for everybody. Restoring a
+snapshot refuses nothing. A journal written before this rule is replayed under
+it: an order resting on such an id is refused on the way.
 
 ## QuoteCancel (35=Z) in
 
@@ -286,10 +299,9 @@ unset. See `docs/venue/matching.md` for the full `AdmissionDeny` table.
 
 ## What does not change
 
-The engine (`MatchingEngine::onQuoteLadder`, `engine::QuoteLadderLegs`) is
-untouched: a `QuoteLadder` decoded from a MassQuote runs through the exact
-same path, id for id and event for event, as one submitted through any other
-transport. SBE's own inbound `QuoteLadder` (schema version 8, template 7,
-see `docs/venue/perimeter.md`) is unaffected. The golden replay corpus does
-not change -- the perimeter gained a decoder, the engine gained nothing new
-to replay.
+A `QuoteLadder` decoded from a MassQuote runs through the exact same path
+(`MatchingEngine::onQuoteLadder`, `engine::QuoteLadderLegs`), id for id and
+event for event, as one submitted through any other transport. SBE's own
+inbound `QuoteLadder` (schema version 8, template 7, see
+`docs/venue/perimeter.md`) is unaffected. The golden replay corpus does not
+change.

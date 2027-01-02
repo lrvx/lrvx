@@ -528,6 +528,12 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked, bool termsChec
     sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
     return;
   }
+  // Not asked for a quote's leg: the quote was asked for both.
+  if (!clOrdIdChecked && quoteIdTaken(o.id, o.accountId))
+  {
+    sink_(OrderRejected{o.id, o.symbol, RejectReason::DuplicateOrderId, o.accountId, o.clientOrderId});
+    return;
+  }
   // clientOrderId dedup (per account, window = engine session/uptime; see
   // docs/venue/matching.md). Registered on receipt, BEFORE any other gate:
   // a resend of an already-seen clOrdId must reject deterministically even

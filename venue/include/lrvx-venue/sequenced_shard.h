@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -221,6 +222,7 @@ class SequencedShard
   {
     ingress_.enableDrainOnStop();
     outbound_.enableDrainOnStop();
+    engine().setMatchedByShard();
     jitterState_ = 0x9E3779B97F4A7C15ULL ^ static_cast<uint64_t>(symbol_);
     rollThresholds();
     if (journalSync == Journal::Sync::Group)
@@ -231,6 +233,7 @@ class SequencedShard
 
   ~SequencedShard()
   {
+    closeQueries();
     stopIdleSweeper();
     // The bus applies what it still holds, a checkpoint included, so it stops
     // while the members a checkpoint uses exist.
@@ -440,6 +443,7 @@ class SequencedShard
     outbound_.setOwnConsumerThreads(ownThreads_);
     ingress_.setOwnConsumerThreads(ownThreads_);
     const bool orphans = engine().hasSessionOrders();
+    queryLook_.store(-1, std::memory_order_relaxed);
     outbound_.start();  // must be live before the matching thread publishes
     ingress_.subscribe(&consumer_, true, waitMode_);
     ingress_.start();
@@ -455,6 +459,8 @@ class SequencedShard
       startIdleSweeper();
     }
     ready_ = true;
+    std::lock_guard<std::mutex> lk(queriesMx_);
+    queriesOpen_ = true;
   }
 
   // Recovery gate: callers hold traffic until ready(); recoveredCommands()
@@ -463,7 +469,8 @@ class SequencedShard
   uint64_t recoveredCommands() const noexcept { return recovered_; }
 
   // The shard's engine, for wiring (setLedger, fees, MMP) before start() and
-  // for off-hot-path queries (book, snapshots) after quiescence.
+  // for reading once the shard is quiet. While it runs, the engine belongs to
+  // the matching thread, and every other thread reads it through query().
   MatchingEngine<Book>& engine() noexcept { return consumer_.engine(); }
   const MatchingEngine<Book>& engine() const noexcept { return consumer_.engine(); }
 
@@ -485,6 +492,39 @@ class SequencedShard
     ev.recvMonoNs = recvMonoNs;
     ev.ingressMonoNs = venueMonoNs();
     return ingress_.publish(std::move(ev));
+  }
+
+  // Runs `fn` on the matching thread, between two commands: after every command
+  // submitted before this call and, under group commit, after the barrier that
+  // makes them durable. The only way to read the engine of a running shard from
+  // another thread. Nothing is journaled, no event is published, and replay
+  // knows nothing of it.
+  //
+  // Any thread, does not wait. Matching is paused while `fn` runs, so copy what
+  // is needed and do the rest elsewhere. `fn` must not submit() or flush(): both
+  // can wait for the thread it runs on. An exception out of it is reported and
+  // otherwise ignored. What it refers to must live until stop().
+  //
+  // False, and `fn` never runs, when the shard has failed, has not been started
+  // or has been stopped. A query still waiting when the shard stops or fails is
+  // destroyed without running.
+  bool query(std::function<void(const MatchingEngine<Book>&)> fn)
+  {
+    if (!fn)
+    {
+      return false;
+    }
+    {
+      std::lock_guard<std::mutex> lk(queriesMx_);
+      if (!queriesOpen_ || failed())
+      {
+        return false;
+      }
+      queries_.push_back({ingress_.claimedThrough(), std::move(fn)});
+      queriesWaiting_.store(true, std::memory_order_release);
+    }
+    wakeForQuery();
+    return true;
   }
 
   // One sweep: request a checkpoint if the segment has grown past its
@@ -549,6 +589,7 @@ class SequencedShard
 
   void stop()
   {
+    closeQueries();
     stopIdleSweeper();
     flush();
     ingress_.stop();
@@ -587,6 +628,7 @@ class SequencedShard
                  "lrvx-venue: ERROR shard for symbol %u stopped applying at ts=%lld: %s; "
                  "in-memory state no longer matches the journal, recover from disk\n",
                  static_cast<unsigned>(symbol_), static_cast<long long>(ts), why ? why : "?");
+    closeQueries();
   }
 
   uint64_t journaled() const noexcept { return journal_.count(); }
@@ -741,6 +783,11 @@ class SequencedShard
 
     void onCommand(const InboundCommandEvent& ev) override
     {
+      handled_ = static_cast<int64_t>(ev.tickSequence);
+      if (ev.isQueryMark())
+      {
+        return;
+      }
       if (owner_->failed())
       {
         // Already diverged. Anything still in the ingress from before the
@@ -751,6 +798,7 @@ class SequencedShard
       causeRecvMonoNs_ = ev.recvMonoNs;
       causeIngressMonoNs_ = ev.ingressMonoNs;
       const int64_t ts = nextTs();
+      lastBatchTs_ = ts;
       // The engine is not transactional: there is no rollback, so a throw
       // part-way through applying leaves memory holding half a command while
       // the journal -- written first, deliberately -- holds the whole of it.
@@ -773,24 +821,28 @@ class SequencedShard
         owner_->noteApplyFailure(ts, "unknown exception");
         return;
       }
-      lastBatchTs_ = ts;
       if (staged_ == nullptr)
       {
         owner_->maybeCheckpoint(ts);  // command boundary: natural quiescence
       }
     }
 
-    // The ingress is drained. Under group commit this is the durability
-    // barrier: one fsync for the whole batch, and only then are the events it
-    // produced allowed out. Under the other modes the records are already as
-    // durable as they are going to get and nothing was staged, so this costs a
-    // branch.
+    // The ingress is drained. Queries run here, behind the barrier of a group
+    // commit, so they never see what is not durable yet.
     void onBatchEnd() override
     {
-      if (staged_ == nullptr)
+      if (staged_ != nullptr && lastBatchTs_ != 0)
       {
-        return;
+        commitBatch();
+        lastBatchTs_ = 0;  // a batch of query marks alone has nothing to commit
       }
+      owner_->runQueries(handled_);
+    }
+
+    // The durability barrier of group commit: one fsync for the whole batch,
+    // and only then are the events it produced allowed out.
+    void commitBatch()
+    {
       try
       {
         journal_.sync();
@@ -812,7 +864,7 @@ class SequencedShard
       // taken mid-batch would capture state whose journal records are not
       // durable yet. A command of this batch may have failed half applied, and
       // that state must not become a snapshot.
-      if (lastBatchTs_ != 0 && !owner_->failed())
+      if (!owner_->failed())
       {
         owner_->maybeCheckpoint(lastBatchTs_);
       }
@@ -862,7 +914,8 @@ class SequencedShard
     int64_t causeIngressMonoNs_ = 0;
     std::vector<EngineEventMsg> stagedStorage_;
     std::vector<EngineEventMsg>* staged_{nullptr};  // non-null = group commit
-    int64_t lastBatchTs_{0};
+    int64_t lastBatchTs_{0};                        // 0 = no command in this batch
+    int64_t handled_{-1};                           // ingress number of the last event taken
     TimeSource clock_;
     SequencedShard* owner_;
     InstrumentRegistry* registry_{nullptr};
@@ -870,6 +923,99 @@ class SequencedShard
     int64_t lastTs_{0};
     MatchingEngine<Book> engine_;
   };
+
+  // ---- queries ----
+
+  struct Query
+  {
+    int64_t after;  // the last ingress number claimed before the query
+    std::function<void(const MatchingEngine<Book>&)> fn;
+  };
+
+  // The consumer takes at most kMaxConsumeRun events before it looks for
+  // queries. A ring several runs long is never full without a look still to
+  // come. In a short one the consumer may have taken everything and looked
+  // already, so there it also says how far it was when it looked.
+  static constexpr bool kShortIngress = IngressCap <= 4 * IngressBus::kMaxConsumeRun;
+
+  // The matching thread is called only for an event in the ring. When the ring
+  // has no room for one, the events in it are enough.
+  void wakeForQuery()
+  {
+    std::atomic_thread_fence(std::memory_order_seq_cst);  // pairs with runQueries()
+    InboundCommandEvent mark;
+    mark.ingressMonoNs = InboundCommandEvent::kQueryMark;
+    while (ingress_.tryPublish(mark, std::chrono::microseconds(0)).first ==
+           IngressBus::PublishResult::TIMEOUT)
+    {
+      const int64_t claimed = ingress_.claimedThrough();
+      const int64_t looked =
+          kShortIngress ? queryLook_.load(std::memory_order_acquire)
+                        : ingress_.consumedThrough(0) + static_cast<int64_t>(IngressBus::kMaxConsumeRun);
+      if (claimed > looked)
+      {
+        return;
+      }
+      std::this_thread::yield();
+    }
+  }
+
+  // Matching thread, at the end of a batch; `handled` is its last event.
+  void runQueries(int64_t handled)
+  {
+    if constexpr (kShortIngress)
+    {
+      queryLook_.store(handled, std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+    }
+    if (!queriesWaiting_.load(std::memory_order_acquire)) [[likely]]
+    {
+      return;
+    }
+    while (const auto fn = takeQuery(handled))
+    {
+      try
+      {
+        fn(std::as_const(*this).engine());
+      }
+      catch (const std::exception& e)
+      {
+        std::fprintf(stderr, "lrvx-venue: WARN query of the shard for symbol %u failed: %s\n",
+                     static_cast<unsigned>(symbol_), e.what());
+      }
+      catch (...)
+      {
+        std::fprintf(stderr, "lrvx-venue: WARN query of the shard for symbol %u failed\n",
+                     static_cast<unsigned>(symbol_));
+      }
+    }
+  }
+
+  // Empty when there is no query left that `handled` has reached.
+  std::function<void(const MatchingEngine<Book>&)> takeQuery(int64_t handled)
+  {
+    std::lock_guard<std::mutex> lk(queriesMx_);
+    if (queries_.empty() || queries_.front().after > handled)
+    {
+      queryLook_.store(handled, std::memory_order_release);
+      return {};
+    }
+    // There is another look after this one runs, for a query made meanwhile.
+    queryLook_.store(handled - 1, std::memory_order_release);
+    auto fn = std::move(queries_.front().fn);
+    queries_.pop_front();
+    queriesWaiting_.store(!queries_.empty(), std::memory_order_release);
+    return fn;
+  }
+
+  void closeQueries() noexcept
+  {
+    std::list<Query> dropped;  // destroyed outside the lock
+    std::lock_guard<std::mutex> lk(queriesMx_);
+    queriesOpen_ = false;
+    queriesWaiting_.store(false, std::memory_order_release);
+    dropped.swap(queries_);
+  }
 
   // ---- checkpoint machinery (consumer thread unless noted) ----
 
@@ -1555,6 +1701,11 @@ class SequencedShard
   Journal journal_;
   OutboundBus outbound_;
   MatchingConsumer consumer_;
+  std::mutex queriesMx_;
+  std::list<Query> queries_;  // queriesMx_, in order of `after`
+  bool queriesOpen_{false};   // queriesMx_
+  std::atomic<bool> queriesWaiting_{false};
+  std::atomic<int64_t> queryLook_{-1};  // `handled` of the last look at queries_
   IngressBus ingress_;
   SymbolId symbol_{};
   TimeSource sweepClock_;

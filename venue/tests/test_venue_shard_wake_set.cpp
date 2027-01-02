@@ -317,6 +317,29 @@ TEST(VenueShardWakeSet, AShardHandsTheSetToBothOfItsBuses)
   cleanFiles(base);
 }
 
+// A question is work for the matching thread like a command, and there is no
+// command behind it to wake the driver up.
+TEST(VenueShardWakeSet, ADriverThatIsParkedWakesOnAQuery)
+{
+  Driver driver;
+  driver.run();
+  std::atomic<int> ran{0};
+  constexpr int kRounds = 45;
+  for (int i = 0; i < kRounds; ++i)
+  {
+    const auto asleepBy = steady_clock::now() + seconds(2);
+    while (driver.set().waiters() == 0)
+    {
+      ASSERT_LT(steady_clock::now(), asleepBy) << "the driver does not park";
+    }
+    ASSERT_TRUE(driver.shard(i % kShards).query([&](const MatchingEngine<MatchingBook>&)
+                                                { ran.fetch_add(1, std::memory_order_release); }));
+    ASSERT_TRUE(spinPast(ran, i, seconds(2))) << "round " << i << " waits for the net";
+  }
+  driver.shutdown();
+  EXPECT_EQ(ran.load(), kRounds);
+}
+
 // The point of the task: a submit into ANY of the shards the driver steps has
 // to reach a driver that is asleep. One shard at a time, from a cold park
 // each round, so every round exercises the wake-up path rather than riding on

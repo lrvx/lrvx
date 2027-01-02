@@ -9,6 +9,7 @@
 #pragma once
 
 #include "lrvx-venue/messages.h"
+#include "lrvx-venue/quote_ids.h"
 #include "lrvx/log/log.h"
 #include "lrvx/util/crypto.h"
 
@@ -498,6 +499,14 @@ class GatewaySession
       const uint64_t named = accountOf(*cmd);
       if (named == 0)
       {
+        // A FIX ladder with Account (1) 0 was given the ids of account 0.
+        if (auto* l = std::get_if<QuoteLadder>(&*cmd);
+            l != nullptr && l->bidIdBase == quoteLadderIdBase(0, l->symbol) &&
+            quoteIdBlockInRange(account()))
+        {
+          l->bidIdBase = quoteLadderIdBase(account(), l->symbol);
+          l->askIdBase = l->bidIdBase + kQuoteLadderLevels;
+        }
         stampAccount(*cmd, account());
       }
       else if (!speaksFor(named))
