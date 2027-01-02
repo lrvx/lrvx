@@ -939,13 +939,16 @@ jobs:
       run: ctest --output-on-failure --test-dir build
 
     # Loads the module, writes a tape and reads it back, and runs a strategy
-    # on it. The Python tests run in linux-gcc.
+    # on it. Of the Python tests only the one of stack_guard.h runs here, which
+    # has a part of its own for Windows; linux-gcc runs them all.
     - name: Python module
       env:
         PYTHONPATH: ${{ github.workspace }}/build/python
       run: |
-        foreach ($example in 'python_tape_roundtrip', 'python_run_tape_bars') {
-          python "docs/examples/$example.py"
+        foreach ($file in 'docs/examples/python_tape_roundtrip.py',
+                          'docs/examples/python_run_tape_bars.py',
+                          'python/tests/test_calls_from_inside_a_callback.py') {
+          python $file
           if ($LASTEXITCODE -ne 0) { exit 1 }
         }
 

@@ -442,7 +442,9 @@ class EndlessChainTests(unittest.TestCase):
             self.assertGreater(calls, 10)
 
     def test_a_chain_that_ends_is_not_cut(self) -> None:
-        for out, calls in self.run_chains(("main", "thread"), 500, 1000):
+        # python.exe gives its threads 2 MB, which is not enough for 500 calls.
+        wheres = (str(16 << 20),) if sys.platform == "win32" else ("main", "thread")
+        for out, calls in self.run_chains(wheres, 500, 1000):
             self.assertNotIn("raised", out)
             self.assertEqual(calls, 500)
 
