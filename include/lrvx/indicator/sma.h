@@ -13,23 +13,26 @@ namespace lrvx::indicator
 namespace detail
 {
 
-// Running-sum SMA step. O(1) per step; the ring holds the last `period`
-// inputs so the outgoing one can be subtracted.
+// SMA step. O(1) amortized per step.
+//
+// The sums are only ever added to. Subtracting the input that leaves would keep
+// what its rounding cost: after one input of 1e15 every later mean would be
+// wrong. So the inputs are cut into blocks of `period`: a window is the end of
+// one block (tail) plus the start of the next one (head). VWAP does the same.
 //
 // NaN in the window poisons only that window, not the rest of the series:
 // the kernel counts how many of the `period` most recent inputs are NaN and
 // withholds the output while that count is nonzero, excluding NaN entries
-// from the running sum so it stays finite. The window recovers on its own
+// from the sums so they stay finite. The window recovers on its own
 // once the NaN slides out, matching the NaN-tolerant contract EMA/RSI have
 // (see NaNInputSkipped / NaNInputHandled). A zero period has no well-defined
 // window and never produces a value.
 //
-// Infinite values are counted and left out of the sum the same way, since
-// inf - inf would otherwise leave the sum NaN for good.
+// Infinite values are counted and left out of the sums the same way.
 class SmaKernel
 {
  public:
-  explicit SmaKernel(size_t period) : _period(period), _window(period) {}
+  explicit SmaKernel(size_t period) : _period(period), _window(period), _tail(period) {}
 
   LRVX_INDICATOR_STEP double step(double incoming)
   {
@@ -37,55 +40,40 @@ class SmaKernel
     {
       return std::nan("");
     }
-    if (!_window.full())
+    if (_window.full())
     {
-      if (std::isnan(incoming))
+      _nonFinite -= std::isfinite(_window.oldest()) ? 0 : 1;
+      if (_inBlock == _period)
       {
-        ++_nanCount;
+        // The window is the block that just ended.
+        const auto block = _window.window();
+        double sum = 0.0;
+        for (size_t k = _period; k-- > 0;)
+        {
+          sum += std::isfinite(block[k]) ? block[k] : 0.0;
+          _tail[k] = sum;
+        }
+        _head = 0.0;
+        _inBlock = 0;
       }
-      else if (std::isinf(incoming))
-      {
-        ++_infCount;
-      }
-      else
-      {
-        _sum += incoming;
-      }
-      _window.push(incoming);
-      if (!_window.full())
-      {
-        return std::nan("");
-      }
-      return (_nanCount == 0 && _infCount == 0) ? _sum / static_cast<double>(_period) : std::nan("");
     }
 
-    const double outgoing = _window.oldest();
-    if (std::isnan(incoming))
+    if (std::isfinite(incoming))
     {
-      ++_nanCount;
-    }
-    else if (std::isinf(incoming))
-    {
-      ++_infCount;
+      _head += incoming;
     }
     else
     {
-      _sum += incoming;
-    }
-    if (std::isnan(outgoing))
-    {
-      --_nanCount;
-    }
-    else if (std::isinf(outgoing))
-    {
-      --_infCount;
-    }
-    else
-    {
-      _sum -= outgoing;
+      ++_nonFinite;
     }
     _window.push(incoming);
-    return (_nanCount == 0 && _infCount == 0) ? _sum / static_cast<double>(_period) : std::nan("");
+    ++_inBlock;
+    if (!_window.full() || _nonFinite != 0)
+    {
+      return std::nan("");
+    }
+    const double older = _inBlock < _period ? _tail[_inBlock] : 0.0;
+    return (older + _head) / static_cast<double>(_period);
   }
 
   // The last `period` inputs, oldest first; complete once the first output
@@ -95,17 +83,18 @@ class SmaKernel
   void reset()
   {
     _window.clear();
-    _sum = 0.0;
-    _nanCount = 0;
-    _infCount = 0;
+    _head = 0.0;
+    _inBlock = 0;
+    _nonFinite = 0;
   }
 
  private:
   size_t _period;
   Ring _window;
-  double _sum = 0.0;
-  size_t _nanCount = 0;
-  size_t _infCount = 0;
+  std::vector<double> _tail;  // _tail[k]: inputs k.._period-1 of the last full block
+  double _head = 0.0;         // the inputs of the current block
+  size_t _inBlock = 0;
+  size_t _nonFinite = 0;
 };
 
 }  // namespace detail

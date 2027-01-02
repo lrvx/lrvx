@@ -19,8 +19,8 @@
 //     Batch and streaming run the same step, so value() after k updates
 //     equals compute(input)[k - 1] bit for bit.
 //
-// Cost per update is O(1) for the recursive indicators (SMA, EMA, RMA, RSI,
-// DEMA, TEMA, Slope, ATR, MACD) and O(period) for the ones that recompute
+// Cost per update is O(1) for the recursive indicators (SMA on average, EMA, RMA,
+// RSI, DEMA, TEMA, Slope, ATR, MACD) and O(period) for the ones that recompute
 // their window on every step to keep the exact numerics of a two-pass
 // computation (the rolling moments, correlation, entropy, range, choppiness
 // and volatility estimators). It never depends on how many values the indicator
