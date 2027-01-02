@@ -1546,6 +1546,7 @@ struct ExecutorAtVenue
   std::unique_ptr<TcpGateway> gw{v.gateway(1)};
   Client c;
   fix::FixRoutableExecutor exec{c.initiator};
+  std::vector<std::optional<OrderId>> about;  // what the executor says of each report
   uint64_t lastProbe{1000};
 
   ExecutorAtVenue()
@@ -1554,7 +1555,7 @@ struct ExecutorAtVenue
         [this](const fix::InboundReport& r)
         {
           c.reports.push_back(r);
-          exec.onReport(r);
+          about.push_back(exec.onReport(r));
         });
     EXPECT_TRUE(c.logon(gw->start(0, v.handler())));
     EXPECT_TRUE(exec.submit(SYM, Side::SELL, px(100), qty(5), 1));
@@ -1585,11 +1586,27 @@ struct ExecutorAtVenue
   std::string statuses() const
   {
     std::string out;
-    for (const auto& r : c.reports)
+    for (size_t i = 0; i < c.reports.size(); ++i)
     {
-      if (const auto* e = std::get_if<fix::ExecutionReport>(&r); e != nullptr && e->orderId == 1)
+      if (const auto* e = std::get_if<fix::ExecutionReport>(&c.reports[i]); e != nullptr)
       {
-        out += e->ordStatus;
+        EXPECT_EQ(about.at(i) == OrderId{1}, e->orderId == 1);
+        out += e->orderId == 1 ? e->ordStatus : "";
+      }
+    }
+    return out;
+  }
+
+  // What it refused, all of it about order 1: 434 and 102.
+  std::string refusals() const
+  {
+    std::string out;
+    for (size_t i = 0; i < c.reports.size(); ++i)
+    {
+      if (const auto* no = std::get_if<fix::CancelReject>(&c.reports[i]); no != nullptr)
+      {
+        EXPECT_EQ(about.at(i), 1u);
+        out += std::to_string(no->responseTo) + ":" + std::to_string(no->reason) + " ";
       }
     }
     return out;
@@ -1681,6 +1698,67 @@ TEST(FixInitiatorAgainstVenue, TheExecutorHasAnOrderUntilItEndsWhateverItIsCalle
       EXPECT_EQ(a.working(), i + 1 < c.steps.size() ? 1u : 0u);
     }
     EXPECT_EQ(a.statuses(), c.statuses);
+  }
+}
+
+// Requests that do not wait for the answers to those before them.
+TEST(FixInitiatorAgainstVenue, ARequestOfTheExecutorFindsTheOrderBehindAReplaceOnItsWay)
+{
+  struct Case
+  {
+    const char* name;
+    std::function<void(fix::FixRoutableExecutor&)> play;
+    size_t working;
+    const char* statuses;
+    const char* refusals;
+  };
+  const auto to = [](fix::FixRoutableExecutor& e, int64_t price, int64_t quantity)
+  { EXPECT_TRUE(e.replace(1, px(price).raw(), qty(quantity).raw())); };
+  const auto cancel = [](fix::FixRoutableExecutor& e)
+  { EXPECT_TRUE(e.cancel(1)); };
+  const Case cases[] = {
+      {"a cancel behind a replace",
+       [&](auto& e)
+       { to(e, 102, 4); cancel(e); },
+       0, "054", ""},
+      {"a cancel behind three replaces",
+       [&](auto& e)
+       { to(e, 102, 4); to(e, 103, 3); to(e, 104, 2); cancel(e); },
+       0, "05554", ""},
+      {"two cancels",
+       [&](auto& e)
+       { cancel(e); cancel(e); },
+       0, "04", "1:1 "},
+      {"a cancel behind a refused replace",
+       [&](auto& e)
+       { to(e, 160, 4); cancel(e); },
+       0, "04", "2:99 1:1 "},
+      {"a cancel behind two refused replaces",
+       [&](auto& e)
+       { to(e, 160, 4); to(e, 102, 4); cancel(e); },
+       0, "04", "2:99 2:1 1:1 "},
+      {"a replace behind a refused one",
+       [&](auto& e)
+       { to(e, 160, 4); to(e, 102, 4); },
+       1, "0", "2:99 2:1 "},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    ExecutorAtVenue a;
+    EXPECT_EQ(a.working(), 1u);
+    c.play(a.exec);
+    a.working();  // a cancel that is sent again goes out after this probe
+    EXPECT_EQ(a.working(), c.working);
+    EXPECT_EQ(a.statuses(), c.statuses);
+    EXPECT_EQ(a.refusals(), c.refusals);
+    if (c.working != 0)
+    {
+      // By now it is known what the order is called.
+      cancel(a.exec);
+      EXPECT_EQ(a.working(), 0u);
+      EXPECT_EQ(a.statuses(), "04");
+    }
   }
 }
 

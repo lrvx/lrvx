@@ -26,11 +26,14 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -680,10 +683,11 @@ void test_routable_executor()
   exec.replace(77, Price::fromDouble(99.5).raw(), Quantity::fromDouble(3).raw());
   CHECK(h.last("G", f));
   CHECK(f[41] == "77" && f[44] == "99.5" && f[38] == "3");
+  const std::string replacedAs = f[11];
 
   exec.cancel(77);
   CHECK(h.last("F", f));
-  CHECK(f[41] == "77" && f[55] == "1");
+  CHECK(f[41] == replacedAs && f[55] == "1");
 
   // A terminal report retires the order, and a later cancel for it writes
   // nothing: a 35=F naming an order the venue closed earns a 35=9 and
@@ -2239,10 +2243,13 @@ TEST(FixOrderTypes, OnlyTypesFix44HasAreEncodedAndSent)
 
 namespace
 {
+using Tags = std::vector<std::pair<int, std::string>>;
+
 struct ExecutorHarness : Harness
 {
   Peer peer;
   fix::FixRoutableExecutor exec{initiator};
+  std::vector<std::optional<OrderId>> about;  // what onReport() answered
 
   explicit ExecutorHarness(fix::FixInitiatorConfig cfg = Harness::defaults()) : Harness(cfg)
   {
@@ -2252,7 +2259,7 @@ struct ExecutorHarness : Harness
         [this](const fix::InboundReport& r)
         {
           reports.push_back(r);
-          exec.onReport(r);
+          about.push_back(exec.onReport(r));
         });
     logonContinuingOrFresh(cfg);
   }
@@ -2465,6 +2472,430 @@ TEST(FixRoutableExecutor, AnUnsentReplaceDoesNotChangeTheQuantityOfTheNextCancel
   }
 }
 
+// An order is called and sized as the venue has it. A replace on its way counts
+// for the request behind it, until the venue refuses the replace.
+TEST(FixRoutableExecutor, TheNextRequestHasTheNameAndTheQuantityTheOrderHasThen)
+{
+  struct Scene : ExecutorHarness
+  {
+    std::vector<fix::Fields> asked;  // the replaces, as sent
+    size_t answered{0};
+
+    Scene() { EXPECT_TRUE(submit(77)); }
+
+    void ask(double qty)
+    {
+      EXPECT_TRUE(exec.replace(77, Price::fromDouble(99.5).raw(), Quantity::fromDouble(qty).raw()));
+      asked.push_back(fix::parseFields(sent.back()));
+      EXPECT_EQ(asked.back()[35], "G");
+    }
+    void refused(Tags names, const char* responseTo = "2", const char* reason = "99")
+    {
+      names.insert(names.end(), {{39, "0"}, {434, responseTo}, {102, reason}});
+      initiator.onFrame(peer.admin("9", names), 0);
+    }
+    void taken(Tags names)
+    {
+      names.insert(names.end(), {{55, "1"}, {150, "5"}, {39, "0"}});
+      initiator.onFrame(peer.admin("8", names), 0);
+    }
+    // The answers to the replaces, in turn.
+    void refuse(const char* reason = "99")
+    {
+      fix::Fields& r = asked.at(answered++);
+      refused({{37, "NONE"}, {11, r[11]}, {41, r[41]}}, "2", reason);
+      EXPECT_EQ(about.back(), 77u);
+    }
+    void take()
+    {
+      fix::Fields& r = asked.at(answered++);
+      taken({{37, "9077"}, {11, r[11]}, {41, r[41]}});
+      EXPECT_EQ(about.back(), 77u);
+    }
+    fix::Fields cancel()
+    {
+      EXPECT_TRUE(exec.cancel(77));
+      return fix::parseFields(sent.back());
+    }
+    // A cancel sent now, which the venue refuses.
+    void refuseCancel(const char* reason)
+    {
+      fix::Fields f = cancel();
+      refused({{11, f[11]}, {41, f[41]}}, "1", reason);
+      EXPECT_EQ(about.back(), 77u);
+    }
+  };
+  struct Case
+  {
+    const char* what;
+    std::function<void(Scene&)> play;
+    const char* quantity;
+    int goesBy;  // 0 = its number, else the replace with that number
+  };
+  const Case cases[] = {
+      {"never replaced", [](Scene&) {}, "5", 0},
+      {"no answer yet", [](Scene& s)
+       { s.ask(3); }, "3", 1},
+      {"refused", [](Scene& s)
+       { s.ask(3); s.refuse(); }, "5", 0},
+      {"refused, the order is unknown", [](Scene& s)
+       { s.ask(3); s.refuse("1"); }, "5", 0},
+      {"taken", [](Scene& s)
+       { s.ask(3); s.take(); }, "3", 1},
+      {"taken, then the next one refused", [](Scene& s)
+       { s.ask(3); s.take(); s.ask(8); s.refuse(); }, "3", 1},
+      {"refused, then the next one taken", [](Scene& s)
+       { s.ask(3); s.refuse(); s.ask(8); s.take(); }, "8", 2},
+      {"two on their way, no answer yet", [](Scene& s)
+       { s.ask(3); s.ask(8); }, "8", 2},
+      {"two on their way, both refused", [](Scene& s)
+       { s.ask(3); s.ask(8); s.refuse(); s.refuse("1"); }, "5", 0},
+      {"two on their way, the first refused", [](Scene& s)
+       { s.ask(3); s.ask(8); s.refuse(); }, "5", 0},
+      {"two on their way, the first taken", [](Scene& s)
+       { s.ask(3); s.ask(8); s.take(); }, "8", 2},
+      {"two on their way, both taken", [](Scene& s)
+       { s.ask(3); s.ask(8); s.take(); s.take(); }, "8", 2},
+      {"two on their way, the second refused", [](Scene& s)
+       { s.ask(3); s.ask(8); s.take(); s.refuse(); }, "3", 1},
+      {"two on their way, the first refused, the second taken", [](Scene& s)
+       { s.ask(3); s.ask(8); s.refuse(); s.take(); }, "8", 2},
+      {"the second answered, the first never", [](Scene& s)
+       { s.ask(3); s.ask(8); s.answered = 1; s.take(); }, "8", 2},
+      {"three on their way, the third never answered", [](Scene& s)
+       { s.ask(3); s.ask(8); s.ask(9); s.take(); s.take(); }, "9", 3},
+      {"the replace is never answered, the cancel refused for another reason", [](Scene& s)
+       { s.ask(3); s.refuseCancel("99"); }, "5", 0},
+      {"the replace is never answered, the cancel refused as too late", [](Scene& s)
+       { s.ask(3); s.refuseCancel("0"); }, "5", 0},
+      {"the replace is never answered, the cancel refused without a reason", [](Scene& s)
+       {
+         s.ask(3);
+         fix::Fields f = s.cancel();
+         s.initiator.onFrame(s.peer.admin("9", {{11, f[11]}, {41, f[41]}, {39, "0"}, {434, "1"}}), 0); }, "5", 0},
+      {"the replace is never answered, the next one refused for its price", [](Scene& s)
+       { s.ask(3); s.ask(8); s.answered = 1; s.refuse(); }, "5", 0},
+      {"the replace is never answered, the cancel declined as a message", [](Scene& s)
+       {
+         s.ask(3);
+         fix::Fields f = s.cancel();
+         s.initiator.onFrame(s.peer.admin("j", {{45, "4"}, {372, "F"}, {379, f[11]}, {380, "3"}}), 0);
+         EXPECT_EQ(s.about.back(), 77u); }, "5", 0},
+      {"the replace is never answered, the refused cancel has no name but the order's", [](Scene& s)
+       { s.ask(3); fix::Fields f = s.cancel(); s.refused({{11, "DESK"}, {41, f[41]}}, "1"); }, "5", 0},
+      {"the second replace is never answered, the cancel refused under the venue's number", [](Scene& s)
+       { s.ask(3); s.take(); s.ask(8); s.cancel(); s.refused({{37, "9077"}}, "1"); }, "3", 1},
+      {"the replace is never answered, 41 of the refusal is not ours", [](Scene& s)
+       { s.ask(3); fix::Fields f = s.cancel(); s.refused({{11, f[11]}, {41, "DESK"}}, "1"); }, "5", 0},
+      {"two cancels, the refusal says by 41 alone which one", [](Scene& s)
+       { s.cancel(); s.ask(3); fix::Fields f = s.cancel(); s.refused({{41, f[41]}}, "1"); }, "5", 0},
+      {"the second taken, the first never answered, then one taken without a name", [](Scene& s)
+       {
+         s.ask(3);
+         s.ask(8);
+         s.answered = 1;
+         s.take();
+         s.ask(9);
+         s.taken({{41, s.asked[1][11]}});
+         s.refuseCancel("99"); }, "9", 3},
+      {"refused under either name", [](Scene& s)
+       { s.ask(3); s.refuseCancel("99"); s.refuseCancel("99"); }, "3", 1},
+      {"refused under either name, then once more", [](Scene& s)
+       { s.ask(3); s.refuseCancel("99"); s.refuseCancel("1"); s.refuseCancel("99"); }, "5", 0},
+      {"refused under either name, pending the second time", [](Scene& s)
+       { s.ask(3); s.refuseCancel("99"); s.refuseCancel("3"); }, "5", 0},
+      {"the replace is taken after all", [](Scene& s)
+       { s.ask(3); s.refuseCancel("99"); s.take(); }, "3", 1},
+      {"the replace is refused after all", [](Scene& s)
+       { s.ask(3); s.refuseCancel("99"); s.refuse(); s.refuseCancel("99"); }, "5", 0},
+      {"two cancels under the name of a replace, both refused", [](Scene& s)
+       {
+         s.ask(3);
+         fix::Fields a = s.cancel();
+         fix::Fields b = s.cancel();
+         s.refused({{11, a[11]}, {41, a[41]}}, "1", "1");
+         s.refused({{11, b[11]}, {41, b[41]}}, "1", "1"); }, "5", 0},
+      {"a cancel refused because a replace is pending", [](Scene& s)
+       { s.ask(3); s.refuseCancel("3"); }, "3", 1},
+      {"the venue never saw the replace", [](Scene& s)
+       { s.ask(3); s.refuseCancel("1"); }, "5", 0},
+      {"the venue never saw the second replace", [](Scene& s)
+       { s.ask(3); s.take(); s.ask(8); s.refuseCancel("1"); }, "3", 1},
+      {"neither of two is answered", [](Scene& s)
+       { s.ask(3); s.ask(8); s.refuseCancel("1"); }, "3", 1},
+      {"neither of two is answered, two cancels refused", [](Scene& s)
+       { s.ask(3); s.ask(8); s.refuseCancel("1"); s.refuseCancel("1"); }, "5", 0},
+      {"neither of two is answered, three cancels refused", [](Scene& s)
+       { s.ask(3); s.ask(8); s.refuseCancel("1"); s.refuseCancel("1"); s.refuseCancel("1"); }, "8", 2},
+      {"the venue never saw the first, the second names it", [](Scene& s)
+       { s.ask(3); s.ask(8); s.answered = 1; s.refuse("1"); }, "5", 0},
+      {"a cancel refused as unknown with a replace behind it", [](Scene& s)
+       {
+         s.ask(3);
+         fix::Fields f = s.cancel();
+         s.ask(8);
+         s.refused({{11, f[11]}, {41, f[41]}}, "1", "1"); }, "5", 0},
+      {"a cancel refused as unknown, no replace on its way", [](Scene& s)
+       { s.ask(3); s.take(); s.refuseCancel("1"); }, "3", 1},
+      {"refused once more than asked", [](Scene& s)
+       { s.ask(3); s.take(); s.answered = 0; s.refuse(); }, "3", 1},
+      {"another order's replace is refused", [](Scene& s)
+       { EXPECT_TRUE(s.submit(78)); s.ask(3); s.refused({{11, "78"}, {41, "78"}}); }, "3", 1},
+      {"a replace sent through the initiator is refused", [](Scene& s)
+       { s.ask(3); s.refused({{11, "500"}, {41, "77"}}); }, "3", 1},
+      {"a replace sent through the initiator is taken", [](Scene& s)
+       { s.ask(3); s.taken({{11, "500"}, {41, "77"}}); }, "3", 1},
+      {"taken without a name for the request", [](Scene& s)
+       { s.ask(3); s.ask(8); s.taken({{41, "77"}}); s.answered = 1; s.refuse(); }, "3", 1},
+      {"taken without a name for the request, a cancel refused as unknown", [](Scene& s)
+       { s.ask(3); s.taken({{41, "77"}}); s.refuseCancel("1"); }, "3", 1},
+      {"a cancel sent before a replace is refused after it", [](Scene& s)
+       {
+         fix::Fields f = s.cancel();
+         s.ask(3);
+         s.take();
+         s.refused({{11, f[11]}, {41, "DESK"}}, "1");
+         EXPECT_EQ(s.about.back(), 77u); }, "3", 1},
+      {"refused without a name for the request", [](Scene& s)
+       { s.ask(3); s.refused({{11, "DESK"}, {41, "77"}}); }, "5", 0},
+      {"a cancel refused without a name for the request", [](Scene& s)
+       { s.ask(3); s.refused({{11, "DESK"}, {41, "77"}}, "1"); }, "3", 1},
+      {"refused under the venue's number alone", [](Scene& s)
+       { s.ask(3); s.take(); s.ask(8); s.refused({{37, "9077"}, {11, "DESK"}, {41, "DESK"}}); }, "3", 1},
+      {"refused for an order of someone else", [](Scene& s)
+       {
+         s.ask(3);
+         s.refused({{37, "77"}, {11, "DESK"}, {41, "DESK"}});
+         EXPECT_EQ(s.about.back(), std::nullopt); }, "3", 1},
+      {"declined as a message", [](Scene& s)
+       {
+         s.ask(3);
+         s.initiator.onFrame(s.peer.admin("j", {{45, "3"}, {372, "G"}, {379, s.asked[0][11]}, {380, "3"}}), 0);
+         EXPECT_EQ(s.about.back(), 77u); }, "5", 0},
+      {"another message declined", [](Scene& s)
+       {
+         s.ask(3);
+         s.initiator.onFrame(s.peer.admin("j", {{45, "3"}, {372, "G"}, {379, "500"}, {380, "3"}}), 0);
+         EXPECT_EQ(s.about.back(), std::nullopt); }, "3", 1},
+      {"a pending replace is not taken yet", [](Scene& s)
+       {
+         s.ask(3);
+         s.initiator.onFrame(s.peer.admin("8", {{11, s.asked[0][11]}, {41, "77"}, {55, "1"}, {150, "E"}, {39, "E"}}), 0);
+         s.refuse(); }, "5", 0},
+      {"filled under the new name before the answer", [](Scene& s)
+       {
+         s.ask(3);
+         s.initiator.onFrame(s.peer.admin("8", {{11, s.asked[0][11]}, {55, "1"}, {150, "F"}, {39, "1"}}), 0);
+         EXPECT_EQ(s.about.back(), 77u);
+         s.take(); }, "3", 1},
+      {"entered again under its number", [](Scene& s)
+       { s.ask(3); EXPECT_TRUE(s.submit(77)); }, "5", 0},
+      {"a replace that was not sent", [](Scene& s)
+       {
+         s.failWrites = 1;
+         EXPECT_FALSE(s.exec.replace(77, Price::fromDouble(99).raw(), Quantity::fromDouble(9).raw())); }, "5", 0},
+      {"refused, then a replace that was not sent", [](Scene& s)
+       {
+         s.ask(3);
+         s.refuse();
+         s.failWrites = 1;
+         EXPECT_FALSE(s.exec.replace(77, Price::fromDouble(99).raw(), Quantity::fromDouble(9).raw())); }, "5", 0},
+      {"a cancel that was not sent", [](Scene& s)
+       { s.ask(3); s.failWrites = 1; EXPECT_FALSE(s.exec.cancel(77)); }, "3", 1},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.what);
+    Scene s;
+    c.play(s);
+    fix::Fields f = s.cancel();
+    EXPECT_EQ(f[35], "F");
+    EXPECT_EQ(f[38], c.quantity);
+    EXPECT_EQ(f[41], c.goesBy == 0 ? "77" : s.asked.at(static_cast<size_t>(c.goesBy) - 1)[11]);
+  }
+}
+
+// No two requests of a session share a ClOrdID, and none has one an order has.
+TEST(FixRoutableExecutor, EveryCancelAndReplaceHasANameOfItsOwn)
+{
+  constexpr int64_t kNow = 1'798'848'000'000'000'000;  // 2027-01-02
+  struct Case
+  {
+    const char* what;
+    std::vector<int64_t> clock;
+    std::vector<uint64_t> names;
+  };
+  constexpr uint64_t kFirst = 1'000'000'000'000'000'000;
+  const Case cases[] = {
+      {"it goes on", {kNow, kNow + 7, kNow + 9}, {kNow, kNow + 7, kNow + 9}},
+      {"it stands still", {kNow, kNow, kNow}, {kNow, kNow + 1, kNow + 2}},
+      {"it goes back", {kNow, kNow - 1000, kNow + 1}, {kNow, kNow + 1, kNow + 2}},
+      {"it counts from its own start", {0, 5, 6}, {kFirst, kFirst + 1, kFirst + 2}},
+      {"it is below zero", {-1, -1, kNow}, {kFirst, kFirst + 1, kNow}},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.what);
+    ExecutorHarness h;
+    // A second account over the same session.
+    fix::FixRoutableExecutor other{h.initiator, 2};
+    int64_t now = 0;
+    h.exec.setClock([&now]
+                    { return now; });
+    other.setClock([&now]
+                   { return now; });
+    ASSERT_TRUE(h.submit(1));
+    ASSERT_TRUE(other.submit(1, Side::BUY, Price::fromDouble(100), Quantity::fromDouble(5), 2));
+    std::vector<uint64_t> names;
+    for (size_t i = 0; i < c.clock.size(); ++i)
+    {
+      now = c.clock[i];
+      ASSERT_TRUE(i == 0   ? h.exec.cancel(1)
+                  : i == 1 ? other.cancel(2)
+                           : h.exec.replace(1, Price::fromDouble(99).raw(), Quantity::fromDouble(1).raw()));
+      names.push_back(std::stoull(fix::parseFields(h.sent.back())[11]));
+    }
+    EXPECT_EQ(names, c.names);
+  }
+}
+
+TEST(FixInitiatorNames, ManyThreadsGetDifferentOnes)
+{
+  Harness h;
+  constexpr size_t kThreads = 4;
+  constexpr size_t kEach = 50'000;
+  std::vector<std::vector<uint64_t>> got(kThreads);
+  std::atomic<size_t> ready{0};
+  std::vector<std::thread> threads;
+  for (std::vector<uint64_t>& mine : got)
+  {
+    threads.emplace_back(
+        [&]
+        {
+          mine.reserve(kEach);
+          ++ready;
+          while (ready.load() != kThreads)
+          {
+            std::this_thread::yield();
+          }
+          for (size_t i = 0; i < kEach; ++i)
+          {
+            mine.push_back(h.initiator.newClOrdId(0));
+          }
+        });
+  }
+  for (std::thread& t : threads)
+  {
+    t.join();
+  }
+  std::set<uint64_t> names;
+  for (const std::vector<uint64_t>& mine : got)
+  {
+    EXPECT_TRUE(std::is_sorted(mine.begin(), mine.end()));
+    names.insert(mine.begin(), mine.end());
+  }
+  EXPECT_EQ(names.size(), kThreads * kEach);
+}
+
+// The venue does not take the message that enters the order: there is no order.
+TEST(FixRoutableExecutor, AnOrderDeclinedAsAMessageIsOver)
+{
+  ExecutorHarness h;
+  ASSERT_TRUE(h.submit(77));
+  ASSERT_TRUE(h.submit(78));
+  const auto cancel = [&h]
+  {
+    EXPECT_TRUE(h.exec.cancel(78));
+    return fix::parseFields(h.sent.back())[11];
+  };
+  const auto declined = [&h](const char* type, const std::string& name)
+  {
+    h.initiator.onFrame(h.peer.admin("j", {{45, "3"}, {372, type}, {379, name}, {380, "3"}}), 0);
+    return h.about.back();
+  };
+  EXPECT_EQ(declined("F", cancel()), 78u);
+  EXPECT_EQ(declined("D", cancel()), 78u);
+  EXPECT_EQ(declined("F", "78"), 78u);
+  EXPECT_EQ(declined("D", "79"), std::nullopt);
+  EXPECT_EQ(h.exec.liveOrderCount(), 2u);
+  EXPECT_EQ(declined("D", "77"), 77u);
+  EXPECT_EQ(h.exec.liveOrderCount(), 1u);
+  EXPECT_FALSE(h.exec.cancel(77));
+  EXPECT_EQ(declined("D", "77"), 77u);
+  EXPECT_TRUE(h.exec.cancel(78));
+}
+
+// onReport() answers with the OrderId the order was submitted under, and goes on
+// doing so for a while after the order has ended.
+TEST(FixRoutableExecutor, AReportOfAnEndedOrderStillNamesIt)
+{
+  ExecutorHarness h;
+  const auto report = [&h](Tags tags, const char* type = "8")
+  {
+    h.initiator.onFrame(h.peer.admin(type, tags), 0);
+    return h.about.back();
+  };
+  const auto sentName = [&h]
+  { return fix::parseFields(h.sent.back())[11]; };
+  ASSERT_TRUE(h.submit(1));
+  EXPECT_EQ(report({{11, "1"}, {150, "0"}, {39, "0"}}), 1u);
+  ASSERT_TRUE(h.exec.replace(1, Price::fromDouble(99).raw(), Quantity::fromDouble(3).raw()));
+  const std::string name = sentName();
+  EXPECT_EQ(report({{11, name}, {41, "1"}, {150, "5"}, {39, "0"}}), 1u);
+  ASSERT_TRUE(h.exec.cancel(1));
+  const std::string cancel = sentName();
+
+  EXPECT_EQ(report({{11, name}, {150, "F"}, {39, "2"}}), 1u);
+  EXPECT_EQ(h.exec.liveOrderCount(), 0u);
+  EXPECT_FALSE(h.exec.cancel(1));
+
+  // The cancel was too late, and the fill is taken back.
+  EXPECT_EQ(report({{11, cancel}, {41, name}, {434, "1"}, {102, "0"}}, "9"), 1u);
+  EXPECT_EQ(report({{11, cancel}, {41, "DESK"}, {434, "1"}, {102, "0"}}, "9"), 1u);
+  EXPECT_EQ(report({{372, "F"}, {379, cancel}, {380, "3"}}, "j"), 1u);
+  EXPECT_EQ(report({{11, name}, {150, "H"}, {39, "0"}}), 1u);
+  EXPECT_EQ(report({{11, "1"}, {150, "H"}, {39, "0"}}), 1u);
+  EXPECT_EQ(report({{11, "900"}, {41, "901"}, {150, "H"}, {39, "0"}}), std::nullopt);
+  EXPECT_EQ(report({{37, "5"}, {150, "H"}, {39, "0"}}), std::nullopt);
+  EXPECT_EQ(report({{45, "3"}, {372, "F"}, {373, "5"}}, "3"), std::nullopt);
+  EXPECT_EQ(h.exec.liveOrderCount(), 0u);
+
+  // The number is used again: the reports of the old order do not end the new one.
+  ASSERT_TRUE(h.submit(1));
+  EXPECT_EQ(report({{11, cancel}, {41, name}, {150, "4"}, {39, "4"}}), 1u);
+  EXPECT_EQ(h.exec.liveOrderCount(), 1u);
+
+  // What is kept is limited.
+  for (OrderId id = 10; id < 10 + 4096; ++id)
+  {
+    ASSERT_TRUE(h.submit(id));
+    ASSERT_EQ(report({{11, std::to_string(id)}, {150, "4"}, {39, "4"}}), id);
+  }
+  EXPECT_EQ(report({{11, cancel}, {41, name}, {150, "4"}, {39, "4"}}), std::nullopt);
+  EXPECT_EQ(report({{11, "10"}, {150, "H"}, {39, "0"}}), 10u);
+}
+
+// What was never sent has no reports.
+TEST(FixRoutableExecutor, AnUnsentOrderOrRequestIsNobodys)
+{
+  ExecutorHarness h;
+  h.failWrites = 1;
+  ASSERT_FALSE(h.submit(1));
+  h.report(1, "4", "4");
+  EXPECT_EQ(h.about.back(), std::nullopt);
+
+  ASSERT_TRUE(h.submit(2));
+  h.failWrites = 1;
+  ASSERT_FALSE(h.exec.cancel(2));
+  ASSERT_TRUE(h.exec.cancel(2));
+  const uint64_t sent = std::stoull(fix::parseFields(h.sent.back())[11]);
+  for (const uint64_t name : {sent - 1, sent})
+  {
+    h.initiator.onFrame(h.peer.admin("9", {{11, std::to_string(name)}, {39, "0"}, {434, "1"}}), 0);
+    EXPECT_EQ(h.about.back(), name == sent ? std::optional<OrderId>{2} : std::nullopt);
+  }
+}
+
 // The first replace is still being written when the second comes, and its write
 // fails. The cancel has the quantity of the last one that was sent.
 TEST(FixRoutableExecutor, AnUnsentReplaceDoesNotUndoTheOneThatFollows)
@@ -2546,6 +2977,73 @@ TEST(FixRoutableExecutor, ACancelHasTheQuantityOfTheReplaceThatWasSentBeforeIt)
   EXPECT_EQ(f[38], "3");
 }
 
+// The venue answers on the reading thread before the write has returned.
+TEST(FixRoutableExecutor, AnAnswerThatComesWhileTheReplaceIsWrittenCounts)
+{
+  for (const bool taken : {true, false})
+  {
+    SCOPED_TRACE(taken ? "taken" : "refused");
+    ExecutorHarness h;
+    ASSERT_TRUE(h.submit(77));
+    std::string last;
+    h.initiator.setSend(
+        [&](const std::string& wire)
+        {
+          last = wire;
+          if (fix::parseFields(wire)[35] != "G")
+          {
+            return true;
+          }
+          if (taken)
+          {
+            fix::ExecutionReport yes;
+            yes.clOrdId = std::stoull(fix::parseFields(wire)[11]);
+            yes.origClOrdId = 77;
+            yes.execType = fix::ExecType::Replaced;
+            h.exec.onReport(yes);
+          }
+          else
+          {
+            fix::CancelReject no;
+            no.clOrdId = std::stoull(fix::parseFields(wire)[11]);
+            no.origClOrdId = 77;
+            no.responseTo = 2;
+            h.exec.onReport(no);
+          }
+          return true;
+        });
+    EXPECT_TRUE(h.exec.replace(77, Price::fromDouble(99).raw(), Quantity::fromDouble(3).raw()));
+    EXPECT_TRUE(h.exec.cancel(77));
+    EXPECT_EQ(fix::parseFields(last)[38], taken ? "3" : "5");
+  }
+}
+
+// The bytes reached the venue, the write still reported a failure.
+TEST(FixRoutableExecutor, ARefusalOfAReplaceWhoseWriteFailedIsCountedOnce)
+{
+  ExecutorHarness h;
+  ASSERT_TRUE(h.submit(77));
+  std::string last;
+  h.initiator.setSend(
+      [&](const std::string& wire)
+      {
+        last = wire;
+        if (fix::parseFields(wire)[35] != "G")
+        {
+          return true;
+        }
+        fix::CancelReject no;
+        no.clOrdId = std::stoull(fix::parseFields(wire)[11]);
+        no.origClOrdId = 77;
+        no.responseTo = 2;
+        h.exec.onReport(no);
+        return false;
+      });
+  EXPECT_FALSE(h.exec.replace(77, Price::fromDouble(99).raw(), Quantity::fromDouble(3).raw()));
+  EXPECT_TRUE(h.exec.cancel(77));
+  EXPECT_EQ(fix::parseFields(last)[38], "5");
+}
+
 // The last fill comes in while the replace is being written, and the write fails.
 TEST(FixRoutableExecutor, AnUnsentReplaceDoesNotBringBackAFinishedOrder)
 {
@@ -2563,6 +3061,733 @@ TEST(FixRoutableExecutor, AnUnsentReplaceDoesNotBringBackAFinishedOrder)
       });
   EXPECT_FALSE(h.exec.replace(77, Price::fromDouble(99).raw(), Quantity::fromDouble(3).raw()));
   EXPECT_EQ(h.exec.liveOrderCount(), 0u);
+}
+
+namespace
+{
+// Order 77 with cancels and replaces on their way, each called by its number: 1
+// is the first one sent. Two replaces of the same quantity are never sent.
+struct ResendScene : ExecutorHarness
+{
+  size_t before{0};
+
+  ResendScene()
+  {
+    EXPECT_TRUE(submit(77));
+    before = sent.size();
+  }
+
+  void replace(double quantity)
+  {
+    EXPECT_TRUE(exec.replace(77, Price::fromDouble(99).raw(), Quantity::fromDouble(quantity).raw()));
+  }
+  void cancel() { EXPECT_TRUE(exec.cancel(77)); }
+
+  fix::Fields request(size_t n) { return fix::parseFields(sent.at(before + n - 1)); }
+
+  void refuse(size_t n, const char* reason = "1")
+  {
+    fix::Fields f = request(n);
+    initiator.onFrame(peer.admin("9", {{11, f[11]}, {41, f[41]}, {39, "0"}, {434, f[35] == "G" ? "2" : "1"}, {102, reason}}), 0);
+    EXPECT_EQ(about.back(), 77u);
+  }
+  // By a venue that does not name the request it refuses.
+  void refuseUnnamed(size_t n)
+  {
+    fix::Fields f = request(n);
+    initiator.onFrame(peer.admin("9", {{41, f[41]}, {39, "0"}, {434, f[35] == "G" ? "2" : "1"}, {102, "1"}}), 0);
+    EXPECT_EQ(about.back(), 77u);
+  }
+  void failToReplace(double quantity)
+  {
+    failWrites = 1;
+    EXPECT_FALSE(exec.replace(77, Price::fromDouble(99).raw(), Quantity::fromDouble(quantity).raw()));
+  }
+  void decline(size_t n)
+  {
+    fix::Fields f = request(n);
+    initiator.onFrame(peer.admin("j", {{45, "3"}, {372, f[35]}, {379, f[11]}, {380, "3"}}), 0);
+    EXPECT_EQ(about.back(), 77u);
+  }
+  void take(size_t n) { answer(n, "5", "0"); }
+  void answer(size_t n, const char* execType, const char* ordStatus)
+  {
+    fix::Fields f = request(n);
+    initiator.onFrame(peer.admin("8", {{37, "9077"}, {11, f[11]}, {41, f[41]}, {55, "1"}, {150, execType}, {39, ordStatus}}), 0);
+  }
+
+  // Each request as type, the order as it calls it (0 = by its number, else by
+  // that request) and quantity.
+  std::string asked()
+  {
+    std::string out;
+    std::map<std::string, size_t> numbers{{"77", 0}};
+    for (size_t n = 1; before + n <= sent.size(); ++n)
+    {
+      fix::Fields f = request(n);
+      EXPECT_TRUE(numbers.emplace(f[11], n).second) << f[11];
+      EXPECT_TRUE(numbers.contains(f[41])) << f[41];
+      out += f[35] + std::to_string(numbers[f[41]]) + ":" + f[38] + " ";
+    }
+    return out;
+  }
+};
+}  // namespace
+
+// The cancel names the order by the replace before it. The venue refused that
+// one, so it refuses the cancel too, and the order works on.
+TEST(FixRoutableExecutor, ACancelRefusedAlongWithTheReplaceBeforeItIsSentAgain)
+{
+  struct Case
+  {
+    const char* what;
+    std::function<void(ResendScene&)> play;
+    const char* asked;
+  };
+  const Case cases[] = {
+      {"both refused", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(1, "99"); EXPECT_EQ(s.asked(), "G0:3 F1:3 "); s.refuse(2); },
+       "G0:3 F1:3 F0:5 "},
+      {"for any reason", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(1, "3"); s.refuse(2, "3"); }, "G0:3 F1:3 F0:5 "},
+      {"declined as messages", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.decline(1); s.decline(2); }, "G0:3 F1:3 F0:5 "},
+      {"refused without the name of the cancel", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(1); s.refuseUnnamed(2); }, "G0:3 F1:3 F0:5 "},
+      {"refused twice, and the next cancel is on its way", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.cancel(); s.refuse(1); s.refuse(2); s.refuse(2); }, "G0:3 F1:3 F1:3 "},
+      {"two replaces refused without the name of the second", [](ResendScene& s)
+       { s.replace(3); s.replace(8); s.cancel(); s.refuse(1); s.refuseUnnamed(2); s.refuseUnnamed(3); },
+       "G0:3 G1:8 F2:8 F0:5 "},
+      {"a replace after the cancel was refused is not sent", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(2); s.failToReplace(8); s.refuse(1); }, "G0:3 F1:3 F0:5 "},
+      {"a second replace passes over the same one", [](ResendScene& s)
+       {
+         s.replace(3);
+         s.replace(8);
+         s.cancel();
+         s.refuse(3);
+         s.replace(9);
+         s.refuse(1);
+         s.cancel(); },
+       "G0:3 G1:8 F2:8 G1:9 F0:5 "},
+      {"the cancel refused first", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(2, "3"); EXPECT_EQ(s.asked(), "G0:3 F1:3 "); s.refuse(1, "99"); },
+       "G0:3 F1:3 F0:5 "},
+      {"the second one is refused too", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(1); s.refuse(2); s.refuse(3); }, "G0:3 F1:3 F0:5 "},
+      {"the first refused last of the replaces", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.replace(8); s.refuse(2, "3"); s.refuse(1, "99"); s.refuse(3); },
+       "G0:3 F1:3 G1:8 F0:5 "},
+      {"a cancel behind a replace whose own one was refused", [](ResendScene& s)
+       { s.replace(3); s.replace(8); s.refuse(1); s.cancel(); }, "G0:3 G1:8 F0:5 "},
+      {"the second one is refused along with a later replace", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(1); s.replace(8); s.refuse(2); s.refuse(3); s.refuse(4); },
+       "G0:3 F1:3 G0:8 F3:8 F0:5 "},
+      {"the second one is refused, then the later replace", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(1); s.replace(8); s.refuse(2); s.refuse(4); s.refuse(3); },
+       "G0:3 F1:3 G0:8 F3:8 F0:5 "},
+      {"a later cancel has its own", [](ResendScene& s)
+       {
+         s.replace(3);
+         s.cancel();
+         s.refuse(1);
+         s.refuse(2);
+         s.refuse(3);
+         s.replace(8);
+         s.cancel();
+         s.refuse(4);
+         s.refuse(5); },
+       "G0:3 F1:3 F0:5 G0:8 F4:8 F0:5 "},
+      {"the order was replaced before", [](ResendScene& s)
+       { s.replace(3); s.take(1); s.replace(8); s.cancel(); s.refuse(2); s.refuse(3); },
+       "G0:3 G1:8 F2:8 F1:3 "},
+      {"behind two refused replaces", [](ResendScene& s)
+       { s.replace(3); s.replace(8); s.cancel(); s.refuse(1); s.refuse(2); s.refuse(3); },
+       "G0:3 G1:8 F2:8 F0:5 "},
+      {"between two refused replaces", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.replace(8); s.refuse(1); s.refuse(2); s.refuse(3); },
+       "G0:3 F1:3 G1:8 F0:5 "},
+      {"between two refused replaces, the cancel answered last", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.replace(8); s.refuse(1); s.refuse(3); s.refuse(2); },
+       "G0:3 F1:3 G1:8 F0:5 "},
+      {"between two refused replaces, with a third", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.replace(8); s.replace(9); s.refuse(1); s.refuse(2); s.refuse(3); s.refuse(4); },
+       "G0:3 F1:3 G1:8 G3:9 F0:5 "},
+      {"two cancels make one", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.cancel(); s.refuse(1); s.refuse(2); EXPECT_EQ(s.asked(), "G0:3 F1:3 F1:3 "); s.refuse(3); },
+       "G0:3 F1:3 F1:3 F0:5 "},
+      {"two cancels refused before the replace make one", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.cancel(); s.refuse(2, "3"); s.refuse(3, "3"); s.refuse(1); },
+       "G0:3 F1:3 F1:3 F0:5 "},
+      {"another cancel is on its way", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(1); s.cancel(); s.refuse(2); s.refuse(3); }, "G0:3 F1:3 F0:5 "},
+      {"another cancel went out between the two refusals", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(2); s.cancel(); s.refuse(1); }, "G0:3 F1:3 F0:5 "},
+      {"an earlier cancel was never answered", [](ResendScene& s)
+       { s.cancel(); s.replace(3); s.cancel(); s.refuse(2); s.refuse(3); }, "F0:5 G0:3 F2:3 F0:5 "},
+
+      {"the replace was taken", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.take(1); s.refuse(2, "0"); }, "G0:3 F1:3 "},
+      {"the replace was taken after the cancel was refused", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(2, "3"); s.take(1); }, "G0:3 F1:3 "},
+      {"a replace behind it was taken, so it was taken too", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.replace(8); s.refuse(2, "3"); s.take(3); }, "G0:3 F1:3 G1:8 "},
+      {"a replace that passes it over was taken, so it was not", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.cancel(); s.refuse(2); s.replace(8); s.refuse(3); s.take(4); },
+       "G0:3 F1:3 F1:3 G0:8 F4:8 "},
+      {"the order was replaced after the cancel was refused", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(2); s.replace(8); s.take(3); }, "G0:3 F1:3 G0:8 "},
+      {"the order was replaced between the two refusals", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(2); s.replace(8); s.refuse(1); s.take(3); }, "G0:3 F1:3 G0:8 "},
+      {"the replace was not answered", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(2); }, "G0:3 F1:3 "},
+      {"another replace was refused", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.replace(8); s.take(1); s.refuse(3); s.refuse(2, "0"); }, "G0:3 F1:3 G1:8 "},
+      {"another replace was refused after the cancel", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.replace(8); s.refuse(2, "3"); s.take(1); s.refuse(3); }, "G0:3 F1:3 G1:8 "},
+      {"no replace before it", [](ResendScene& s)
+       { s.cancel(); s.refuse(1); }, "F0:5 "},
+      {"a replace behind a refused one", [](ResendScene& s)
+       { s.replace(3); s.replace(8); s.refuse(1); s.refuse(2); }, "G0:3 G1:8 "},
+      {"the order ended between the two refusals", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(1); s.report(77, "F", "2"); s.refuse(2); }, "G0:3 F1:3 "},
+      {"the order ended before both", [](ResendScene& s)
+       { s.replace(3); s.cancel(); s.refuse(2, "3"); s.report(77, "F", "2"); s.refuse(1); }, "G0:3 F1:3 "},
+  };
+  for (const Case& c : cases)
+  {
+    SCOPED_TRACE(c.what);
+    ResendScene s;
+    c.play(s);
+    EXPECT_EQ(s.asked(), c.asked);
+  }
+}
+
+namespace
+{
+// A venue that knows an order by one name at a time. It acts on requests in the
+// order they were sent, and its answers can be handed over in any other.
+struct StrictVenue
+{
+  ResendScene s;
+  std::string name{"77"};
+  std::set<std::string> knew{"77"};
+  bool ended{false};
+  std::string lastCancel;  // 41
+  std::string accepts;     // for each replace, y or n
+  size_t replaces{0};
+  size_t cancels{0};
+  size_t cancelsRefused{0};  // and the caller was told
+  bool goesOn{false};        // the caller replaced the order after that
+  std::vector<fix::InboundReport> answers;
+  std::string log;
+
+  explicit StrictVenue(std::string accepts) : accepts(std::move(accepts)) {}
+
+  // What was sent since the last time.
+  void act(bool byCaller)
+  {
+    while (s.before + answers.size() < s.sent.size())
+    {
+      fix::Fields f = s.request(answers.size() + 1);
+      const bool replace = f[35] == "G";
+      const bool wanted = !replace || accepts.at(replaces++) == 'y';
+      if (!replace)
+      {
+        EXPECT_TRUE(byCaller || !goesOn) << log;
+        goesOn = false;
+        ++cancels;
+        lastCancel = f[41];
+      }
+      if (ended || f[41] != name || !wanted)
+      {
+        fix::CancelReject no;
+        no.clOrdId = std::stoull(f[11]);
+        no.origClOrdId = std::stoull(f[41]);
+        no.responseTo = replace ? 2 : 1;
+        no.reason = ended ? 0 : f[41] != name ? 1
+                                              : 99;
+        answers.emplace_back(no);
+        continue;
+      }
+      fix::ExecutionReport yes;
+      yes.clOrdId = std::stoull(f[11]);
+      yes.origClOrdId = std::stoull(f[41]);
+      yes.execType = replace ? fix::ExecType::Replaced : fix::ExecType::Canceled;
+      yes.ordStatus = replace ? "0" : "4";
+      answers.emplace_back(yes);
+      ended = !replace;
+      if (replace)
+      {
+        name = f[11];
+        knew.insert(name);
+      }
+    }
+  }
+
+  void send(char what, double quantity)
+  {
+    log += what;
+    if (what == 'G')
+    {
+      goesOn = cancels > 0 && cancelsRefused == cancels;
+      s.exec.replace(77, Price::fromDouble(99).raw(), Quantity::fromDouble(quantity).raw());
+    }
+    else
+    {
+      s.exec.cancel(77);
+    }
+    act(/*byCaller*/ true);
+  }
+
+  void handOver(size_t n)
+  {
+    log += std::to_string(n + 1);
+    const fix::InboundReport answer = answers.at(n);
+    const auto* no = std::get_if<fix::CancelReject>(&answer);
+    cancelsRefused += no != nullptr && no->responseTo == 1 ? 1 : 0;
+    s.exec.onReport(answer);
+    act(/*byCaller*/ false);
+  }
+};
+}  // namespace
+
+// Two replaces and one or two cancels, the answers handed over at every moment
+// and in every order: a cancel is never lost behind a replace that failed, unless
+// the caller goes on with the order once it is refused.
+TEST(FixRoutableExecutor, ACancelIsNotLostInAnyOrderOfAnswers)
+{
+  size_t runs = 0;
+  for (const std::string requests : {"GGF", "GFG", "FGG", "GGFF", "GFGF", "GFFG", "FGGF", "FGFG", "FFGG"})
+  {
+    for (const std::string accepts : {"nn", "ny", "yn", "yy"})
+    {
+      // At each step: 0 = send the next request, n = hand over the n-th answer
+      // of those not handed over yet. Every list of choices is tried.
+      std::vector<size_t> choices;
+      for (;;)
+      {
+        StrictVenue v(accepts);
+        std::vector<size_t> waiting;  // answers by number
+        size_t seen = 0;
+        size_t sent = 0;
+        bool inTurn = true;
+        std::vector<size_t> options;
+        for (size_t step = 0;; ++step)
+        {
+          for (; seen < v.answers.size(); ++seen)
+          {
+            waiting.push_back(seen);
+          }
+          const size_t canSend = sent < requests.size() ? 1 : 0;
+          options.push_back(canSend + waiting.size());
+          if (options.back() == 0)
+          {
+            options.pop_back();
+            break;
+          }
+          if (step == choices.size())
+          {
+            choices.push_back(0);
+          }
+          size_t pick = choices[step];
+          if (canSend == 1 && pick == 0)
+          {
+            v.send(requests[sent], static_cast<double>(6 + sent));
+            ++sent;
+            continue;
+          }
+          pick -= canSend;
+          inTurn = inTurn && pick == 0;
+          const size_t n = waiting[pick];
+          waiting.erase(waiting.begin() + static_cast<std::ptrdiff_t>(pick));
+          v.handOver(n);
+        }
+        ++runs;
+        const std::string what = requests + " " + accepts + ": " + v.log;
+        EXPECT_TRUE(v.ended || v.goesOn || v.knew.contains(v.lastCancel)) << what;
+        EXPECT_TRUE(v.ended || !inTurn) << what;
+        EXPECT_EQ(v.s.exec.liveOrderCount(), v.ended ? 0u : 1u) << what;
+        // One more for each refused replace at the most.
+        EXPECT_LE(v.cancels, requests.size()) << what;
+
+        while (!choices.empty() && choices.back() + 1 == options[choices.size() - 1])
+        {
+          choices.pop_back();
+        }
+        if (choices.empty())
+        {
+          break;
+        }
+        ++choices.back();
+      }
+      if (HasFailure())
+      {
+        return;
+      }
+    }
+  }
+  EXPECT_GT(runs, 2700u);
+}
+
+// It is written like any other cancel, and its answer ends the order.
+TEST(FixRoutableExecutor, TheCancelSentAgainIsOfTheSameOrder)
+{
+  ResendScene s;
+  s.replace(3);
+  s.cancel();
+  s.refuse(1);
+  s.refuse(2);
+  fix::Fields f = s.request(3);
+  EXPECT_EQ(f[55], "1");
+  EXPECT_EQ(f[54], "1");
+  EXPECT_EQ(s.exec.liveOrderCount(), 1u);
+  s.answer(3, "4", "4");
+  EXPECT_EQ(s.about.back(), 77u);
+  EXPECT_EQ(s.exec.liveOrderCount(), 0u);
+}
+
+// No session for it at that moment: nothing is sent, then or later, and the
+// order can be cancelled when there is one.
+TEST(FixRoutableExecutor, ACancelThatCannotBeSentAgainIsLeftToTheCaller)
+{
+  for (const bool writeFails : {true, false})
+  {
+    SCOPED_TRACE(writeFails ? "the write fails" : "the session is down");
+    ResendScene s;
+    s.replace(3);
+    s.cancel();
+    s.refuse(1);
+    fix::Fields f = s.request(2);
+    fix::CancelReject no;
+    no.clOrdId = std::stoull(f[11]);
+    no.origClOrdId = std::stoull(f[41]);
+    no.responseTo = 1;
+    no.reason = 1;
+    if (writeFails)
+    {
+      s.failWrites = 1;
+    }
+    else
+    {
+      s.initiator.disconnected("closed", 0);
+    }
+    EXPECT_EQ(s.exec.onReport(no), 77u);
+    EXPECT_EQ(s.asked(), "G0:3 F1:3 ");
+    EXPECT_EQ(s.exec.liveOrderCount(), 1u);
+
+    if (!writeFails)
+    {
+      s.peer = Peer{};
+      s.logon(s.peer);
+    }
+    const size_t sent = s.sent.size();
+    s.exec.onReport(no);
+    EXPECT_TRUE(s.submit(78));
+    EXPECT_EQ(s.sent.size(), sent + 1);
+    s.cancel();
+    f = fix::parseFields(s.sent.back());
+    EXPECT_EQ(f[35], "F");
+    EXPECT_EQ(f[41], "77");
+    EXPECT_EQ(f[38], "5");
+  }
+}
+
+// Both refusals come while the executor is writing: the initiator is locked, so
+// the cancel goes out when that send is done.
+TEST(FixRoutableExecutor, RefusalsThatComeInsideASendAreActedOnAfterIt)
+{
+  const std::pair<const char*, std::function<void(ResendScene&)>> sends[] = {
+      {"F", [](ResendScene& s)
+       { s.cancel(); }},
+      {"D", [](ResendScene& s)
+       { s.cancel(); EXPECT_TRUE(s.submit(78)); }},
+      {"G", [](ResendScene& s)
+       {
+         s.cancel();
+         EXPECT_TRUE(s.submit(78));
+         EXPECT_TRUE(s.exec.replace(78, Price::fromDouble(99).raw(), Quantity::fromDouble(4).raw())); }},
+      {"G", [](ResendScene& s)
+       { s.cancel(); s.replace(4); }},
+  };
+  for (const auto& [inside, play] : sends)
+  {
+    for (const bool sentOk : {true, false})
+    {
+      SCOPED_TRACE(std::string(inside) + (sentOk ? "" : ", and the write fails"));
+      ResendScene s;
+      s.replace(3);
+      std::vector<fix::Fields> wrote;
+      bool answered = false;
+      s.initiator.setSend(
+          [&](const std::string& wire)
+          {
+            wrote.push_back(fix::parseFields(wire));
+            if (answered || wrote.back()[35] != inside)
+            {
+              return true;
+            }
+            answered = true;
+            fix::CancelReject no;
+            fix::Fields g = s.request(1);
+            no.clOrdId = std::stoull(g[11]);
+            no.origClOrdId = 77;
+            no.responseTo = 2;
+            s.exec.onReport(no);
+            no.clOrdId = std::stoull(wrote.front()[11]);
+            no.origClOrdId = std::stoull(g[11]);
+            no.responseTo = 1;
+            s.exec.onReport(no);
+            // The bytes that were answered did leave.
+            return sentOk || inside != std::string("F");
+          });
+      if (sentOk || inside != std::string("F"))
+      {
+        play(s);
+      }
+      else
+      {
+        EXPECT_FALSE(s.exec.cancel(77));
+      }
+      ASSERT_TRUE(answered);
+      EXPECT_EQ(wrote.back()[35], "F");
+      EXPECT_EQ(wrote.back()[41], "77");
+      EXPECT_EQ(wrote.back()[38], "5");
+      EXPECT_EQ(std::count_if(wrote.begin(), wrote.end(), [](fix::Fields& f)
+                              { return f[35] == "F"; }),
+                2);
+    }
+  }
+}
+
+TEST(FixRoutableExecutor, OneSendIsFollowedByTheCancelsOfAllOrders)
+{
+  ExecutorHarness h;
+  std::vector<fix::Fields> wrote;
+  h.initiator.setSend(
+      [&](const std::string& wire)
+      {
+        wrote.push_back(fix::parseFields(wire));
+        if (wrote.back()[35] != "D" || wrote.back()[11] != "3")
+        {
+          return true;
+        }
+        const size_t before = wrote.size();
+        for (size_t i = 0; i < before; ++i)
+        {
+          fix::Fields f = wrote[i];
+          if (f[35] != "D")
+          {
+            fix::CancelReject no;
+            no.clOrdId = std::stoull(f[11]);
+            no.origClOrdId = std::stoull(f[41]);
+            no.responseTo = f[35] == "G" ? 2 : 1;
+            h.exec.onReport(no);
+          }
+        }
+        return true;
+      });
+  for (const OrderId id : {1, 2})
+  {
+    EXPECT_TRUE(h.submit(id));
+    EXPECT_TRUE(h.exec.replace(id, Price::fromDouble(99).raw(), Quantity::fromDouble(3).raw()));
+    EXPECT_TRUE(h.exec.cancel(id));
+  }
+  wrote.erase(std::remove_if(wrote.begin(), wrote.end(), [](fix::Fields& f)
+                             { return f[35] == "D"; }),
+              wrote.end());
+  EXPECT_TRUE(h.submit(3));
+  ASSERT_EQ(wrote.size(), 7u);
+  EXPECT_EQ(wrote[4][35], "D");
+  EXPECT_EQ(wrote[5][35] + wrote[5][41], "F1");
+  EXPECT_EQ(wrote[6][35] + wrote[6][41], "F2");
+}
+
+// What happens to the order while the cancel waits for a send to be done.
+TEST(FixRoutableExecutor, TheCancelSentAgainIsGivenUpWhenItHasNoUse)
+{
+  enum class Meanwhile
+  {
+    Filled,
+    EnteredAgain,
+    Cancelled,
+    Replaced,
+    NotReplaced,
+  };
+  for (const Meanwhile what :
+       {Meanwhile::Filled, Meanwhile::EnteredAgain, Meanwhile::Cancelled, Meanwhile::Replaced,
+        Meanwhile::NotReplaced})
+  {
+    SCOPED_TRACE(static_cast<int>(what));
+    ResendScene s;
+    s.replace(3);
+    s.cancel();
+    fix::Fields g = s.request(1);
+    fix::Fields f = s.request(2);
+    std::thread other;
+    std::string wrote;
+    s.initiator.setSend(
+        [&](const std::string& wire)
+        {
+          wrote += fix::parseFields(wire)[35];
+          if (wrote.size() > 1)
+          {
+            return what != Meanwhile::NotReplaced || wrote.back() != 'G';
+          }
+          fix::CancelReject no;
+          no.clOrdId = std::stoull(g[11]);
+          no.origClOrdId = 77;
+          no.responseTo = 2;
+          s.exec.onReport(no);
+          no.clOrdId = std::stoull(f[11]);
+          no.origClOrdId = std::stoull(g[11]);
+          no.responseTo = 1;
+          s.exec.onReport(no);
+          if (what == Meanwhile::Filled || what == Meanwhile::EnteredAgain)
+          {
+            fix::ExecutionReport fill;
+            fill.clOrdId = 77;
+            fill.execType = fix::ExecType::Trade;
+            fill.ordStatus = "2";
+            EXPECT_EQ(s.exec.onReport(fill), 77u);
+          }
+          if (what == Meanwhile::EnteredAgain)
+          {
+            other = std::thread([&s]
+                                { EXPECT_TRUE(s.submit(77)); });
+            while (s.exec.liveOrderCount() < 2)
+            {
+              std::this_thread::yield();
+            }
+          }
+          if (what != Meanwhile::Filled && what != Meanwhile::EnteredAgain)
+          {
+            uint64_t name = s.initiator.newClOrdId(0);
+            other = std::thread([&s, what]
+                                {
+                                  const bool done = what == Meanwhile::Cancelled
+                                                        ? s.exec.cancel(77)
+                                                        : s.exec.replace(77, Price::fromDouble(99).raw(),
+                                                                         Quantity::fromDouble(4).raw());
+                                  EXPECT_EQ(done, what != Meanwhile::NotReplaced); });
+            // Until the request has taken a name of its own, and is noted.
+            while (s.initiator.newClOrdId(0) == ++name)
+            {
+              std::this_thread::yield();
+            }
+            s.exec.liveOrderCount();
+          }
+          return true;
+        });
+    EXPECT_TRUE(s.submit(78));
+    if (other.joinable())
+    {
+      other.join();
+    }
+    const std::map<Meanwhile, std::string> expected = {{Meanwhile::Filled, "D"},
+                                                       {Meanwhile::EnteredAgain, "DD"},
+                                                       {Meanwhile::Cancelled, "DF"},
+                                                       {Meanwhile::Replaced, "DG"},
+                                                       {Meanwhile::NotReplaced, "DGF"}};
+    EXPECT_EQ(wrote, expected.at(what));
+  }
+}
+
+// Orders worked by several threads while another one reads the answers. Every
+// replace is refused, and every cancel that names an order by one.
+TEST(FixRoutableExecutor, EveryCancelReachesItsOrderWhenManyThreadsSend)
+{
+  constexpr OrderId kThreads = 4;
+  constexpr OrderId kEach = 50;
+  ExecutorHarness h;
+  std::mutex m;
+  std::condition_variable came;
+  std::deque<fix::Fields> wire;
+  bool done = false;
+  h.initiator.setSend(
+      [&](const std::string& w)
+      {
+        std::lock_guard<std::mutex> lk(m);
+        wire.push_back(fix::parseFields(w));
+        came.notify_one();
+        return true;
+      });
+  std::map<std::string, int> cancels;  // by 41
+  std::thread venue(
+      [&]
+      {
+        for (;;)
+        {
+          fix::Fields f;
+          {
+            std::unique_lock<std::mutex> lk(m);
+            came.wait(lk, [&]
+                      { return !wire.empty() || done; });
+            if (wire.empty())
+            {
+              return;
+            }
+            f = wire.front();
+            wire.pop_front();
+          }
+          if (f[35] == "D")
+          {
+            continue;
+          }
+          if (f[35] == "F" && f[41].size() < 19)
+          {
+            ++cancels[f[41]];
+            fix::ExecutionReport e;
+            e.clOrdId = std::stoull(f[11]);
+            e.origClOrdId = std::stoull(f[41]);
+            e.execType = fix::ExecType::Canceled;
+            e.ordStatus = "4";
+            h.exec.onReport(e);
+            continue;
+          }
+          fix::CancelReject no;
+          no.clOrdId = std::stoull(f[11]);
+          no.origClOrdId = std::stoull(f[41]);
+          no.responseTo = f[35] == "G" ? 2 : 1;
+          no.reason = 1;
+          h.exec.onReport(no);
+        }
+      });
+  std::vector<std::thread> senders;
+  for (OrderId t = 0; t < kThreads; ++t)
+  {
+    senders.emplace_back(
+        [&h, t]
+        {
+          for (OrderId id = 1 + t * kEach; id <= (t + 1) * kEach; ++id)
+          {
+            EXPECT_TRUE(h.submit(id));
+            EXPECT_TRUE(h.exec.replace(id, Price::fromDouble(99).raw(), Quantity::fromDouble(3).raw()));
+            EXPECT_TRUE(h.exec.cancel(id));
+          }
+        });
+  }
+  for (std::thread& t : senders)
+  {
+    t.join();
+  }
+  for (int i = 0; i < 5000 && h.exec.liveOrderCount() != 0; ++i)
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  EXPECT_EQ(h.exec.liveOrderCount(), 0u);
+  {
+    std::lock_guard<std::mutex> lk(m);
+    done = true;
+    came.notify_one();
+  }
+  venue.join();
+  EXPECT_EQ(cancels.size(), kThreads * kEach);
+  for (const auto& [name, times] : cancels)
+  {
+    EXPECT_EQ(times, 1) << name;
+  }
 }
 
 // The order a dead session refused is at the backup, and only there: the primary
@@ -2619,7 +3844,6 @@ TEST(FixRoutableExecutor, ARouterFailsOverAndTheRefusedOrderStaysUnsent)
 
 namespace
 {
-using Tags = std::vector<std::pair<int, std::string>>;
 using Working = std::map<OrderId, std::string>;
 
 struct NamesHarness : ExecutorHarness
@@ -2669,7 +3893,8 @@ struct NamesHarness : ExecutorHarness
       }
       fix::Fields f = fix::parseFields(sent.back());
       EXPECT_EQ(f[35], "F");
-      EXPECT_EQ(f[11], f[41]);
+      EXPECT_GT(f[11].size(), 18u);
+      EXPECT_NE(f[11], f[41]);
       out[id] = f[41];
     }
     EXPECT_EQ(out.size(), exec.liveOrderCount());
@@ -2751,6 +3976,16 @@ TEST(FixRoutableExecutor, AnOrderNumberedZeroTakesNoReportOfAnother)
   NamesHarness h({0, 1});
   h.canceled({{11, "1"}});
   EXPECT_EQ(h.working(), (Working{{0, "0"}}));
+
+  h.canceled({{37, "0"}});
+  EXPECT_EQ(h.about.back(), 0u);
+  h.canceled({{11, "DESK"}});
+  EXPECT_EQ(h.about.back(), std::nullopt);
+
+  ASSERT_TRUE(h.submit(0));
+  ASSERT_TRUE(h.exec.cancel(0));
+  h.initiator.onFrame(h.peer.admin("9", {{11, "DESK"}, {41, "DESK"}, {434, "1"}, {102, "1"}}), 0);
+  EXPECT_EQ(h.about.back(), std::nullopt);
 }
 
 TEST(FixRoutableExecutor, AnOrderReplacedTwiceEndsUnderItsLastNameAndFreesThemAll)
@@ -2982,7 +4217,7 @@ TEST(FixRoutableExecutor, AnOrderSentAgainUnderItsNumberHasNoneOfTheOldNames)
   EXPECT_EQ(h.working(), (Working{{1, "1"}}));
 }
 
-TEST(FixRoutableExecutor, RequestsAreTheSameBytesButForTheCurrentName)
+TEST(FixRoutableExecutor, RequestsCarryTheCurrentNameAndOneOfTheirOwn)
 {
   using Texts = std::vector<std::string>;
   const auto requests = [](const char* name)
@@ -3005,20 +4240,20 @@ TEST(FixRoutableExecutor, RequestsAreTheSameBytesButForTheCurrentName)
     return out;
   };
   const Texts underItsNumber{
-      "8=FIX.4.4|9=79|35=F|34=3|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
-      "41=1|11=1|55=1|54=1|38=5|10=077|",
-      "8=FIX.4.4|9=92|35=G|34=4|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
-      "41=1|11=1|55=1|54=1|38=3|40=2|44=99.5|10=151|",
-      "8=FIX.4.4|9=79|35=F|34=5|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
-      "41=1|11=1|55=1|54=1|38=3|10=077|",
+      "8=FIX.4.4|9=97|35=F|34=3|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
+      "41=1|11=1000000000000000000|55=1|54=1|38=5|10=173|",
+      "8=FIX.4.4|9=110|35=G|34=4|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
+      "41=1|11=1000000000000000001|55=1|54=1|38=3|40=2|44=99.5|10=031|",
+      "8=FIX.4.4|9=115|35=F|34=5|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
+      "41=1000000000000000001|11=1000000000000000002|55=1|54=1|38=3|10=055|",
   };
   const Texts underSeven{
-      "8=FIX.4.4|9=79|35=F|34=3|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
-      "41=7|11=7|55=1|54=1|38=5|10=089|",
-      "8=FIX.4.4|9=92|35=G|34=4|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
-      "41=7|11=7|55=1|54=1|38=3|40=2|44=99.5|10=163|",
-      "8=FIX.4.4|9=79|35=F|34=5|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
-      "41=7|11=7|55=1|54=1|38=3|10=089|",
+      "8=FIX.4.4|9=97|35=F|34=3|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
+      "41=7|11=1000000000000000000|55=1|54=1|38=5|10=179|",
+      "8=FIX.4.4|9=110|35=G|34=4|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
+      "41=7|11=1000000000000000001|55=1|54=1|38=3|40=2|44=99.5|10=037|",
+      "8=FIX.4.4|9=115|35=F|34=5|49=CLIENT|56=VENUE|52=19700101-00:00:00.000|"
+      "41=1000000000000000001|11=1000000000000000002|55=1|54=1|38=3|10=055|",
   };
   EXPECT_EQ(requests(nullptr), underItsNumber);
   EXPECT_EQ(requests("1"), underItsNumber);
