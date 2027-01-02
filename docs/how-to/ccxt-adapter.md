@@ -557,7 +557,7 @@ On a spot market many exchanges take the fee of a purchase out of the coins: of 
 
 - `self.position()` and `ctx.position` are 0.999 after the purchase, in `on_fill` already. `event.fill_qty` is 1.0, what was traded, and the entry price is the price of the trade. `self.market_sell(self.position(sym))` and `self.close_position()` sell all of it.
 - A fee in USDT, in BNB or in any other currency changes nothing, and neither does a fee of a contract. A rebate in the coin is added.
-- What is left of a position that has been sold, and is less than one step of the order size, is 0. So is the position of a strategy that has sold as much as it has bought, when the fee came out of other coins of the account.
+- What is left of a position that has been sold, and is less than one step of the order size, is 0. The step of a spot symbol is its `lot_size`; of a contract that is `None`. So is the position of a strategy that has sold as much as it has bought, when the fee came out of other coins of the account.
 - Buy a little more than the least the exchange takes. Of a purchase of exactly the least, 0.999 of it is left, which no order can sell: the exchange refuses `close_position()`, and the position does not become 0.
 - Where the order does not tell its fee, the broker asks for the trades of the order (`fetchOrderTrades`, or `fetchMyTrades`). `on_fill` does not wait for that: it sees 1.0, and the position becomes 0.999 when the answer is there, without a callback. To sell from `on_fill` on such an exchange, sell less than the position, or wait for a later event.
 - Where the trades do not tell it either, the log has a warning, and the position stays at 1.0.

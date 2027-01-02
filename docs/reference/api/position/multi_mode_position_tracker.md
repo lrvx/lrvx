@@ -117,7 +117,12 @@ A fee that a spot venue takes in the coin itself comes with the event (`OrderEve
 tracker.setSizeSteps([](SymbolId) { return Quantity::fromDouble(0.01); });
 ```
 
-Of 1 bought 0.999 is held, and with a step of 0.01 only 0.99 can be sold. With `setSizeSteps()` the 0.009 left after the sale count as 0. Without it they stay a position. A `Runner` and a `LiveEngine` set it for the trackers of their strategies.
+Of 1 bought 0.999 is held, and with a step of 0.01 only 0.99 can be sold. With `setSizeSteps()` the 0.009 left after the sale count as 0. Without it they stay a position. If that sale was a part of an order, the next part sells them at their entry price, so an order filled in parts realizes what it would in one fill. There are two exceptions, where the two can differ by up to the fee times the move of the price:
+
+- an order that closes the position or turns it over, and has a fee in the coin itself;
+- with `AVERAGE`, an order that adds to a position and has a fee in the coin.
+
+A `Runner` and a `LiveEngine` set the steps for the trackers of their strategies.
 
 ## Reconciliation
 

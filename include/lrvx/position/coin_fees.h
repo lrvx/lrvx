@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <optional>
+#include <utility>
 
 namespace lrvx
 {
@@ -31,17 +33,31 @@ namespace detail
 //
 // The venue may fill the order that closes it in parts. What a part has left is
 // remembered until a fill of another order, and the next part goes on from it: the
-// position after an order does not depend on how the order was split.
+// position after an order, and what it has realized, do not depend on how the order
+// was split.
 class CoinFees
 {
  public:
   // The trackers tell of these two with every fill, also before the first fee.
-  void onOpenedFromFlat() { _isReduced = false; }
+  void onOpenedFromFlat(OrderId orderId)
+  {
+    _isReduced = false;
+    _filledBy = orderId;
+  }
   void onReduced(OrderId orderId)
   {
     _isReduced = true;
-    _reducedBy = orderId;
+    _filledBy = orderId;
   }
+
+  // A fill of the order finds no position. What its last fill has left is held
+  // again, if the order is the one that closed the position.
+  int64_t takeUpRest(OrderId orderId)
+  {
+    return _dropped == 0 || orderId == 0 || orderId != _orderId ? 0 : std::exchange(_dropped, 0);
+  }
+  // None for what a fee alone has left: that was never bought or sold.
+  const std::optional<Price>& entryOfRest() const { return _entryOfRest; }
 
   // The fill of `ev` has made the position `held`, in raws. Returns what is held
   // after its fee.
@@ -50,7 +66,7 @@ class CoinFees
     const int64_t fee = ev.baseFee.raw();
     if (_orderId == 0 && ev.fillQty.isZero())
     {
-      _orderId = _reducedBy;  // filled before the first fee
+      _orderId = _filledBy;  // filled before the first fee
     }
     const bool isSameOrder = ev.order.id != 0 && ev.order.id == _orderId;
     if (!isSameOrder && !ev.fillQty.isZero())
@@ -77,11 +93,26 @@ class CoinFees
     {
       _orderFees += fee;
     }
+    if (!isSameSide(_dropped, left))
+    {
+      _entryOfRest.reset();
+    }
     _dropped = _isClosed ? left : 0;
     return _isClosed ? 0 : left;
   }
 
+  // After settle(): what was held, at this average price, counts as 0 now.
+  void onDropped(int64_t held, Price entry)
+  {
+    if (isSameSide(held, _dropped))
+    {
+      _entryOfRest = entry;
+    }
+  }
+
  private:
+  static bool isSameSide(int64_t a, int64_t b) { return a > 0 ? b > 0 : a < 0 && b < 0; }
+
   static bool isBelowStep(SymbolId symbol, int64_t left, const SizeStepOf& stepOf)
   {
     return stepOf && std::abs(left) < stepOf(symbol).raw();
@@ -91,8 +122,9 @@ class CoinFees
   // Of the order that was filled last.
   OrderId _orderId{0};
   int64_t _orderFees{0};
-  OrderId _reducedBy{0};
+  OrderId _filledBy{0};
   int64_t _dropped{0};
+  std::optional<Price> _entryOfRest;
   bool _isClosed{false};
   bool _isReduced{false};
 };
