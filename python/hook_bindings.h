@@ -772,7 +772,7 @@ class PyMarketDataRecorderCxxAdapter : public IMarketDataRecorder
                    { callHook(_delegate, "on_stop"); },
                    "MarketDataRecorderHook.on_stop");
   }
-  void onTrade(const TradeEvent& event) override
+  void onTrade(const TradeEvent& event, UnixNanos /*received*/) override
   {
     invokeUnderGil([&]
                    { callHook(_delegate, "on_trade", toPyTrade(event, nameOf(event.trade.symbol))); },
@@ -780,7 +780,7 @@ class PyMarketDataRecorderCxxAdapter : public IMarketDataRecorder
   }
   // on_book_update tells a snapshot from a delta and has no room for a third
   // kind, so a top goes to on_book_top, and only when the hook defines it.
-  void onBookUpdate(const BookUpdateEvent& event) override
+  void onBookUpdate(const BookUpdateEvent& event, UnixNanos /*received*/) override
   {
     const BookUpdate& book = event.update;
     if (book.type == BookUpdateType::TOP_OF_BOOK)

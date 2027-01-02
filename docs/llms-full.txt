@@ -13686,6 +13686,8 @@ Segment metadata, in file-name order.
 | `symbol_id` | `uint32` | Symbol ID |
 | `side` | `uint8` | 0 = buy, 1 = sell |
 
+What `recv_ts_ns` holds depends on who wrote the tape: see [Receive time](../../spec/lrvx.md#receive-time).
+
 ### PyBBO Dtype
 
 | Field | Type | Description |

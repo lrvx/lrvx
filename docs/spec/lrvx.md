@@ -122,7 +122,7 @@ A reader that sees an unknown `rec_version` must reject the frame.
 | Offset | Size | Field | Units |
 |---:|---:|---|---|
 | 0  | 8 | `exchange_ts_ns` | Exchange-side timestamp, integer nanoseconds. |
-| 8  | 8 | `recv_ts_ns` | Receiver-side wall-clock timestamp at frame write. |
+| 8  | 8 | `recv_ts_ns` | Receiver-side wall-clock timestamp, integer nanoseconds since the Unix epoch. What it holds depends on the writer: see [Receive time](#receive-time). |
 | 16 | 8 | `price_raw` | Fixed-point price, scale `1e8`. |
 | 24 | 8 | `qty_raw` | Fixed-point quantity, scale `1e8`. |
 | 32 | 8 | `trade_id` | Exchange trade id; `0` if unknown. |
@@ -137,12 +137,28 @@ A reader that sees an unknown `rec_version` must reject the frame.
 
 What was wrong was the read side. Until this was fixed, `ReplayConnector`, `BacktestRunner::runTape`, `StrategyPump` and `preagg_bars` decoded `side == 1` as the buy and so **inverted** the aggressor of every tape they replayed, while the aggregators (`BinCountAggregator`, `VolumeBinAggregator`) decoded the same byte correctly. Anything derived from the aggressor through one of those four readers -- queue position, maker/taker classification, buy/sell-driven strategy logic, signed volume -- is inverted in results produced before the fix and has to be recomputed. The tapes themselves are unaffected, which is why the format carries no marker for this: a marker would say something about the writer, and the writer was never the side that was wrong.
 
+#### Receive time
+
+| The tape was written by | `recv_ts_ns` holds |
+|---|---|
+| A recorder on a live host: `Runner` (also with `threaded=True`), `LiveEngine`, `CcxtBroker`, `lrvx tape record` | The wall clock when the host was fed the event: before the strategies saw it and before a wait for room on the bus. |
+| The same recorders before they wrote the receive time | `0`. |
+| An importer of an exchange archive | The exchange time again. An archive does not say when anybody received the event. |
+| `DataWriter`, `BinaryLogWriter` or `BinaryLogRecorderHook` called from your own code | What the caller passed. |
+| The tape recorder of the [venue](../venue/index.md) | A counter that goes up by one per trade, the same as `exchange_ts_ns`. |
+
+History fed through a live host, as in a [backfill](../how-to/tape-record.md#historical-backfill), is stamped with the time of the backfill, since that is when the host was fed.
+
+The times of one recorder are in the order it was fed, as long as nobody sets its clock back. The times of two recorders are only as comparable as the clocks of their machines. `recv_ts_ns - exchange_ts_ns` includes the difference between the clocks of the exchange and the recorder, so it can be negative.
+
+This is not the `recvNs` of a C++ market data event. The C++ connectors take that one from the [monotonic clock](../explanation/clock-domains.md), for latency measurements inside the process, and a recorder does not write it to the tape.
+
 ### `BookRecordHeader` (40 bytes, 8-byte aligned)
 
 | Offset | Size | Field | Notes |
 |---:|---:|---|---|
 | 0  | 8 | `exchange_ts_ns` | |
-| 8  | 8 | `recv_ts_ns` | |
+| 8  | 8 | `recv_ts_ns` | As in `TradeRecord`. |
 | 16 | 8 | `seq` | Monotonic sequence number from the source. `0` if not provided. |
 | 24 | 4 | `symbol_id` | |
 | 28 | 2 | `bid_count` | Number of `BookLevel` entries that follow on the bid side. |

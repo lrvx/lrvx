@@ -89,6 +89,8 @@ needed.
 | 45     | 1    | instrument     | Instrument type                  |
 | 46     | 2    | exchange_id    | Exchange identifier              |
 
+What `recv_ts_ns` holds depends on who wrote the tape: see [Receive time](../../../spec/lrvx.md#receive-time).
+
 ## BookRecordHeader (40 bytes)
 
 | Offset | Size | Field          | Description                      |

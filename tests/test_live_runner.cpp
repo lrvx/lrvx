@@ -19,6 +19,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <memory_resource>
@@ -631,8 +632,8 @@ TEST(Runner, TheRecorderSeesTheSameEventAfterEveryStrategy)
     explicit AddressRecorder(std::vector<std::pair<std::string, const void*>>& seen) : _seen(seen)
     {
     }
-    void onTrade(const TradeEvent& event) override { _seen.emplace_back("recorder", &event); }
-    void onBookUpdate(const BookUpdateEvent& event) override
+    void onTrade(const TradeEvent& event, UnixNanos) override { _seen.emplace_back("recorder", &event); }
+    void onBookUpdate(const BookUpdateEvent& event, UnixNanos) override
     {
       _seen.emplace_back("recorder", &event);
     }
@@ -675,6 +676,60 @@ TEST(Runner, TheRecorderSeesTheSameEventAfterEveryStrategy)
       << "a bar is not shown to the recorder";
 }
 
+TEST(Runner, TheRecorderIsToldWhenTheRunnerWasFedNotWhenTheStrategiesWereDone)
+{
+  std::vector<UnixNanos> called;
+  HookedStrategy strategy(1);
+  strategy.whenTrade = [&](const TradeEvent&)
+  { called.push_back(nowUnixNanos()); std::this_thread::sleep_for(std::chrono::milliseconds(2)); };
+  strategy.whenBook = [&](const BookUpdateEvent&)
+  { called.push_back(nowUnixNanos()); std::this_thread::sleep_for(std::chrono::milliseconds(2)); };
+  const auto recorder = std::make_shared<ReceiptRecorder>();
+  Runner runner;
+  runner.addStrategy(strategy);
+  runner.setMarketDataRecorder(recorder);
+  runner.start();
+
+  const TradeEvent trade = tradeAt(kSymbol, 100.0);
+  const BookUpdateEvent book(std::pmr::get_default_resource());
+  std::vector<UnixNanos> fed;
+  fed.push_back(nowUnixNanos());
+  runner.onTrade(trade);
+  fed.push_back(nowUnixNanos());
+  runner.onBookUpdate(book);
+  runner.stop();
+
+  const auto received = recorder->received();
+  ASSERT_EQ(received.size(), 2u);
+  ASSERT_EQ(called.size(), 2u);
+  for (size_t i = 0; i < 2; ++i)
+  {
+    EXPECT_GE(received[i], fed[i]);
+    EXPECT_LE(received[i], called[i]);
+  }
+}
+
+TEST(Runner, ARecorderAttachedByAStrategyIsToldATimeToo)
+{
+  const auto recorder = std::make_shared<ReceiptRecorder>();
+  Runner runner;
+  HookedStrategy strategy(1);
+  strategy.whenTrade = [&](const TradeEvent&)
+  { runner.setMarketDataRecorder(recorder); };
+  runner.addStrategy(strategy);
+  runner.start();
+
+  const UnixNanos before = nowUnixNanos();
+  runner.onTrade(tradeAt(kSymbol, 100.0));
+  const UnixNanos after = nowUnixNanos();
+  runner.stop();
+
+  const auto received = recorder->received();
+  ASSERT_EQ(received.size(), 1u);
+  EXPECT_GE(received[0], before);
+  EXPECT_LE(received[0], after);
+}
+
 // The recorder is let go of by everybody but the call that is inside it.
 TEST(Runner, AReplacedRecorderOutlivesTheCallThatIsInsideIt)
 {
@@ -682,7 +737,7 @@ TEST(Runner, AReplacedRecorderOutlivesTheCallThatIsInsideIt)
   {
    public:
     HeldRecorder(HeldCall& call, double& last) : _call(call), _last(last) {}
-    void onTrade(const TradeEvent& event) override
+    void onTrade(const TradeEvent& event, UnixNanos) override
     {
       _call.hold();
       _last = event.trade.price.toDouble() + _offset;

@@ -35,6 +35,8 @@ class Attached
     return _part;
   }
 
+  bool isAttached() const { return _attached.load(std::memory_order_acquire); }
+
   /// Puts `next` in the slot, or empties it with nullptr. Returns what was
   /// there, for the caller to let go of.
   std::shared_ptr<T> exchange(std::shared_ptr<T> next)
@@ -66,6 +68,7 @@ class AttachedSubsystem
 {
  public:
   std::shared_ptr<T> get() const { return _slot.get(); }
+  bool isAttached() const { return _slot.isAttached(); }
 
   void set(std::shared_ptr<T> next)
   {
