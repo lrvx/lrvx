@@ -546,6 +546,13 @@ Returns the same nanoseconds every call. Useful as a baseline.
 
 - `ConstantLatency(feed_ns: typing.SupportsInt | typing.SupportsIndex = 0, order_ns: typing.SupportsInt | typing.SupportsIndex = 0, fill_ns: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
 
+**Members**
+
+- `feed_delay(self) -> int`
+- `fill_delay(self) -> int`
+- `order_delay(self) -> int`
+- `reset(self, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
+
 ### `class Correlation`
 
 **Constructor**
@@ -688,6 +695,13 @@ Resample with replacement from observed values. Pass three lists of measured lat
 
 - `EmpiricalLatency(feed_samples: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], order_samples: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], fill_samples: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
 
+**Members**
+
+- `feed_delay(self) -> int`
+- `fill_delay(self) -> int`
+- `order_delay(self) -> int`
+- `reset(self, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
+
 ### `class Engine`
 
 **Constructor**
@@ -791,6 +805,13 @@ Exponential per component, parameterised by mean. Heavy right tail by default.
 **Constructor**
 
 - `ExponentialLatency(feed_mean_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, order_mean_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, fill_mean_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
+
+**Members**
+
+- `feed_delay(self) -> int`
+- `fill_delay(self) -> int`
+- `order_delay(self) -> int`
+- `reset(self, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
 
 ### `class FeeSchedule`
 
@@ -938,6 +959,13 @@ Independent normal samples per component, clamped to non-negative. Stddev <= 0 c
 **Constructor**
 
 - `GaussianLatency(feed_mean_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, feed_stddev_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, order_mean_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, order_stddev_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, fill_mean_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, fill_stddev_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
+
+**Members**
+
+- `feed_delay(self) -> int`
+- `fill_delay(self) -> int`
+- `order_delay(self) -> int`
+- `reset(self, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
 
 ### `class GridSearch`
 
