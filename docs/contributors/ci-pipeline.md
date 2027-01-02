@@ -114,13 +114,15 @@ The build clones some dependencies, such as simdjson. The workflows set `GIT_HTT
 
 ### Compiler caches
 
-Every Linux job that compiles much keeps its own ccache in the GitHub Actions cache, under a key of its own. Only a run on `main` saves one; a pull request restores the newest cache of `main`. Before saving, a green run deletes the objects that it did not use. Without that step a cache only grows, and GitHub evicts the caches of other jobs when the repository passes its limit.
+Every Linux job that compiles much, and the nightly macOS one, keeps its own ccache in the GitHub Actions cache, under a key of its own. Only a run on `main` saves one; a pull request restores the newest cache of `main`. Before saving, a green run deletes the objects that it did not use. Without that step a cache only grows, and GitHub evicts the caches of other jobs when the repository passes its limit.
 
 Each run on `main` saves a new cache for every job, and nothing reads the one before it again. [`drop-old-caches.yml`](../../.github/workflows/drop-old-caches.yml) deletes those when a run on `main` ends, also when the next merge cancelled it. Otherwise three runs fill the limit of the repository, and the nightly jobs, whose caches are used once a day, start with none. `python3 scripts/ci_drop_old_caches.py lrvx/lrvx --dry-run` shows what it would delete now.
 
+Until that run ends, the limit has to hold the old set and the new one. This is why the sanitizer jobs build with `-g1`, or `-gline-tables-only` on Clang, and not with `-g`: a sanitizer report shows functions and lines either way, and the cache takes about half the space.
+
 If you add a job with a cache, make sure that its key does not start with the restore prefix of another job. `venue-lite-` as a prefix also matches `venue-lite-standalone-`, and then each job restores the other's objects. End the key with the hash of the build files and the run id, as the other jobs do, and if the workflow is a new one, add its name to `drop-old-caches.yml`. `scripts/tests/test_ci_drop_old_caches.py` checks all three.
 
-`venue-lite` and `venue-lite-standalone` build without link-time optimisation on pull requests and on `main`. The weekly run builds them with it, as the preset does.
+`venue-lite` and `venue-lite-standalone` build without link-time optimisation on pull requests and on `main`. The weekly run builds them with it, as the preset does. `macos.yml` follows the same rule: its run on Sunday uses link-time optimisation, as the wheels do, and the other nights do not.
 
 ## Green does not mean checked
 

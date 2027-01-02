@@ -20,7 +20,7 @@ lrvx uses GitHub Actions for continuous integration. The CI pipeline runs on eve
 | `venue-optional` | Ubuntu 24.04 | GCC 14 | Release | One build without the venue module, one with its engine and without its network part |
 | `venue-lite` | Ubuntu 24.04 | GCC 14 | Release | The `LRVX_VENUE_LITE` profile: the venue and nothing else |
 | `venue-lite-standalone` | Ubuntu 24.04 | GCC 14 | Release | The same profile from a copy that holds only the files of the venue |
-| `affinity-tests` | Ubuntu 24.04 | GCC 14 | Release | CPU affinity tests (weekly) |
+| `affinity-tests` | Ubuntu 24.04 | GCC 14 | Release | Weekly, in two jobs: all tests with CPU affinity, and the benchmarks |
 | `venue-deep-fuzz` | Ubuntu 24.04 | GCC 14 | Release | The venue fuzz tests with many more commands (weekly) |
 
 A second workflow, `.github/workflows/build-matrix.yml`, configures and builds on ubuntu-24.04 in five flag combinations: `minimal-core`, `tests-only`, `python-only`, `connectors-bybit-only` and `production-typical`. An option that is off by default would otherwise break without anyone seeing it. `build-matrix.yml` checks the options one by one, `ci.yml` checks the platforms.
@@ -73,7 +73,7 @@ Besides the benchmarks, two jobs run on `main` every night. They are not among t
 | Workflow | Time, UTC | Label | What it runs | Why it does not run on every push |
 |----------|-----------|-------|--------------|-----------------------------------|
 | `.github/workflows/windows-lto.yml` | 4:23 | `windows-lto` | The tests on MSVC with `/GL` + `/LTCG` | Linking about 280 executables with link-time optimisation takes 15 to 18 minutes, and no cache helps |
-| `.github/workflows/macos.yml` | 5:23 | `macos` | The tests on macOS | GitHub often has no free macOS machine |
+| `.github/workflows/macos.yml` | 5:23 | `macos` | The tests on macOS; on Sundays with link-time optimisation, as in the released packages | GitHub often has no free macOS machine |
 
 To run one of them on a pull request, a maintainer adds its label: the job starts at once and repeats on every later push. Ask for the label in the pull request if your change touches:
 

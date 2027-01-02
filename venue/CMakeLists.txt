@@ -261,6 +261,17 @@ endif()
     add_test(NAME venue_lite_surface COMMAND venue_lite_surface)
   endif()
 
+  # The engines that most tests use, compiled once. See shared_engines.h. Not
+  # on Windows: clang-cl does not take -include.
+  if(NOT MSVC)
+    set(LRVX_VENUE_SHARED_ENGINES ${CMAKE_CURRENT_SOURCE_DIR}/tests/support/shared_engines)
+    add_library(venue_test_engines STATIC ${LRVX_VENUE_SHARED_ENGINES}.cpp)
+    target_include_directories(venue_test_engines PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(venue_test_engines PUBLIC lrvx-venue)
+    target_compile_options(venue_test_engines INTERFACE
+      "SHELL:-include \"${LRVX_VENUE_SHARED_ENGINES}.h\"")
+  endif()
+
   # A shard that writes a journal and then abandons the process. Used by the
   # process-death test on every platform: Windows has no fork, and a
   # Windows-only mechanism would be exercised only where nobody runs it by
@@ -269,12 +280,18 @@ endif()
   add_executable(venue_journal_writer ${CMAKE_CURRENT_SOURCE_DIR}/tests/support/journal_writer_main.cpp)
   target_link_libraries(venue_journal_writer PRIVATE lrvx-venue)
   target_include_directories(venue_journal_writer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+  if(TARGET venue_test_engines)
+    target_link_libraries(venue_journal_writer PRIVATE venue_test_engines)
+  endif()
 
   foreach(test_src ${LRVX_VENUE_TESTS})
     get_filename_component(test_name ${test_src} NAME_WE)
     add_executable(${test_name} ${test_src})
     target_link_libraries(${test_name}
       PRIVATE lrvx-venue GTest::gtest GTest::gtest_main GTest::gmock GTest::gmock_main)
+    if(TARGET venue_test_engines)
+      target_link_libraries(${test_name} PRIVATE venue_test_engines)
+    endif()
     if(TARGET Threads::Threads)
       target_link_libraries(${test_name} PRIVATE Threads::Threads)
     endif()

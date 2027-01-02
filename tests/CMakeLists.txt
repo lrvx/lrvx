@@ -454,10 +454,13 @@ endforeach()
 # rest have finished.
 foreach(name IN ITEMS
     test_modify_gates
+    test_nlevel_order_book_model
     test_runner_book_deltas
     test_segment_ops_metadata
     test_segment_ops_output
-    test_simulator_request_order)
+    test_simulator_request_order
+    test_stableswap_curve
+    test_svi_surface)
   if(TEST ${name})
     set_tests_properties(${name} PROPERTIES COST 10)
   endif()
