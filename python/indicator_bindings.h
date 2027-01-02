@@ -18,19 +18,24 @@
 
 #include "lrvx/indicator/adf.h"
 #include "lrvx/indicator/adx.h"
+#include "lrvx/indicator/aroon.h"
 #include "lrvx/indicator/atr.h"
 #include "lrvx/indicator/autocorrelation.h"
 #include "lrvx/indicator/bollinger.h"
 #include "lrvx/indicator/cci.h"
 #include "lrvx/indicator/chop.h"
+#include "lrvx/indicator/cmo.h"
 #include "lrvx/indicator/correlation.h"
 #include "lrvx/indicator/cvd.h"
 #include "lrvx/indicator/dema.h"
+#include "lrvx/indicator/donchian.h"
 #include "lrvx/indicator/ema.h"
 #include "lrvx/indicator/highest.h"
 #include "lrvx/indicator/hma.h"
 #include "lrvx/indicator/hurst.h"
+#include "lrvx/indicator/ichimoku.h"
 #include "lrvx/indicator/kama.h"
+#include "lrvx/indicator/keltner.h"
 #include "lrvx/indicator/kurtosis.h"
 #include "lrvx/indicator/lowest.h"
 #include "lrvx/indicator/macd.h"
@@ -676,6 +681,106 @@ inline void bindIndicators(py::module_& m)
       py::arg("k_period") = 14, py::arg("d_period") = 3);
 
   m.def(
+      "aroon",
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, size_t period) -> py::dict
+      {
+        size_t n = high.request().shape[0];
+        checkSameSize(n, low.request().shape[0], "arrays must have same size");
+        auto* h = high.data();
+        auto* l = low.data();
+        lrvx::indicator::AroonResult result;
+        {
+          py::gil_scoped_release r;
+          result = checkedIndicator<lrvx::indicator::Aroon>("aroon", period).compute(std::span<const double>(h, n), std::span<const double>(l, n));
+        }
+        py::array_t<double> up(n), down(n), oscillator(n);
+        fillArray(up.mutable_data(), result.up.data(), n);
+        fillArray(down.mutable_data(), result.down.data(), n);
+        fillArray(oscillator.mutable_data(), result.oscillator.data(), n);
+        py::dict d;
+        d["up"] = up;
+        d["down"] = down;
+        d["oscillator"] = oscillator;
+        return d;
+      },
+      py::arg("high"), py::arg("low"), py::arg("period"));
+
+  m.def(
+      "donchian",
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, size_t period) -> py::dict
+      {
+        size_t n = high.request().shape[0];
+        checkSameSize(n, low.request().shape[0], "arrays must have same size");
+        lrvx::indicator::DonchianResult result;
+        {
+          py::gil_scoped_release r;
+          result = checkedIndicator<lrvx::indicator::Donchian>("donchian", period).compute(std::span<const double>(high.data(), n), std::span<const double>(low.data(), n));
+        }
+        py::array_t<double> upper(n), middle(n), lower(n);
+        fillArray(upper.mutable_data(), result.upper.data(), n);
+        fillArray(middle.mutable_data(), result.middle.data(), n);
+        fillArray(lower.mutable_data(), result.lower.data(), n);
+        py::dict d;
+        d["upper"] = upper;
+        d["middle"] = middle;
+        d["lower"] = lower;
+        return d;
+      },
+      py::arg("high"), py::arg("low"),
+      py::arg("period") = 20);
+
+  m.def(
+      "keltner",
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close, size_t period, size_t atr_period, double multiplier) -> py::dict
+      {
+        size_t n = high.request().shape[0];
+        checkSameSize(n, low.request().shape[0], "arrays must have same size");
+        checkSameSize(n, close.request().shape[0], "arrays must have same size");
+        lrvx::indicator::KeltnerResult result;
+        {
+          py::gil_scoped_release r;
+          result = checkedIndicator<lrvx::indicator::Keltner>("keltner", period, atr_period, multiplier).compute(std::span<const double>(high.data(), n), std::span<const double>(low.data(), n), std::span<const double>(close.data(), n));
+        }
+        py::array_t<double> upper(n), middle(n), lower(n);
+        fillArray(upper.mutable_data(), result.upper.data(), n);
+        fillArray(middle.mutable_data(), result.middle.data(), n);
+        fillArray(lower.mutable_data(), result.lower.data(), n);
+        py::dict d;
+        d["upper"] = upper;
+        d["middle"] = middle;
+        d["lower"] = lower;
+        return d;
+      },
+      py::arg("high"), py::arg("low"), py::arg("close"),
+      py::arg("period") = 20, py::arg("atr_period") = 10, py::arg("multiplier") = 2.0);
+
+  m.def(
+      "ichimoku",
+      [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, size_t tenkan_period, size_t kijun_period, size_t senkou_b_period) -> py::dict
+      {
+        size_t n = high.request().shape[0];
+        checkSameSize(n, low.request().shape[0], "arrays must have same size");
+        lrvx::indicator::IchimokuResult result;
+        {
+          py::gil_scoped_release r;
+          result = checkedIndicator<lrvx::indicator::Ichimoku>("ichimoku", tenkan_period, kijun_period, senkou_b_period).compute(std::span<const double>(high.data(), n), std::span<const double>(low.data(), n));
+        }
+        py::array_t<double> tenkan(n), kijun(n), spanA(n), spanB(n);
+        fillArray(tenkan.mutable_data(), result.tenkan.data(), n);
+        fillArray(kijun.mutable_data(), result.kijun.data(), n);
+        fillArray(spanA.mutable_data(), result.spanA.data(), n);
+        fillArray(spanB.mutable_data(), result.spanB.data(), n);
+        py::dict d;
+        d["tenkan"] = tenkan;
+        d["kijun"] = kijun;
+        d["span_a"] = spanA;
+        d["span_b"] = spanB;
+        return d;
+      },
+      py::arg("high"), py::arg("low"),
+      py::arg("tenkan_period") = 9, py::arg("kijun_period") = 26, py::arg("senkou_b_period") = 52);
+
+  m.def(
       "cci",
       [](lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close, size_t period)
       {
@@ -754,6 +859,11 @@ inline void bindIndicators(py::module_& m)
   m.def(
       "roc", [](lrvx_py::Series<double, "input"> input, size_t period)
       { return computeSingle(checkedIndicator<lrvx::indicator::ROC>("roc", period), input); },
+      py::arg("input"), py::arg("period"));
+
+  m.def(
+      "cmo", [](lrvx_py::Series<double, "input"> input, size_t period)
+      { return computeSingle(checkedIndicator<lrvx::indicator::CMO>("cmo", period), input); },
       py::arg("input"), py::arg("period"));
 
   m.def(
@@ -1070,6 +1180,148 @@ inline void bindIndicators(py::module_& m)
       .def_property_readonly("ready", &lrvx::indicator::Stochastic::ready)
       .def_property_readonly("count", &lrvx::indicator::Stochastic::count);
 
+  py::class_<lrvx::indicator::Aroon>(m, "Aroon")
+      .def(checkedInit<lrvx::indicator::Aroon, size_t>("aroon"), py::arg("period"))
+      .def("compute", [](const lrvx::indicator::Aroon& self, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low)
+           {
+             size_t n = high.request().shape[0];
+             checkSameSize(n, low.request().shape[0], "aroon size");
+             lrvx::indicator::AroonResult r;
+             {
+               py::gil_scoped_release release;
+               r = self.compute(std::span<const double>(high.data(), n),
+                                std::span<const double>(low.data(), n));
+             }
+             py::dict d;
+             py::array_t<double> up(n), down(n), oscillator(n);
+             fillArray(up.mutable_data(), r.up.data(), n);
+             fillArray(down.mutable_data(), r.down.data(), n);
+             fillArray(oscillator.mutable_data(), r.oscillator.data(), n);
+             d["up"] = up;
+             d["down"] = down;
+             d["oscillator"] = oscillator;
+             return d; }, py::arg("high"), py::arg("low"))
+      .def("update", [](lrvx::indicator::Aroon& self, double high, double low) -> std::optional<double>
+           { self.update(high, low); return optFloat(self.value()); }, py::arg("high"), py::arg("low"))
+      .def("reset", &lrvx::indicator::Aroon::reset)
+      .def_property_readonly("value", [](const lrvx::indicator::Aroon& self)
+                             { return optFloat(self.value()); })
+      .def_property_readonly("up", [](const lrvx::indicator::Aroon& self)
+                             { return optFloat(self.upValue()); })
+      .def_property_readonly("down", [](const lrvx::indicator::Aroon& self)
+                             { return optFloat(self.downValue()); })
+      .def_property_readonly("oscillator", [](const lrvx::indicator::Aroon& self)
+                             { return optFloat(self.oscillatorValue()); })
+      .def_property_readonly("ready", &lrvx::indicator::Aroon::ready)
+      .def_property_readonly("count", &lrvx::indicator::Aroon::count);
+
+  py::class_<lrvx::indicator::Donchian>(m, "Donchian")
+      .def(checkedInit<lrvx::indicator::Donchian, size_t>("donchian"), py::arg("period") = 20)
+      .def("compute", [](const lrvx::indicator::Donchian& self, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low)
+           {
+             size_t n = high.request().shape[0];
+             checkSameSize(n, low.request().shape[0], "donchian size");
+             lrvx::indicator::DonchianResult r;
+             {
+               py::gil_scoped_release release;
+               r = self.compute(std::span<const double>(high.data(), n), std::span<const double>(low.data(), n));
+             }
+             py::array_t<double> upper(n), middle(n), lower(n);
+             fillArray(upper.mutable_data(), r.upper.data(), n);
+             fillArray(middle.mutable_data(), r.middle.data(), n);
+             fillArray(lower.mutable_data(), r.lower.data(), n);
+             py::dict d;
+             d["upper"] = upper;
+             d["middle"] = middle;
+             d["lower"] = lower;
+             return d; }, py::arg("high"), py::arg("low"))
+      .def("update", [](lrvx::indicator::Donchian& self, double high, double low) -> std::optional<double>
+           { self.update(high, low); return optFloat(self.value()); }, py::arg("high"), py::arg("low"))
+      .def("reset", &lrvx::indicator::Donchian::reset)
+      .def_property_readonly("value", [](const lrvx::indicator::Donchian& self)
+                             { return optFloat(self.value()); })
+      .def_property_readonly("upper", [](const lrvx::indicator::Donchian& self)
+                             { return optFloat(self.upperValue()); })
+      .def_property_readonly("middle", [](const lrvx::indicator::Donchian& self)
+                             { return optFloat(self.middleValue()); })
+      .def_property_readonly("lower", [](const lrvx::indicator::Donchian& self)
+                             { return optFloat(self.lowerValue()); })
+      .def_property_readonly("ready", &lrvx::indicator::Donchian::ready)
+      .def_property_readonly("count", &lrvx::indicator::Donchian::count);
+
+  py::class_<lrvx::indicator::Keltner>(m, "Keltner")
+      .def(checkedInit<lrvx::indicator::Keltner, size_t, size_t, double>("keltner"), py::arg("period") = 20, py::arg("atr_period") = 10, py::arg("multiplier") = 2.0)
+      .def("compute", [](const lrvx::indicator::Keltner& self, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low, lrvx_py::Series<double, "close"> close)
+           {
+             size_t n = high.request().shape[0];
+             checkSameSize(n, low.request().shape[0], "keltner size");
+             checkSameSize(n, close.request().shape[0], "keltner size");
+             lrvx::indicator::KeltnerResult r;
+             {
+               py::gil_scoped_release release;
+               r = self.compute(std::span<const double>(high.data(), n), std::span<const double>(low.data(), n), std::span<const double>(close.data(), n));
+             }
+             py::array_t<double> upper(n), middle(n), lower(n);
+             fillArray(upper.mutable_data(), r.upper.data(), n);
+             fillArray(middle.mutable_data(), r.middle.data(), n);
+             fillArray(lower.mutable_data(), r.lower.data(), n);
+             py::dict d;
+             d["upper"] = upper;
+             d["middle"] = middle;
+             d["lower"] = lower;
+             return d; }, py::arg("high"), py::arg("low"), py::arg("close"))
+      .def("update", [](lrvx::indicator::Keltner& self, double high, double low, double close) -> std::optional<double>
+           { self.update(high, low, close); return optFloat(self.value()); }, py::arg("high"), py::arg("low"), py::arg("close"))
+      .def("reset", &lrvx::indicator::Keltner::reset)
+      .def_property_readonly("value", [](const lrvx::indicator::Keltner& self)
+                             { return optFloat(self.value()); })
+      .def_property_readonly("upper", [](const lrvx::indicator::Keltner& self)
+                             { return optFloat(self.upperValue()); })
+      .def_property_readonly("middle", [](const lrvx::indicator::Keltner& self)
+                             { return optFloat(self.middleValue()); })
+      .def_property_readonly("lower", [](const lrvx::indicator::Keltner& self)
+                             { return optFloat(self.lowerValue()); })
+      .def_property_readonly("ready", &lrvx::indicator::Keltner::ready)
+      .def_property_readonly("count", &lrvx::indicator::Keltner::count);
+
+  py::class_<lrvx::indicator::Ichimoku>(m, "Ichimoku")
+      .def(checkedInit<lrvx::indicator::Ichimoku, size_t, size_t, size_t>("ichimoku"), py::arg("tenkan_period") = 9, py::arg("kijun_period") = 26, py::arg("senkou_b_period") = 52)
+      .def("compute", [](const lrvx::indicator::Ichimoku& self, lrvx_py::Series<double, "high"> high, lrvx_py::Series<double, "low"> low)
+           {
+             size_t n = high.request().shape[0];
+             checkSameSize(n, low.request().shape[0], "ichimoku size");
+             lrvx::indicator::IchimokuResult r;
+             {
+               py::gil_scoped_release release;
+               r = self.compute(std::span<const double>(high.data(), n), std::span<const double>(low.data(), n));
+             }
+             py::array_t<double> tenkan(n), kijun(n), spanA(n), spanB(n);
+             fillArray(tenkan.mutable_data(), r.tenkan.data(), n);
+             fillArray(kijun.mutable_data(), r.kijun.data(), n);
+             fillArray(spanA.mutable_data(), r.spanA.data(), n);
+             fillArray(spanB.mutable_data(), r.spanB.data(), n);
+             py::dict d;
+             d["tenkan"] = tenkan;
+             d["kijun"] = kijun;
+             d["span_a"] = spanA;
+             d["span_b"] = spanB;
+             return d; }, py::arg("high"), py::arg("low"))
+      .def("update", [](lrvx::indicator::Ichimoku& self, double high, double low) -> std::optional<double>
+           { self.update(high, low); return optFloat(self.value()); }, py::arg("high"), py::arg("low"))
+      .def("reset", &lrvx::indicator::Ichimoku::reset)
+      .def_property_readonly("value", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.value()); })
+      .def_property_readonly("tenkan", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.tenkanValue()); })
+      .def_property_readonly("kijun", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.kijunValue()); })
+      .def_property_readonly("span_a", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.spanAValue()); })
+      .def_property_readonly("span_b", [](const lrvx::indicator::Ichimoku& self)
+                             { return optFloat(self.spanBValue()); })
+      .def_property_readonly("ready", &lrvx::indicator::Ichimoku::ready)
+      .def_property_readonly("count", &lrvx::indicator::Ichimoku::count);
+
   bindBarIndicator<lrvx::indicator::CCI>(m, "CCI")
       .def(checkedInit<lrvx::indicator::CCI, size_t>("cci"),
            py::arg("period") = 20);
@@ -1084,6 +1336,8 @@ inline void bindIndicators(py::module_& m)
       .def(checkedInit<lrvx::indicator::Skewness, size_t>("skewness"), py::arg("period"));
   bindSingleIndicator<lrvx::indicator::ROC>(m, "ROC")
       .def(checkedInit<lrvx::indicator::ROC, size_t>("roc"), py::arg("period"));
+  bindSingleIndicator<lrvx::indicator::CMO>(m, "CMO")
+      .def(checkedInit<lrvx::indicator::CMO, size_t>("cmo"), py::arg("period"));
 
   bindSingleIndicator<lrvx::indicator::Kurtosis>(m, "Kurtosis")
       .def(checkedInit<lrvx::indicator::Kurtosis, size_t>("kurtosis"), py::arg("period"));

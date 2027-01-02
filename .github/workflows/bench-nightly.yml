@@ -23,125 +23,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Mirrors linux-gcc's Configure/Build/Run-benchmarks steps in ci.yml, minus
-  # the Python module that job also builds -- it is not needed to build and
-  # run the benchmark binaries, and linux-clang already proves the same core
-  # flag set (tests/benchmarks/demo, no Python) builds and runs them
-  # fine.
+  # The compiler and the flags of linux-gcc in ci.yml, and nothing but the
+  # benchmarks. The tests and the demo are ten times as many build steps, ci.yml
+  # builds and runs them on every PR, and nothing here runs them.
+  #
+  # No ccache: a night's entry is pushed out of the repository's budget before
+  # the next night reads it.
   bench-gcc:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      # ccache defaults to comparing the compiler binary's mtime, and
-      # apt-get gives g++-14/clang-18 a fresh mtime on every ephemeral
-      # runner -- so the mtime check "changes" on every run even though
-      # the package (and its content) is identical, and ccache treats it
-      # as a different compiler and misses everything. content hashes the
-      # actual bytes instead, which is stable across runners. (sccache on
-      # the Windows jobs already hashes content by default -- this brings
-      # ccache in line with it.)
-      CCACHE_COMPILERCHECK: content
 
     steps:
     - uses: actions/checkout@v5
 
     - name: Install dependencies
       run: |
-        scripts/ci-apt-install.sh cmake ninja-build liblz4-dev g++-14 ccache
-
-    - name: Restore ccache
-      id: ccache-restore
-      uses: actions/cache/restore@v5
-      with:
-        path: ${{ env.CCACHE_DIR }}
-        key: ccache-${{ runner.os }}-bench-nightly-gcc14-${{ hashFiles('CMakeLists.txt', 'cmake/**', '**/CMakeLists.txt') }}-${{ github.run_id }}
-        restore-keys: |
-          ccache-${{ runner.os }}-bench-nightly-gcc14-
-
-    - name: Build and Install GoogleTest
-      run: |
-        git clone --depth=1 https://github.com/google/googletest.git
-        cmake -B gtest-build -S googletest -G Ninja \
-          -DCMAKE_CXX_COMPILER=g++-14 \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_INSTALL_PREFIX=~/gtest-install
-        cmake --build gtest-build
-        cmake --install gtest-build
+        scripts/ci-apt-install.sh cmake ninja-build liblz4-dev g++-14
 
     - name: Build and Install Google Benchmark
       run: |
         git clone --depth=1 https://github.com/google/benchmark.git
         cmake -B benchmark-build -S benchmark -G Ninja \
           -DCMAKE_CXX_COMPILER=g++-14 \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
           -DCMAKE_BUILD_TYPE=Release \
           -DBENCHMARK_DOWNLOAD_DEPENDENCIES=ON \
           -DCMAKE_INSTALL_PREFIX=~/benchmark-install
         cmake --build benchmark-build
         cmake --install benchmark-build
 
-    # LRVX_NATIVE=OFF: CMakeLists.txt defaults Release builds to
-    # -march=native, safe only when the compiling machine is the running
-    # machine. ccache breaks that assumption across runner instances -- a
-    # cache hit can hand this job an object gcc built on a different
-    # runner's CPU, and running it here can SIGILL. x86-64-v3 (this
-    # option's OFF fallback) trades a slim, non-representative amount of
-    # native-ISA headroom for benchmark numbers that don't depend on
-    # which runner in the fleet the job landed on -- ci.yml's ccache jobs
-    # carry the identical flag for the identical reason.
+    # LRVX_NATIVE=OFF: the default of a Release build is -march=native, and the
+    # runners do not all have the same CPU. x86-64-v3 (the OFF fallback) gives
+    # the library the same instructions every night, whichever runner it is.
     - name: Configure
       run: |
         cmake -B build -G Ninja \
               -DCMAKE_CXX_COMPILER=g++-14 \
-              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
               -DCMAKE_BUILD_TYPE=Release \
               -DLRVX_NATIVE=OFF \
-              -DCMAKE_PREFIX_PATH="$HOME/gtest-install;$HOME/benchmark-install" \
-              -DLRVX_BUILD_TESTS=ON \
+              -DCMAKE_PREFIX_PATH="$HOME/benchmark-install" \
               -DLRVX_BUILD_BENCHMARKS=ON \
-              -DLRVX_BUILD_DEMO=ON \
               -DLRVX_ENABLE_LZ4=ON \
               -DLRVX_ENABLE_BACKTEST=ON
-
-    - name: ccache zero stats
-      run: ccache -z
 
     - name: Build
       run: cmake --build build -j"$(nproc)"
 
-    - name: ccache stats
-      if: always()
-      run: ccache -s
-
     - name: Run benchmarks
       run: ./scripts/run-benchmarks.sh build/benchmarks
 
-    - name: Save ccache
-      if: always()
-      uses: actions/cache/save@v5
-      with:
-        path: ${{ env.CCACHE_DIR }}
-        key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
-
-  # Mirrors linux-clang's Configure/Build/Run-benchmarks steps in ci.yml.
+  # The same with the compiler and the flags of linux-clang.
   bench-clang:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      # ccache defaults to comparing the compiler binary's mtime, and
-      # apt-get gives g++-14/clang-18 a fresh mtime on every ephemeral
-      # runner -- so the mtime check "changes" on every run even though
-      # the package (and its content) is identical, and ccache treats it
-      # as a different compiler and misses everything. content hashes the
-      # actual bytes instead, which is stable across runners. (sccache on
-      # the Windows jobs already hashes content by default -- this brings
-      # ccache in line with it.)
-      CCACHE_COMPILERCHECK: content
 
     steps:
     - uses: actions/checkout@v5
@@ -153,29 +86,7 @@ jobs:
 
     - name: Install dependencies
       run: |
-        scripts/ci-apt-install.sh cmake ninja-build liblz4-dev clang-18 libc++-18-dev libc++abi-18-dev ccache
-
-    - name: Restore ccache
-      id: ccache-restore
-      uses: actions/cache/restore@v5
-      with:
-        path: ${{ env.CCACHE_DIR }}
-        key: ccache-${{ runner.os }}-bench-nightly-clang18-${{ hashFiles('CMakeLists.txt', 'cmake/**', '**/CMakeLists.txt') }}-${{ github.run_id }}
-        restore-keys: |
-          ccache-${{ runner.os }}-bench-nightly-clang18-
-
-    - name: Build and Install GoogleTest
-      run: |
-        git clone --depth=1 https://github.com/google/googletest.git
-        cmake -B gtest-build -S googletest -G Ninja \
-          -DCMAKE_CXX_COMPILER=clang++-18 \
-          -DCMAKE_CXX_FLAGS="-stdlib=libc++ -fexperimental-library" \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DCMAKE_INSTALL_PREFIX=~/gtest-install
-        cmake --build gtest-build
-        cmake --install gtest-build
+        scripts/ci-apt-install.sh cmake ninja-build liblz4-dev clang-18 libc++-18-dev libc++abi-18-dev
 
     - name: Build and Install Google Benchmark
       run: |
@@ -183,8 +94,6 @@ jobs:
         cmake -B benchmark-build -S benchmark -G Ninja \
           -DCMAKE_CXX_COMPILER=clang++-18 \
           -DCMAKE_CXX_FLAGS="-stdlib=libc++ -fexperimental-library" \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
           -DCMAKE_BUILD_TYPE=Release \
           -DBENCHMARK_DOWNLOAD_DEPENDENCIES=ON \
           -DCMAKE_INSTALL_PREFIX=~/benchmark-install
@@ -197,33 +106,15 @@ jobs:
         cmake -B build -G Ninja \
               -DCMAKE_CXX_COMPILER=clang++-18 \
               -DCMAKE_CXX_FLAGS="-stdlib=libc++ -fexperimental-library" \
-              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
               -DCMAKE_BUILD_TYPE=Release \
               -DLRVX_NATIVE=OFF \
-              -DCMAKE_PREFIX_PATH="$HOME/gtest-install;$HOME/benchmark-install" \
-              -DLRVX_BUILD_TESTS=ON \
+              -DCMAKE_PREFIX_PATH="$HOME/benchmark-install" \
               -DLRVX_BUILD_BENCHMARKS=ON \
-              -DLRVX_BUILD_DEMO=ON \
               -DLRVX_ENABLE_LZ4=ON \
               -DLRVX_ENABLE_BACKTEST=ON
-
-    - name: ccache zero stats
-      run: ccache -z
 
     - name: Build
       run: cmake --build build -j"$(nproc)"
 
-    - name: ccache stats
-      if: always()
-      run: ccache -s
-
     - name: Run benchmarks
       run: ./scripts/run-benchmarks.sh build/benchmarks
-
-    - name: Save ccache
-      if: always()
-      uses: actions/cache/save@v5
-      with:
-        path: ${{ env.CCACHE_DIR }}
-        key: ${{ steps.ccache-restore.outputs.cache-primary-key }}

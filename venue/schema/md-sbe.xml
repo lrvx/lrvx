@@ -28,7 +28,8 @@
     channel) asks for increments with seq >= fromSeq; the server replays them
     from a bounded ring, or answers SnapshotRequired (10) followed by
     SnapshotBegin (8) + AddOrder body + SnapshotEnd (9) when fromSeq is older
-    than the ring's tail. Snapshot body AddOrders carry seq=0 and the epoch;
+    than the ring's tail or a number the feed has not reached. Snapshot body
+    AddOrders carry seq=0 and the epoch;
     the incremental feed resumes at lastSeq+1.
 
   Version 2 (unicast distribution):

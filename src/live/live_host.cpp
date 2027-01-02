@@ -30,6 +30,12 @@ std::string withId(const IStrategy& strategy)
 
 }  // namespace
 
+LiveHost::LiveHost()
+{
+  _signals.setAnswerHandler([this](OrderEvent event)
+                            { answerRefused(std::move(event)); });
+}
+
 void LiveHost::attach(IStrategy& strategy, SignalPath::Observer onSignal)
 {
   if (_state != RunState::STOPPED)
@@ -61,32 +67,44 @@ void LiveHost::attach(IStrategy& strategy, SignalPath::Observer onSignal)
 void LiveHost::seedPosition(const IStrategy& strategy, SymbolId symbol, Quantity position,
                             Price avgEntry)
 {
-  const auto positions = positionsOf(strategy);
-  if (!positions)
-  {
-    throw std::invalid_argument("the " + withId(strategy) + " is not attached here");
-  }
-  if (const Quantity held = positions->getPosition(symbol); held.raw() != 0)
+  const Positions& host = attached(strategy);
+  if (const Quantity held = host.tracker->getPosition(symbol); held.raw() != 0)
   {
     throw std::invalid_argument(
         "the " + withId(strategy) + " already holds " + std::to_string(held.toDouble()) +
         " of symbol " + std::to_string(symbol) +
         "; a position is seeded once, before any fill is reported");
   }
-  if (position.raw() > 0)
+  host.tracker->setPosition(symbol, position, avgEntry);
+  host.strategy->onPositionSet(symbol, avgEntry);
+}
+
+void LiveHost::correctPosition(const IStrategy& strategy, SymbolId symbol, Quantity position,
+                               Price avgEntry)
+{
+  const auto& [owner, positions] = attached(strategy);
+  const Quantity held = positions->getPosition(symbol);
+  const Price entry = positions->getAverageEntryPrice(symbol).value_or(Price{});
+  const bool sameSide = (held.raw() > 0) == (position.raw() > 0) && held.raw() != 0;
+  const bool keepsEntry = avgEntry.isZero() && sameSide;
+  positions->setPosition(symbol, position, keepsEntry ? entry : avgEntry);
+  owner->onPositionSet(symbol, keepsEntry ? std::nullopt : std::optional(avgEntry));
+}
+
+const LiveHost::Positions& LiveHost::attached(const IStrategy& strategy) const
+{
+  const auto it = _positions.find(strategy.id());
+  // Another strategy may have the id of an attached one.
+  if (it == _positions.end() || it->second.strategy != &strategy)
   {
-    positions->openLong(symbol, avgEntry, position);
+    throw std::invalid_argument("the " + withId(strategy) + " is not attached here");
   }
-  else if (position.raw() < 0)
-  {
-    positions->openShort(symbol, avgEntry, Quantity::fromRaw(-position.raw()));
-  }
+  return it->second;
 }
 
 std::shared_ptr<MultiModePositionTracker> LiveHost::positionsOf(const IStrategy& strategy) const
 {
   const auto it = _positions.find(strategy.id());
-  // Another strategy may have the id of an attached one.
   return it == _positions.end() || it->second.strategy != &strategy ? nullptr : it->second.tracker;
 }
 
@@ -138,7 +156,9 @@ void LiveHost::started()
   if (!_state.compare_exchange_strong(state, RunState::RUNNING))
   {
     endRun();
+    return;
   }
+  tellRefused();
 }
 
 void LiveHost::endRun()
@@ -151,10 +171,14 @@ void LiveHost::endRun()
   } const stopped{_state};
 
   stopFeed();
-  for (IStrategy* strategy : _strategies)
-  {
-    strategy->stop();
-  }
+  callStrategies(
+      [this]
+      {
+        for (IStrategy* strategy : _strategies)
+        {
+          strategy->stop();
+        }
+      });
   stopSubsystems();
 }
 
@@ -164,6 +188,7 @@ void LiveHost::startParts()
 {
   _signals.startExecutor();
   _recorder.start();
+  const InCallbacks scope{_callbacks};
   for (IStrategy* strategy : _strategies)
   {
     strategy->start();
@@ -180,6 +205,31 @@ std::optional<SubscriberId> LiveHost::ownerOf(OrderId id) const
 {
   const SubscriberId owner = _signals.orders().issuerOf(id);
   return _positions.contains(owner) ? std::optional<SubscriberId>{owner} : std::nullopt;
+}
+
+void LiveHost::answerRefused(OrderEvent event)
+{
+  // Added first: a start() that is about to end either finds it there or is
+  // over below.
+  _refused.add(std::move(event));
+  if (reportsOnItsThreads() && _state.load() == RunState::RUNNING)
+  {
+    _refused.handOver([this](const OrderEvent& held)
+                      { report(held); });
+  }
+}
+
+void LiveHost::tellRefused()
+{
+  if (_callbacks.load() != 0)
+  {
+    return;
+  }
+  // What a strategy is told here may make it send the order again, and an
+  // executor may answer that one from inside the call.
+  const InCallbacks scope{_callbacks};
+  _refused.handOver([this](const OrderEvent& event)
+                    { report(event); });
 }
 
 void LiveHost::deliverTo(IStrategy& owner, const OrderEvent& event) const

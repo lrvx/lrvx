@@ -259,6 +259,15 @@ void expectOne(const std::vector<OrderEvent>& evs, OrderEventStatus status, Orde
   EXPECT_NE(evs[0].rejectReason.find(reasonPart), std::string::npos) << evs[0].rejectReason;
 }
 
+// The order works on, and only the reason says so.
+void expectRefusedCancel(const std::vector<OrderEvent>& evs, OrderId id,
+                         const std::string& reasonPart)
+{
+  expectOne(evs, OrderEventStatus::REJECTED, id, reasonPart);
+  ASSERT_EQ(evs.size(), 1u);
+  EXPECT_TRUE(evs[0].isRefusedCancel()) << evs[0].rejectReason;
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------ Bybit
@@ -270,7 +279,7 @@ TEST(FailureEventsBybit, CancelRefusedByTheVenue)
   r.transport.replies.push_back(
       R"({"retCode":110001,"retMsg":"order not exists or too late to cancel","result":{},"retExtInfo":{},"time":1794481815623})");
   r.ex->cancelOrder(1);
-  expectOne(r.drain(), OrderEventStatus::REJECTED, 1, "order not exists or too late to cancel");
+  expectRefusedCancel(r.drain(), 1, "order not exists or too late to cancel");
   EXPECT_TRUE(r.tracker.isActive(1)) << "a refused cancel leaves the order live";
 }
 
@@ -280,7 +289,7 @@ TEST(FailureEventsBybit, CancelTransportError)
   r.ex->submitOrder(limitBuy(1, r.sym, 60000.1));
   r.transport.replies.push_back("!HTTP 502: Bad Gateway");
   r.ex->cancelOrder(1);
-  expectOne(r.drain(), OrderEventStatus::REJECTED, 1, "HTTP 502");
+  expectRefusedCancel(r.drain(), 1, "HTTP 502");
 }
 
 TEST(FailureEventsBybit, AmendRefusedByTheVenue)
@@ -358,7 +367,7 @@ TEST(FailureEventsBitget, CancelRefusedByTheVenue)
   r.transport.replies.push_back(
       R"({"code":"40768","msg":"Order does not exist","requestTime":1794481815778,"data":null})");
   r.ex->cancelOrder(1);
-  expectOne(r.drain(), OrderEventStatus::REJECTED, 1, "Order does not exist");
+  expectRefusedCancel(r.drain(), 1, "Order does not exist");
   EXPECT_TRUE(r.tracker.isActive(1));
 }
 
@@ -371,7 +380,7 @@ TEST(FailureEventsBitget, CancelTransportErrorCarriesTheVenueBody)
   r.transport.replies.push_back(
       R"(!HTTP 400: {"code":"40768","msg":"Order does not exist","requestTime":1794481815778,"data":null})");
   r.ex->cancelOrder(1);
-  expectOne(r.drain(), OrderEventStatus::REJECTED, 1, "Order does not exist");
+  expectRefusedCancel(r.drain(), 1, "Order does not exist");
 }
 
 TEST(FailureEventsBitget, ReplaceRefusedByTheVenue)
@@ -485,7 +494,7 @@ TEST(FailureEventsHyperliquid, CancelOfAnOrderTheVenueNoLongerHas)
   auto evs = r.drain();
   ASSERT_GE(evs.size(), 2u);  // SUBMITTED, then the refusal
   evs.erase(evs.begin());
-  expectOne(evs, OrderEventStatus::REJECTED, 1, "Order was never placed");
+  expectRefusedCancel(evs, 1, "Order was never placed");
   EXPECT_TRUE(r.tracker.isActive(1)) << "the tracker must not mark it canceled";
 }
 
@@ -498,7 +507,7 @@ TEST(FailureEventsHyperliquid, CancelRefusedAsAWhole)
   r.ex->cancelOrder(1);
   auto evs = r.drain();
   evs.erase(evs.begin());
-  expectOne(evs, OrderEventStatus::REJECTED, 1, "User or API Wallet does not exist.");
+  expectRefusedCancel(evs, 1, "User or API Wallet does not exist.");
 }
 
 TEST(FailureEventsHyperliquid, CancelTransportError)
@@ -509,7 +518,7 @@ TEST(FailureEventsHyperliquid, CancelTransportError)
   r.ex->cancelOrder(1);
   auto evs = r.drain();
   evs.erase(evs.begin());
-  expectOne(evs, OrderEventStatus::REJECTED, 1, "connection reset");
+  expectRefusedCancel(evs, 1, "connection reset");
 }
 
 TEST(FailureEventsHyperliquid, ModifyRefusedByTheVenue)

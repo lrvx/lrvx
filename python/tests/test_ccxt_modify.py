@@ -53,6 +53,11 @@ CANCELS = {
 }
 
 
+def cut_short(what):
+    return (f"RuntimeError: {what} was cut short before the exchange answered: "
+            "it is not known whether it has taken effect")
+
+
 def not_tracked(call, oid):
     return f"ValueError: {call}: no ccxt order id tracked for lrvx order_id={oid}"
 
@@ -606,6 +611,7 @@ def test_updates_that_wait_are_reported_when_the_task_of_the_edit_is_cancelled(w
         await desk.settle()
         assert task.cancelled()
         assert desk.news() == [(oid, "FILLED", 1.0, 99.0)]
+        assert desk.problems() == [cut_short(f"MODIFY of order {oid}")]
         assert desk.tracked() == {}
 
     play(script, **way)
@@ -3110,6 +3116,7 @@ def test_a_waiting_modify_whose_task_is_cancelled_does_not_block_the_next(stoppe
             task.cancel()
             await desk.settle()
             assert desk.signals() == running
+            assert desk.problems() == [cut_short(f"MODIFY of order {oid}")]
             await desk.modify_later(oid, 96.0, 0.8)
             await desk.carried_out(first)
         else:
@@ -3139,6 +3146,7 @@ def test_a_modify_whose_task_is_cancelled_with_nobody_after_it_leaves_nothing():
         task, = set(desk.signals()) - set(running)
         task.cancel()
         await desk.settle()
+        assert desk.problems() == [cut_short(f"MODIFY of order {oid}")]
         await desk.carried_out(first)
         assert len(x.edits) == 1
         assert desk.broker._order_requests == {}
@@ -3170,6 +3178,9 @@ def test_a_request_whose_task_is_cancelled_does_not_block_a_modify(request_, wai
         task.cancel()
         await desk.settle()
         assert task.cancelled()
+        named = {"cancel_order": "CANCEL", "modify_order": "MODIFY"}
+        assert desk.problems() == [cut_short(
+            f"{named[request_]} of order {orders[0]}" if request_ in named else "CANCEL_ALL")]
         if not waits:
             assert desk.broker._order_requests == {}
             await desk.modify(orders[0], 97.0, 0.9)
@@ -3196,6 +3207,7 @@ def test_the_tasks_of_an_edit_and_of_the_modify_that_waits_are_cancelled_at_once
             task.cancel()
         await desk.settle()
         assert running.cancelled() and waits.cancelled()
+        assert desk.problems() == [cut_short(f"MODIFY of order {oid}")] * 2
 
     play(script, **REPLACES)
 
@@ -3214,6 +3226,7 @@ def test_a_dropped_modify_whose_task_is_cancelled_leaves_the_later_one():
         dropped.cancel()
         await desk.settle()
         assert dropped.cancelled()
+        assert desk.problems() == [cut_short(f"MODIFY of order {oid}")]
         new = await desk.carried_out(first)
         assert x.sent("edit")[1:] == [(new, BTC, "limit", "buy", 0.8, 96.0)]
         await desk.carried_out(x.edits[1])

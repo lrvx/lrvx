@@ -338,6 +338,7 @@ void BacktestRunner::resetRunState()
   _customOrders.clear();
   _sentOrders.clear();
   _orderSymbols.clear();
+  _refused.clear();
   _eventCount = 0;
   _tradeCount = 0;
   _bookUpdateCount = 0;
@@ -416,6 +417,7 @@ BacktestResult BacktestRunner::run(replay::IMultiSegmentReader& reader)
   if (_strategy)
   {
     _strategy->start();
+    tellRefused();
   }
 
   reader.forEach([this](const replay::ReplayEvent& event) -> bool
@@ -426,6 +428,7 @@ BacktestResult BacktestRunner::run(replay::IMultiSegmentReader& reader)
   if (_strategy)
   {
     _strategy->stop();
+    tellRefused();
   }
   finishAccount();
 
@@ -510,6 +513,7 @@ void BacktestRunner::beginBarRun()
   if (_strategy)
   {
     _strategy->start();
+    tellRefused();
   }
 }
 
@@ -566,6 +570,7 @@ void BacktestRunner::stepBars(std::span<const BarEvent> bars)
       sub->onBar(ev);
     }
   }
+  tellRefused();
 }
 
 BacktestResult BacktestRunner::endBarRun()
@@ -573,6 +578,7 @@ BacktestResult BacktestRunner::endBarRun()
   if (_strategy)
   {
     _strategy->stop();
+    tellRefused();
   }
   finishAccount();
 
@@ -779,6 +785,7 @@ BacktestResult BacktestRunner::runTapeBarsOnTicks(const std::filesystem::path& d
       {
         sub->onBar(closed);
       }
+      tellRefused();
     }
   };
 
@@ -793,6 +800,7 @@ BacktestResult BacktestRunner::runTapeBarsOnTicks(const std::filesystem::path& d
   if (_strategy)
   {
     _strategy->start();
+    tellRefused();
   }
 
   reader->forEach(
@@ -832,6 +840,7 @@ BacktestResult BacktestRunner::runTapeBarsOnTicks(const std::filesystem::path& d
   if (_strategy)
   {
     _strategy->stop();
+    tellRefused();
   }
   finishAccount();
   _finished.store(true, std::memory_order_release);
@@ -869,6 +878,7 @@ void BacktestRunner::start(replay::IMultiSegmentReader& reader)
   if (_strategy)
   {
     _strategy->start();
+    tellRefused();
   }
 
   reader.forEach(
@@ -935,6 +945,7 @@ void BacktestRunner::start(replay::IMultiSegmentReader& reader)
   if (_strategy)
   {
     _strategy->stop();
+    tellRefused();
   }
   finishAccount();
 
@@ -1105,6 +1116,9 @@ void BacktestRunner::processEvent(const replay::ReplayEvent& event, bool dispatc
   {
     _eventCallback(event, state());
   }
+
+  // Last, for the callback may have had the strategy send an order.
+  tellRefused();
 }
 
 bool BacktestRunner::checkBreakpoints(const replay::ReplayEvent& event)
@@ -1508,7 +1522,7 @@ void BacktestRunner::bookFill(const Fill& fill)
       ++_legs;
     }
     leg->quantity = pos.quantity;
-    leg->entryPrice = pos.avgPrice;
+    leg->entryPrice = pos.average.price;
     if (!held || !pos.marked)
     {
       _account->setMark(fill.symbol, accountMark(fill.symbol));
@@ -1947,7 +1961,7 @@ std::optional<BacktestRunner::Sink> BacktestRunner::nextSink(SymbolId symbol, Pr
   const auto firstSink = [&](int64_t low, int64_t high) -> int64_t
   {
     leg.quantity = pos.quantity;
-    leg.entryPrice = pos.avgPrice;
+    leg.entryPrice = pos.average.price;
     while (low < high)
     {
       ++low;
@@ -1994,17 +2008,19 @@ std::optional<BacktestRunner::Sink> BacktestRunner::nextSink(SymbolId symbol, Pr
     const Quantity quantity = Quantity::fromRaw(sim().tradableAtOnceRaw(order));
     const bool buys = order.side == Side::BUY;
     const int64_t heldRaw = buys ? -pos.quantity.raw() : pos.quantity.raw();
+    _live->requireFillFits(
+        pos, {.side = order.side, .price = order.price, .quantity = quantity, .isMaker = true});
     if (heldRaw > 0)
     {
-      _planned._equity += BacktestResult::computePnl(
-          pos.avgPrice, order.price, Quantity::fromRaw(std::min(heldRaw, quantity.raw())), !buys);
+      _planned._equity += pos.average.close(Quantity::fromRaw(heldRaw),
+                                            Quantity::fromRaw(std::min(heldRaw, quantity.raw())),
+                                            order.price, /*isLong=*/!buys);
     }
     _planned._equity = _planned._equity -
                        _live->feeOf(order.price, quantity, /*isMaker=*/true, _clock.nowNs());
-    (buys ? BacktestResult::updatePositionLong
-          : BacktestResult::updatePositionShort)(pos, quantity, order.price, _clock.nowNs());
+    BacktestResult::updatePosition(pos, order.side, quantity, order.price, _clock.nowNs());
     leg.quantity = pos.quantity;
-    leg.entryPrice = pos.avgPrice;
+    leg.entryPrice = pos.average.price;
     if (sinksAt(number))
     {
       return sinkAt(number, true);
@@ -2018,16 +2034,17 @@ std::optional<BacktestRunner::Sink> BacktestRunner::nextSink(SymbolId symbol, Pr
   return std::nullopt;
 }
 
-// Pre-trade gate. Returns true if the order should pass through;
-// false if any gate rejected it. Which signals are not asked about is the
+// Pre-trade gates. Returns nullopt if the order should pass through, and why
+// not if any gate rejected it. Which signals are not asked about is the
 // rule the runner and the live engine share: passesPreTradeGatesUnasked, and
 // modifyPassesPreTradeGatesUnasked for a Modify, which its case in onSignal
 // asks before it comes here.
-bool BacktestRunner::passesPreTradeGate(const Order& order, const Signal& signal)
+std::optional<std::string> BacktestRunner::preTradeRefusal(const Order& order,
+                                                           const Signal& signal)
 {
   if (passesPreTradeGatesUnasked(signal))
   {
-    return true;
+    return std::nullopt;
   }
   const auto dropped = [this, &signal](std::string_view gate, std::string_view token,
                                        std::string_view detail = {})
@@ -2036,7 +2053,7 @@ bool BacktestRunner::passesPreTradeGate(const Order& order, const Signal& signal
     {
       _onSignalDrop(SignalDrop{signal, gate, token, detail});
     }
-    return false;
+    return refusalReason(token, detail);
   };
   if (_killSwitch != nullptr)
   {
@@ -2062,7 +2079,26 @@ bool BacktestRunner::passesPreTradeGate(const Order& order, const Signal& signal
   {
     return dropped("risk manager", "risk_manager");
   }
-  return true;
+  return std::nullopt;
+}
+
+void BacktestRunner::answer(OrderEvent event)
+{
+  event.exchangeTsNs = _clock.nowNs();
+  if (event.status == OrderEventStatus::REJECTED)
+  {
+    event.timestamps.rejectedAtNs = event.exchangeTsNs;
+  }
+  _refused.add(std::move(event));
+}
+
+void BacktestRunner::tellRefused()
+{
+  if (!_refused.empty())
+  {
+    _refused.handOver([this](const OrderEvent& event)
+                      { onExecutorEvent(event); });
+  }
 }
 
 void BacktestRunner::onSignal(const Signal& signal)
@@ -2086,8 +2122,9 @@ void BacktestRunner::onSignal(const Signal& signal)
     case SignalType::TrailingStop:
     {
       Order order = signalToOrder(signal);
-      if (!passesPreTradeGate(order, signal))
+      if (auto reason = preTradeRefusal(order, signal))
       {
+        answer(refusedPlacement(order, std::move(*reason)));
         return;
       }
       _sentOrders.emplace_back(order.id, order.symbol);
@@ -2149,8 +2186,9 @@ void BacktestRunner::onSignal(const Signal& signal)
         Signal named = signal;
         named.symbol = onRecord->symbol;
         named.side = onRecord->side;
-        if (!passesPreTradeGate(newOrder, named))
+        if (auto reason = preTradeRefusal(newOrder, named))
         {
+          answer(refusedChange(*onRecord, newOrder, std::move(*reason)));
           return;
         }
         // A gate is host code: it may have had the order cancelled.
@@ -2161,6 +2199,10 @@ void BacktestRunner::onSignal(const Signal& signal)
       }
       if (!canTake(exec, ExecutorCall::Replace, signal))
       {
+        if (onRecord)
+        {
+          answer(refusedChange(*onRecord, newOrder, refusalReason(kUnsupportedByExecutor)));
+        }
         return;
       }
       if (const auto it = _customOrders.find(signal.orderId); it != _customOrders.end())
@@ -2189,9 +2231,18 @@ void BacktestRunner::onSignal(const Signal& signal)
                    .flags = {.reduceOnly = signal.reduceOnly, .postOnly = signal.postOnly}};
 
       // Both legs of an OCO need to pass; rejecting either drops the pair.
-      if (!passesPreTradeGate(order1, signal) || !passesPreTradeGate(order2, signal) ||
-          !canTake(exec, ExecutorCall::SubmitOco, signal))
+      auto reason = preTradeRefusal(order1, signal);
+      if (!reason)
       {
+        reason = preTradeRefusal(order2, signal);
+      }
+      if (!reason && !canTake(exec, ExecutorCall::SubmitOco, signal))
+      {
+        reason = refusalReason(kUnsupportedByExecutor);
+      }
+      if (reason)
+      {
+        answer(refusedPlacement(order1, std::move(*reason)));
         return;
       }
       _sentOrders.emplace_back(order1.id, order1.symbol);

@@ -40,7 +40,7 @@ namespace lrvx
 /// with its cancel or when the order is reported closed; a reported status
 /// alone takes nothing off. The two legs of an OCO go together. filledQuantity
 /// of an entry counts the fills reported since the order was placed or last
-/// modified.
+/// modified, but not a late one of the order that the venue replaced.
 ///
 /// Signals arrive from more than one consumer thread, fills and closes from
 /// the threads that report them, hence the lock. It is never held while a

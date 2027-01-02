@@ -4,6 +4,7 @@
 
 import type { ViewerState } from '../state.ts';
 import { tapeSlice, signalsSlice, ordersSlice, fillsSlice } from '../state.ts';
+import { equityCurve } from '../equity.ts';
 import type { Trade } from '../parsers/lrvx.ts';
 
 const fmtTs = (ns: bigint) => {
@@ -460,21 +461,7 @@ export function renderEquity(state: ViewerState) {
     return;
   }
   empty.hidden = true;
-  // Naive PnL: position * mark, mark = last fill price per symbol.
-  // Realized = signed fill * price. Good enough for MVP.
-  type SymState = { pos: number; cash: number };
-  const states = new Map<number, SymState>();
-  const points: Array<{ ts: bigint; equity: number }> = [];
-  for (const f of fills) {
-    let st = states.get(f.symbol_id);
-    if (!st) { st = { pos: 0, cash: 0 }; states.set(f.symbol_id, st); }
-    const signedQty = f.side === 0 ? f.qty : -f.qty;
-    st.pos += signedQty;
-    st.cash -= signedQty * f.price + f.fee;
-    let total = 0;
-    for (const s of states.values()) total += s.cash + s.pos * f.price; // mark with last seen price
-    points.push({ ts: f.run_ts_ns, equity: total });
-  }
+  const points = equityCurve(fills);
   // Loop, not Math.min(...): spreading one value per fill overflows the stack.
   let minEq = 0;
   let maxEq = 0;

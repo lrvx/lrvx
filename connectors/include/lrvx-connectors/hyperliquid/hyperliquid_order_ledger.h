@@ -187,6 +187,10 @@ class HyperliquidOrderLedger
   // only REPLACED and late fills are published for it.
   bool replaced(OrderId key) const;
 
+  // True when another order has the order's id by now: a modify that keeps the
+  // id gives it to the replacement.
+  bool isIdPassedOn(const HyperliquidLedgerOrder& order) const;
+
   // REPLACED event for the old order of a committed modify. The commit claims
   // REPLACED as the old order's terminal status (unless another terminal was
   // claimed first) and holds the event as due; if SUBMITTED was not claimed

@@ -241,7 +241,10 @@ An exact-output swap (`amountInForOutput`, `applySwapForOutput`) goes through th
 same steps and pays the same fee in each.
 The fee resumes in the group containing the new current tick. At a downward
 crossing that tick is one less than the tick just crossed. The
-current tick and the swap timestamp come from the pool; the fee state -- the
+current tick and the initial timestamp come from the pool checkpoint; during
+replay and live feeds the clock advances before each swap via `setTime()` from
+the swap's timestamp (`AmmDexConnector::onSwap`, `PoolStateReplay::readSwap`,
+and `ReorgSafePoolFeed`, ignoring earlier timestamps). The fee state -- the
 volatility accumulator and its reference, plus the constants -- comes from the
 pool's Oracle account.
 
@@ -283,7 +286,11 @@ output is `price * amount` or `amount / price` shifted by the Q64 scale.
 
 The fee is dynamic, like the Whirlpool adaptive fee: a base fee plus a variable fee
 quadratic in a volatility accumulator that grows as the swap crosses bins from a
-time-decayed reference. It is priced per bin -- the accumulator updates at each bin,
+time-decayed reference. The initial timestamp comes from the checkpoint and
+advances before each swap via `setTime()` from the swap's timestamp in
+`AmmDexConnector::onSwap`, `PoolStateReplay::readSwap`, and `ReorgSafePoolFeed`
+(earlier timestamps are ignored; `lastUpdateTimestamp` moves only when a swap
+changes the active bin). It is priced per bin -- the accumulator updates at each bin,
 and the fee comes off the input. This is a transcription of the program's quote for
 the dominant case: MM liquidity, exact-in, fee on input. Limit orders (a newer
 layer in each bin) and the fee-on-output mode are separate features, not modelled.
@@ -326,8 +333,13 @@ property of the curve, so it composes once and applies to every venue.
 the engine understands. It is the single place where native-wei u256 becomes the
 engine's `Quantity` and `Price`, using the two tokens' decimals. The connector
 prices its synthetic levels from the curve's `amountOut`, so the book reflects
-the real fill at depth. Where a backtest sources its pool state is the concern of
-the connector that drives the venue, not of the curve.
+the real fill at depth. Each bid level is the extra quote the pool gives for
+selling the next `levelSizeBaseWei` of base. Each ask level buys base in an
+equal quote step -- the quote one level of base sells for -- and carries the
+base that step adds, so an ask level's base quantity is a little under the bid
+level size. Each level is priced on its own, and a side ends when the curve adds
+nothing more. Where a backtest sources its pool state is the concern of the
+connector that drives the venue, not of the curve.
 
 The synthetic book is convenient for a strategy that reuses CEX book logic, but a
 fixed set of levels discretises away the curve's exactness -- the very thing the

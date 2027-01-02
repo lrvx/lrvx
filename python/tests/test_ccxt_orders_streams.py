@@ -672,8 +672,8 @@ def test_the_next_order_opens_and_checks_a_stream_that_has_ended(ended_by):
 
 
 def test_an_order_of_the_second_run_opens_the_stream_of_its_own_symbol():
-    """Every run numbers its orders from the start, and an order of the first
-    one is still on the book."""
+    """An order of the first one is still on the book, and its stream is opened
+    at the start."""
     x = Exchange(BTC, ETH, hears=one_market_type)
 
     async def script(s):
@@ -683,10 +683,11 @@ def test_an_order_of_the_second_run_opens_the_stream_of_its_own_symbol():
         await asyncio.wait({s.run})
         s.run = asyncio.create_task(s.broker.run(streams=("trades",), reconcile=False))
         await s.quiet()
+        assert x.watches[-1] == of_symbol(BTC)
         x.watches.clear()
 
         oid = await s.buy(ETH)
-        assert s.order_id == number
+        assert s.order_id == number + 1
         assert x.watches == [of_symbol(ETH)]
         await s.later()
         x.fill(oid, 1.0, 99.0)
@@ -1628,7 +1629,8 @@ def test_a_broker_that_trades_after_its_run_was_cancelled_can_be_stopped(how):
 @pytest.mark.parametrize("run", ["runs", "has been cancelled"])
 @pytest.mark.parametrize("how", ["stop", "close"])
 def test_a_placement_answered_while_the_broker_stops_leaves_nothing(how, run):
-    """The answer may come at any point of the stop, or after it."""
+    """The answer may come at any point of the stop, or after it. close() waits
+    for it."""
     def answered_after(turns):
         x = Exchange(BTC)
         x.holds_placements = True
@@ -1658,7 +1660,8 @@ def test_a_placement_answered_while_the_broker_stops_leaves_nothing(how, run):
         play(script, "okx", x, orders_check_delay=NEVER)
         return over[0]
 
-    assert {answered_after(turns) for turns in range(12)} == {False, True}
+    assert {answered_after(turns) for turns in range(12)} == (
+        {False} if how == "close" else {False, True})
 
 
 @pytest.mark.parametrize("how", ["stop", "close"])

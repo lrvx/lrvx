@@ -43,9 +43,10 @@ jobs:
     # LeakSanitizer and ThreadSanitizer stay off this job: ASan leak
     # detection is unsupported on Darwin (silently ignored) and TSan is
     # covered on Linux already, so only UBSan runs here.
-    # Observed: ~16 min, and 37 on a cold cache. On a slower machine a cold
-    # build had not finished at a limit of 45.
-    timeout-minutes: 60
+    # The cache rarely lives until the next night, so the build is a cold one.
+    # A cold build took 13 min on one machine and over 58 on another;
+    # the tests and the demo add 4.
+    timeout-minutes: 90
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       # See ci.yml's linux-gcc: the compiler's mtime differs between runners.

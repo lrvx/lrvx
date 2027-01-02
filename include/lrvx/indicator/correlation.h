@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lrvx/indicator/streaming.h"
+#include "lrvx/stats/correlation.h"
 
 #include <cassert>
 #include <cmath>
@@ -14,7 +15,8 @@ namespace detail
 {
 
 // Pearson correlation of the last `period` (x, y) pairs. O(period) per step:
-// the sums are recomputed over the two rings each step. NaN when either
+// the sums are recomputed over the two rings each step. They are taken around
+// the means, so a window far from zero keeps its digits. NaN when either
 // window is flat (all values equal).
 class CorrelationKernel
 {
@@ -35,27 +37,7 @@ class CorrelationKernel
     {
       return std::nan("");
     }
-    const double p = static_cast<double>(_period);
-
-    double sx = 0, sy = 0, sxy = 0, sx2 = 0, sy2 = 0;
-    LRVX_INDICATOR_NO_UNROLL
-    for (size_t j = 0; j < _period; ++j)
-    {
-      sx += x[j];
-      sy += y[j];
-      sxy += x[j] * y[j];
-      sx2 += x[j] * x[j];
-      sy2 += y[j] * y[j];
-    }
-
-    double num = p * sxy - sx * sy;
-    double den = std::sqrt((p * sx2 - sx * sx) * (p * sy2 - sy * sy));
-
-    if (den == 0.0)
-    {
-      return std::nan("");
-    }
-    return num / den;
+    return stats::correlation(x.data(), y.data(), _period);
   }
 
   void reset()

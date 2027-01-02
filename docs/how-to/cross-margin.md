@@ -88,6 +88,10 @@ if acct.has_stale_marks(now_ns=now, budget_ns=60_000_000_000):
 liq.on_marks(current_marks, ts_ns=now)
 ```
 
+A mark that is `NaN`, infinite, zero or negative is skipped: the last
+mark and its timestamp stay, so the symbol shows up here once the
+budget is over.
+
 When a profitable short backs a losing long, the account stays
 solvent and no liquidation fires. When both legs bleed, the engine
 closes the worst leg, re-checks, and continues until the account
@@ -153,9 +157,14 @@ and unrealised PnL are summed through `mulDivI64` and checked adds, so
 the aggregates the maintenance-margin check and the liquidation
 decision read are exact to the raw and identical on every toolchain.
 
+A `Volume` ends at 92 233 720 368. When a position, a sum or a product on
+the way is past that, the account counts the whole sum in doubles, from the
+full size of every position, and the result reads as the nearest `Volume`.
+The margin of such a position is therefore the margin of all of it.
+
 Python takes and returns `float`. A value is rounded to fixed point once,
-when it enters (`Volume::fromDouble` and friends), so no double travels
-through the margin arithmetic. C++ callers should prefer the fixed-point
+when it enters (`Volume::fromDouble` and friends), so inside that range no
+double travels through the margin arithmetic. C++ callers should prefer the fixed-point
 overloads; the ones that take a double are for configuration and for the
 Python module.
 

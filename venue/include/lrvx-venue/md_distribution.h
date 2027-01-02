@@ -36,30 +36,37 @@
  * shut down, the frames are dropped and MdCounters::slowConsumerDisconnects is
  * bumped. One slow subscriber cannot delay another and cannot delay the engine.
  * (The one section where publish() waits on a session is the handover at the
- * end of a subscribe: the snapshot frames are queued under the session mutex so
- * they cannot be overtaken. That is a bounded, CPU-only stretch proportional to
- * the book size -- never a socket wait.)
+ * end of a subscribe: the snapshot and what was parked behind it are encoded and
+ * queued under the session mutex so they cannot be overtaken. That is a bounded,
+ * CPU-only stretch proportional to the book size -- never a socket wait.)
  *
  * Subscription handover. A snapshot taken while the feed keeps moving must
  * neither lose an increment nor let one jump ahead of the book it belongs to.
  * The session therefore registers the symbol UNARMED first: from that instant
- * every increment for it is encoded and parked in a bounded per-symbol buffer.
- * The snapshot is then taken outside the session lock (it takes the publisher's
- * lock, which the fan-out holds while calling in -- taking both in that order
- * would deadlock). Finally, under the session lock, the snapshot frames are
- * queued, the parked increments past lastSeq are queued behind them, and the
+ * every increment for it is parked in a bounded per-symbol buffer. The snapshot
+ * is then taken outside the session lock (it takes the publisher's lock, which
+ * the fan-out holds while calling in -- taking both in that order would
+ * deadlock). Finally, under the session lock, the snapshot frames are queued,
+ * the parked increments past lastSeq are queued behind them, and the
  * subscription arms at lastSeq+1.
+ *
+ * One book on its own (snapshotOnly) of a symbol this connection already streams
+ * goes the same way, and the subscription keeps its position: the parked
+ * increments the book holds are queued ahead of it and the others behind it, so
+ * the stream has no hole and the book stands at the place its lastSeq names.
  *
  * Resend on the same connection: ResendRequest{symbol, fromSeq} replays the
  * increments from the publisher's ring; when fromSeq is older than the ring's
- * tail the answer is the explicit "you need a snapshot" message followed by
- * one -- the same two-way answer the recovery channel gives, inline in the
- * session instead of on a connection of its own.
+ * tail, or a number the feed has not reached, the answer is the explicit "you
+ * need a snapshot" message followed by one -- the same two-way answer the
+ * recovery channel gives, inline in the session instead of on a connection of
+ * its own.
  *
  * Publisher restart: a message whose epoch differs from the subscription's
  * resets the delivery position, so a feed that restarted at seq=1 is not
  * filtered out as stale by a subscription still expecting seq=500. The
- * subscriber sees the epoch change and re-subscribes.
+ * subscriber sees the epoch change and re-subscribes. A subscription belongs to
+ * an epoch from the start, also when nothing had to be replayed.
  *
  * Encoding is chosen per connection by its FIRST BYTE, with no preamble of the
  * venue's own invention:
@@ -100,6 +107,7 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -151,18 +159,19 @@ class MdDistributionServer
   template <size_t Levels>
   void addPublisher(MarketDataPublisher<Levels>& pub)
   {
-    std::lock_guard<std::mutex> lk(sourcesMutex_);
+    std::unique_lock<std::shared_mutex> lk(sourcesMutex_);
     sources_[pub.symbol()] = Source{[&pub]
                                     { return pub.snapshotAtomic(); },
                                     [&pub](uint64_t fromSeq)
-                                    { return pub.resendFrom(fromSeq); }};
+                                    { return pub.resendFrom(fromSeq); },
+                                    pub.epoch()};
   }
 
   // Add (or replace) an encoding, keyed by the first byte a client of it
   // sends. Distribution logic is untouched by this.
   void registerEncoding(uint8_t leadByte, EncoderFactory factory)
   {
-    std::lock_guard<std::mutex> lk(sourcesMutex_);
+    std::unique_lock<std::shared_mutex> lk(sourcesMutex_);
     encodings_[leadByte] = std::move(factory);
   }
 
@@ -205,18 +214,49 @@ class MdDistributionServer
   {
     std::function<MdSnapshot()> snapshot;
     std::function<std::optional<std::vector<MdMessage>>(uint64_t)> resend;
+    uint64_t epoch{};
   };
 
-  bool source(SymbolId symbol, Source& out) const
+  // What puts a subscriber at the number it asked for: the increments from there
+  // on, or the whole book when they cannot be replayed.
+  struct Answer
   {
-    std::lock_guard<std::mutex> lk(sourcesMutex_);
+    std::optional<std::vector<MdMessage>> replay;
+    MdSnapshot snapshot;  // without a replay
+    uint64_t epoch{};
+    uint64_t next{};  // the first number the answer does not hold
+    size_t parked{};  // increments parked while this was still the publisher
+  };
+
+  // nullopt: no publisher for the symbol. The publisher is read under the lock,
+  // so none is read after addPublisher() has replaced it and returned. `parked`
+  // tells how many increments the asker has parked, under the same lock.
+  template <typename Parked>
+  std::optional<Answer> answer(SymbolId symbol, uint64_t fromSeq, const Parked& parked) const
+  {
+    std::shared_lock<std::shared_mutex> lk(sourcesMutex_);
     const auto it = sources_.find(symbol);
     if (it == sources_.end())
     {
-      return false;
+      return std::nullopt;
     }
-    out = it->second;
-    return true;
+    Answer a;
+    a.epoch = it->second.epoch;
+    if (fromSeq > 0)
+    {
+      a.replay = it->second.resend(fromSeq);
+    }
+    if (a.replay.has_value())
+    {
+      a.next = a.replay->empty() ? fromSeq : a.replay->back().seq + 1;
+    }
+    else
+    {
+      a.snapshot = it->second.snapshot();
+      a.next = a.snapshot.lastSeq + 1;
+    }
+    a.parked = parked();
+    return a;
   }
 
   // One connected subscriber: its encoder, its bounded outbound queue and its
@@ -252,12 +292,6 @@ class MdDistributionServer
         return;
       }
       Sub& s = it->second;
-      scratch_.clear();
-      enc_->increment(m, scratch_);
-      if (scratch_.empty())
-      {
-        return;  // the encoding has no form for this message
-      }
       if (!s.armed)
       {
         if (s.pending.size() >= server_.cfg_.pendingCapacity)
@@ -275,24 +309,11 @@ class MdDistributionServer
           }
           return;
         }
-        s.pending.emplace_back(m.seq, scratch_);
+        s.pending.push_back(m);
         return;
       }
-      if (s.epoch == 0)
-      {
-        s.epoch = m.epoch;
-      }
-      else if (m.epoch != s.epoch)
-      {
-        // The publisher restarted: seq began again at 1 under a new epoch, so
-        // the old delivery position would silently swallow the new stream.
-        s.epoch = m.epoch;
-        s.deliverFrom = m.seq;
-      }
-      if (m.seq < s.deliverFrom)
-      {
-        return;  // already covered by the snapshot or the replay
-      }
+      scratch_.clear();
+      encodeLocked(s, m);
       enqueueLocked(scratch_);
     }
 
@@ -303,7 +324,8 @@ class MdDistributionServer
       {
         case MdRequestKind::Subscribe:
         case MdRequestKind::Resend:
-          armFrom(req.symbol, req.fromSeq, req.snapshotOnly);
+          // One book on its own is the book, whatever number comes with it.
+          armFrom(req.symbol, req.snapshotOnly ? 0 : req.fromSeq, req.snapshotOnly);
           break;
         case MdRequestKind::Unsubscribe:
         {
@@ -347,32 +369,91 @@ class MdDistributionServer
    private:
     struct Sub
     {
-      bool armed{false};                                               // false while the snapshot for this symbol is in flight
-      uint64_t deliverFrom{0};                                         // first seq this subscriber still needs
-      uint64_t epoch{0};                                               // publisher lifetime the position belongs to
-      std::vector<std::pair<uint64_t, std::vector<uint8_t>>> pending;  // parked during handover
+      bool armed{false};               // false while the snapshot for this symbol is in flight
+      uint64_t deliverFrom{0};         // first seq this subscriber still needs
+      uint64_t epoch{0};               // publisher lifetime the position belongs to
+      std::vector<MdMessage> pending;  // parked during handover
     };
 
+    // One increment for this subscriber, appended to scratch_ in its encoding.
+    void encodeLocked(Sub& s, const MdMessage& m)
+    {
+      if (m.epoch != s.epoch)
+      {
+        // The publisher restarted: seq began again at 1 under a new epoch, so
+        // the old delivery position would silently swallow the new stream.
+        s.epoch = m.epoch;
+        s.deliverFrom = m.seq;
+      }
+      if (m.seq < s.deliverFrom)
+      {
+        return;  // already covered by the snapshot or the replay
+      }
+      enc_->increment(m, scratch_);
+    }
+
+    size_t parkedFor(SymbolId symbol)
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      const auto it = subs_.find(symbol);
+      return it == subs_.end() ? 0 : it->second.pending.size();
+    }
+
+    // How many of the parked increments an answer holds or has outlived. They
+    // were parked in the order of the feed, so a message of another run is of an
+    // earlier one when one of this run comes after it, or when it was there
+    // before this publisher could be replaced.
+    static size_t heldBy(const Answer& answer, const std::vector<MdMessage>& parked)
+    {
+      size_t held = 0;
+      for (size_t i = 0; i < parked.size(); ++i)
+      {
+        if (parked[i].epoch != answer.epoch)
+        {
+          held = i < answer.parked ? i + 1 : held;
+          continue;
+        }
+        if (parked[i].seq >= answer.next)
+        {
+          return i;
+        }
+        held = i + 1;
+      }
+      return held;
+    }
+
     // Subscribe, resume or resend -- one path, because they are one thing:
-    // "put this subscriber at fromSeq and keep it there". fromSeq 0 (or older
-    // than the ring) means the snapshot; otherwise the ring replay.
+    // "put this subscriber at fromSeq and keep it there". fromSeq 0 (or one the
+    // ring cannot serve) means the snapshot; otherwise the ring replay.
     void armFrom(SymbolId symbol, uint64_t fromSeq, bool snapshotOnly)
     {
+      bool streaming = false;
       {
         // Park increments from this instant on, so the window between here and
         // the handover below loses nothing.
         std::lock_guard<std::mutex> lk(m_);
-        Sub& s = subs_[symbol];
-        s.armed = false;
-        s.pending.clear();
+        const auto [it, added] = subs_.try_emplace(symbol);
+        streaming = !added;
+        it->second.armed = false;
+        it->second.pending.clear();
       }
 
-      Source src;
-      if (!server_.source(symbol, src))
+      // Outside the session lock: this takes the publisher's lock, and the
+      // fan-out calls in while holding it.
+      const std::optional<Answer> answer =
+          server_.answer(symbol, fromSeq, [&]
+                         { return parkedFor(symbol); });
+
+      std::lock_guard<std::mutex> lk(m_);
+      const auto it = subs_.find(symbol);
+      if (it == subs_.end())
       {
-        std::lock_guard<std::mutex> lk(m_);
-        subs_.erase(symbol);
-        scratch_.clear();
+        return;  // unsubscribed while the snapshot was being taken
+      }
+      scratch_.clear();
+      if (!answer.has_value())
+      {
+        subs_.erase(it);
         enc_->reject(symbol, MdRejectReason::UnknownSymbol, scratch_);
         // Counted before the frame leaves: a client that has read the reject
         // must already see it in the counters, as with snapshots and resends.
@@ -384,73 +465,64 @@ class MdDistributionServer
         return;
       }
 
-      // Outside the session lock: these take the publisher's lock, and the
-      // fan-out calls in while holding it.
-      std::optional<std::vector<MdMessage>> replay;
-      if (fromSeq > 0)
-      {
-        replay = src.resend(fromSeq);
-      }
-      std::optional<MdSnapshot> snap;
-      if (!replay.has_value())
-      {
-        snap = src.snapshot();
-      }
-
-      std::lock_guard<std::mutex> lk(m_);
-      const auto it = subs_.find(symbol);
-      if (it == subs_.end())
-      {
-        return;  // unsubscribed while the snapshot was being taken
-      }
       Sub& s = it->second;
-      uint64_t deliverFrom = 0;
-      uint64_t epoch = 0;
-      scratch_.clear();
-      if (replay.has_value())
+      const std::span<const MdMessage> parked(s.pending);
+      const size_t held = heldBy(*answer, s.pending);
+      if (snapshotOnly && streaming)
       {
-        for (const MdMessage& m : *replay)
+        // The stream stays where it was, and what the book holds goes ahead of it.
+        for (const MdMessage& m : parked.first(held))
         {
-          enc_->increment(m, scratch_);
-        }
-        deliverFrom = replay->empty() ? fromSeq : replay->back().seq + 1;
-        epoch = replay->empty() ? 0 : replay->back().epoch;
-        if (server_.counters_ != nullptr)
-        {
-          server_.counters_->resendServed.fetch_add(1, std::memory_order_relaxed);
+          encodeLocked(s, m);
         }
       }
       else
       {
-        if (fromSeq > 0)
-        {
-          // The increments asked for have been trimmed: say so explicitly
-          // before the book that replaces them.
-          enc_->snapshotRequired(symbol, snap->epoch, snap->lastSeq, scratch_);
-        }
-        enc_->snapshot(symbol, *snap, scratch_);
-        deliverFrom = snap->lastSeq + 1;
-        epoch = snap->epoch;
-        if (server_.counters_ != nullptr)
-        {
-          server_.counters_->snapshotsServed.fetch_add(1, std::memory_order_relaxed);
-        }
+        s.epoch = answer->epoch;
+        s.deliverFrom = answer->next;
       }
-      enqueueLocked(scratch_);
-      for (auto& [seq, frame] : s.pending)
-      {
-        if (seq >= deliverFrom)
-        {
-          enqueueLocked(frame);
-        }
-      }
-      s.pending.clear();
-      s.armed = true;
-      s.deliverFrom = deliverFrom;
-      s.epoch = epoch;
-      if (snapshotOnly)
+      encodeLocked(symbol, fromSeq, *answer);
+      if (snapshotOnly && !streaming)
       {
         subs_.erase(it);  // one book, no stream
+      }
+      else
+      {
+        for (const MdMessage& m : parked.subspan(held))
+        {
+          encodeLocked(s, m);
+        }
+        s.pending.clear();
+        s.armed = true;
+      }
+      enqueueLocked(scratch_);
+    }
+
+    // The answer itself, appended to scratch_. Counted here, before it leaves.
+    void encodeLocked(SymbolId symbol, uint64_t fromSeq, const Answer& answer)
+    {
+      if (answer.replay.has_value())
+      {
+        for (const MdMessage& m : *answer.replay)
+        {
+          enc_->increment(m, scratch_);
+        }
+        if (server_.counters_ != nullptr)
+        {
+          server_.counters_->resendServed.fetch_add(1, std::memory_order_relaxed);
+        }
+        return;
+      }
+      if (fromSeq > 0)
+      {
+        // The increments asked for cannot be replayed: say so explicitly before
+        // the book that replaces them.
+        enc_->snapshotRequired(symbol, answer.epoch, answer.snapshot.lastSeq, scratch_);
+      }
+      enc_->snapshot(symbol, answer.snapshot, scratch_);
+      if (server_.counters_ != nullptr)
+      {
+        server_.counters_->snapshotsServed.fetch_add(1, std::memory_order_relaxed);
       }
     }
 
@@ -531,7 +603,7 @@ class MdDistributionServer
         break;
       }
     }
-    std::lock_guard<std::mutex> lk(sourcesMutex_);
+    std::shared_lock<std::shared_mutex> lk(sourcesMutex_);
     const auto it = encodings_.find(lead);
     return it == encodings_.end() ? nullptr : it->second();
   }
@@ -691,7 +763,7 @@ class MdDistributionServer
   MdDistributionConfig cfg_;
   FixMdConfig fixCfg_;
   SocketAcceptor acceptor_;
-  mutable std::mutex sourcesMutex_;
+  mutable std::shared_mutex sourcesMutex_;
   std::unordered_map<SymbolId, Source> sources_;
   std::unordered_map<uint8_t, EncoderFactory> encodings_;
   mutable std::shared_mutex sessionsMutex_;
