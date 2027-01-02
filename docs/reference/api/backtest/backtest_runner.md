@@ -63,6 +63,7 @@ public:
   // Results
   BacktestResult result() const;
   BacktestResult extractResult();  // Move results out (clears internal state)
+  std::vector<ReceiveStats> receiveStats() const;  // Delays by exchange, see below
   void noteLastPrice(SymbolId symbol, Price price);  // Price that values an open position
 
   // ISignalHandler
@@ -98,6 +99,27 @@ A record the venue would not have sent during an outage (see
 [Simulate venue downtime](../../../how-to/venue-downtime.md)) reaches neither the simulator nor the
 strategy and the subscribers. The event callback and the event counters see every record, and so does
 the book the runner keeps.
+
+## The strategy behind the exchange
+
+With `BacktestConfig::strategyTime` at `StrategyTime::Receive` the strategy and the subscribers get a
+record when it arrives, a request gets to the simulator when it arrives there, and its answer comes
+back later still. The delays come from `BacktestConfig::latency`, one model for every exchange, or
+from `BacktestConfig::latencyByExchange`, a model by the exchange name of the symbol registry. What is
+late and what is not:
+[The strategy behind the exchange](../../../how-to/backtest-with-latency.md#the-strategy-behind-the-exchange).
+
+It is for `run`, `runTape` and `runTapes`. The bar runs, `runTapeBarsOnTicks`, `start` and a run with
+`setExecutor` throw `std::invalid_argument`, and so does a run on an exchange that has no model, before
+its first record. With models that are `ConstantLatency(0, 0, 0)` a run is the one without the mode, bit
+for bit.
+
+`receiveStats()` has one `ReceiveStats` for each exchange of the last run: `records`, `typicalDelayNs`,
+`worst1PctDelayNs`, `smallestDelayNs`, `earlyRecords` and `fillsDuringCancel`. Without the mode it is
+empty.
+
+`executor()`, the account of a venue stack and the event callback are at the moment of the exchange. Do
+not read them from the strategy: they know of fills it has not heard of.
 
 ## Records tick replay does not deliver
 

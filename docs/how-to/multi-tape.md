@@ -206,6 +206,11 @@ input round-trips identically. When both exchanges list the symbol under
 one name, the strategy orders with `symbol="bybit:BTCUSDT"`, the `Symbol`
 or its id.
 
+By default the strategy sees every exchange at the moment it happened there,
+the far one too early. To give each exchange its own delay, pass
+`strategy_time="receive"`: see
+[The strategy behind the exchange](backtest-with-latency.md#the-strategy-behind-the-exchange).
+
 ## <a name="cli-view"></a>CLI: `lrvx tape view`
 
 ```bash

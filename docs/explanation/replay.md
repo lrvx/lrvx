@@ -74,7 +74,7 @@ Everything behind the reader sees one interface, `IMultiSegmentReader`. Its `for
 
 ## One tape in time order
 
-**The timestamp of an event is the exchange's, not the recorder's.** Events are ordered by `exchange_ts_ns`. The receive time is on the tape too, but it depends on the machine and the network of the recorder, and two recorders do not share a clock.
+**The timestamp of an event is the exchange's, not the recorder's.** Events are ordered by `exchange_ts_ns`. The receive time is on the tape too, but it depends on the machine and the network of the recorder, and two recorders do not share a clock. A backtest can still show each event to the strategy when it was received, with the exchange at its own time: [`strategy_time="receive"`](../how-to/backtest-with-latency.md#the-strategy-behind-the-exchange).
 
 ### Segments that overlap
 
@@ -191,7 +191,7 @@ Four consequences are easy to miss:
 
 With no latency configured, an order is matched inside the call that sends it, against the state the strategy sees. A market order from `onTrade` or `onBookUpdate` fills against the current book, or at the price of the last trade when the tape has no book. That is optimistic: nobody trades on a price in the moment they see it.
 
-With a [latency model](../how-to/backtest-with-latency.md) the delay is drawn once, when the order is sent, and gives the time the order is due. The runner has no timers. Only records move the clock, so the order comes in with the first record at that time or later, of any symbol, and its events carry the time of that record. What it meets is the book of the time it was due: a book stands until the next one replaces it.
+With a [latency model](../how-to/backtest-with-latency.md) the delay is drawn once, when the order is sent, and gives the time the order is due. The runner has no timers. Only records move the clock, so the order comes in with the first record at that time or later, of any symbol, and its events carry the time of that record. ([`strategy_time="receive"`](../how-to/backtest-with-latency.md#the-strategy-behind-the-exchange) is the exception: there the order comes in at the very time it is due, and so does the answer.) What it meets is the book of the time it was due: a book stands until the next one replaces it.
 
 Take a market order that is due at 5 ms, and a book that has asked 101 since 3 ms:
 
@@ -305,14 +305,14 @@ A trade costs about 8 ns on top of reading it. The cost of a book record grows w
 | Choice | What it gives | What it costs |
 |---|---|---|
 | The backtest is a loop, not the live engine fed from a tape | The same result every time, and no cost for threads | It does not test your live wiring. `ReplayConnector` is for that |
-| Events go by exchange time, not by receive time | Tapes of different recorders fit together, and a slow recorder changes nothing | On two venues the strategy sees the far one earlier than it could live |
+| Events go by exchange time, not by receive time | Tapes of different recorders fit together, and a slow recorder changes nothing | On two venues the strategy sees the far one earlier than it could live, unless the run has [`strategy_time="receive"`](../how-to/backtest-with-latency.md#the-strategy-behind-the-exchange) |
 | Tapes are merged when they are read | One recorder per venue, any combination later | A few nanoseconds per event, and an open file per tape |
-| Only records move the clock, there is no queue of timers | One order of events, the one on the tape | An order that arrives between two records is reported at the time of the next |
+| Only records move the clock, there is no queue of timers | One order of events, the one on the tape | An order that arrives between two records is reported at the time of the next, unless the run has `strategy_time="receive"` |
 | The executor gets the whole book after each delta | Matching always sees a complete book | The cost of a record grows with the depth of the book |
 
 ## What replay leaves out
 
-- **The delay of the feed.** The strategy sees an event at its exchange time. The receive time stays on the tape, and the runner does not use it. A strategy that compares venues can check how old each quote is with [`MultiFeedClock`](../how-to/multi-feed-clock.md).
+- **The delay of the feed.** The strategy sees an event at its exchange time. The receive time stays on the tape, and the runner does not use it unless you ask for [`strategy_time="receive"`](../how-to/backtest-with-latency.md#the-strategy-behind-the-exchange). A strategy that compares venues can check how old each quote is with [`MultiFeedClock`](../how-to/multi-feed-clock.md).
 - **Your effect on the market.** The tape does not react to your orders. The executor models a place in the queue and slippage, but the recorded trades and books stay as they were. What a market order takes from the book is back with the next book record.
 - **Side-channel records.** Option quotes and pool states are read and counted, and not given to the strategy. Read them from the tape directly.
 - **Events that were not recorded.** A gap in the tape is a gap in the replay. The [validator](../reference/api/replay/validator.md) reports damaged segments.

@@ -196,6 +196,7 @@ docs/reference/api/replay/market_data_recorder.md
 docs/errors/E_DATA_002.md
 docs/errors/E_DATA_003.md
 docs/errors/E_RUN_004.md
+docs/errors/E_RUN_005.md
 docs/how-to/advanced-orders.md
 docs/how-to/backtest.md
 docs/how-to/bar-aggregation.md

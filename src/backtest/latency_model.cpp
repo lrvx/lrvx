@@ -46,6 +46,28 @@ ConstantLatency::ConstantLatency(int64_t feed_ns, int64_t order_ns, int64_t fill
   requireNonNegative(fill_ns, "fill_ns");
 }
 
+// ── RecordedLatency ─────────────────────────────────────────────────
+
+RecordedLatency::RecordedLatency(int64_t order_ns, int64_t clock_offset_ns)
+    : _order_ns(order_ns), _clock_offset_ns(clock_offset_ns)
+{
+  requireNonNegative(order_ns, "order_ns");
+}
+
+int64_t RecordedLatency::feedDelay()
+{
+  throw std::logic_error(
+      "RecordedLatency has no feed delay of its own: it is the one each record of the tape came "
+      "with. Use it in a backtest with the strategy time 'receive'");
+}
+
+int64_t RecordedLatency::fillDelay()
+{
+  throw std::logic_error(
+      "RecordedLatency has no fill delay of its own: it is the one the last book of the tape "
+      "came with. Use it in a backtest with the strategy time 'receive'");
+}
+
 // ── GaussianLatency ────────────────────────────────────────────────
 
 GaussianLatency::GaussianLatency(double feed_mean_ns, double feed_stddev_ns,

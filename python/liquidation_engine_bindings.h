@@ -12,6 +12,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "ahead_of_strategy.h"
 #include "backtest_bindings.h"
 #include "lrvx/backtest/account.h"
 #include "lrvx/backtest/liquidation_engine.h"
