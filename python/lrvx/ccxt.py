@@ -878,10 +878,43 @@ class _TradesHeard:
 @dataclass
 class _CoinFees:
     """The fees that were taken off a position in a spot symbol since it was
-    opened, and whether any of it has been closed."""
+    opened, and whether any of it has been closed.
+
+    The exchange may fill the order that closes it in parts. What a part has left
+    is remembered until a fill of another order, and the next part goes on from it:
+    the position after an order does not depend on how the order was split. The
+    position trackers do the same with ``baseFee`` (coin_fees.h)."""
 
     total: float = 0.0
     reduced: bool = False
+    closed: bool = False
+    dropped: float = 0.0
+    # Of the order that was filled last.
+    order_id: int = 0
+    order_fees: float = 0.0
+
+    def settle(self, order_id: int, held: float, fill: float, fee: float,
+               is_below_step: Callable[[float], bool]) -> float:
+        """What is left of ``held`` after a signed fill of the order and its fee."""
+        same = order_id == self.order_id
+        if fill and not same:
+            if self.closed:
+                self.total, self.reduced, self.closed, self.dropped = 0.0, False, False, 0.0
+            self.order_id, self.order_fees = order_id, 0.0
+        traded = round(held + self.dropped + fill, 8)
+        left = round(traded - fee, 8)
+        self.total = round(self.total + fee, 8)
+        self.reduced = self.reduced or held * fill < 0
+        # Closed when the fills make it 0, with the fees or without them, and when
+        # what is left of it is less than one step.
+        self.closed = bool(
+            not left or not round(traded + self.order_fees, 8)
+            or self.total and (not round(left + self.total, 8)
+                               or self.reduced and is_below_step(abs(left))))
+        if same or fill:
+            self.order_fees = round(self.order_fees + fee, 8)
+        self.dropped = left if self.closed else 0.0
+        return 0.0 if self.closed else left
 
 
 @dataclass
@@ -4726,19 +4759,9 @@ class CcxtBroker:
         fee = progress.count_fee()
         held = strategy.position(sym)
         fill = round(fill if progress.side == "buy" else -fill, 8)
-        traded = round(held + fill, 8)
-        left = round(traded - fee, 8)
-        fees.total = round(fees.total + fee, 8)
-        fees.reduced = fees.reduced or held * fill < 0
-        # It is closed when the fills make it 0, with the fees or without them,
-        # and when what is left of it is less than one step.
-        if not traded or fees.total and (
-                not round(left + fees.total, 8)
-                or fees.reduced and not self._cut_to_step(progress.symbol, abs(left))):
-            left = 0.0
-        if not left:
-            del self._coin_fees[key]
-        return round(traded - left, 8)
+        left = fees.settle(progress.lrvx_id, held, fill, fee,
+                           lambda size: not self._cut_to_step(progress.symbol, size))
+        return round(held + fill - left, 8)
 
     def _correct_by_fee(self, progress: _OrderProgress) -> None:
         """Let the position count a fee that was not known with the fill."""

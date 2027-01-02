@@ -857,6 +857,29 @@ TEST(Runner, AFeeInTheCoinComesOffThePositionBeforeItsStrategyHearsOfTheFill)
   EXPECT_EQ(positions->getRealizedPnl(kSymbol), price(20.01));
 }
 
+// Nothing has traded, so there is no fill to tell the strategy of.
+TEST(Runner, AFeeToldOfAfterItsFillOnlyChangesThePosition)
+{
+  Runner runner;
+  HookedStrategy strategy(1);
+  int heard = 0;
+  strategy.whenOrder = [&](const OrderEvent&)
+  { ++heard; };
+  runner.addStrategy(strategy);
+  runner.start();
+  runner.onOrderEvent(fillOf(orderIdOf(1, 1), kSymbol, Side::BUY, 1.0, 100.0));
+  OrderEvent fee = fillOf(orderIdOf(1, 1), kSymbol, Side::BUY, 0.0, 100.0);
+  fee.status = OrderEventStatus::PARTIALLY_FILLED;
+  fee.baseFee = quantity(0.001);
+  runner.onOrderEvent(fee);
+  // Nor of one of an order that no strategy here has sent.
+  fee.order.id = orderIdOf(9, 1);
+  runner.onOrderEvent(fee);
+  runner.stop();
+  EXPECT_EQ(heard, 1);
+  EXPECT_EQ(strategy.position(kSymbol), quantity(0.999));
+}
+
 class OcoExecutor : public CountingExecutor
 {
  public:

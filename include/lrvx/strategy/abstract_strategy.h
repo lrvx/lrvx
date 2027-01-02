@@ -41,6 +41,11 @@ class IStrategy : public ISubsystem, public IMarketDataSubscriber
   // a live host, or corrected to that of the account. `entry` is its average
   // entry price, empty when it keeps the one it had.
   virtual void onPositionSet(SymbolId /*symbol*/, std::optional<Price> /*entry*/) {}
+
+  // The size increment of the symbol's orders, zero when it is not known. A live
+  // host asks for it, from any thread, to tell what is left of a closed position
+  // once the venue has taken its fee in the coin itself.
+  virtual Quantity sizeStep(SymbolId /*symbol*/) const { return {}; }
 };
 
 }  // namespace lrvx

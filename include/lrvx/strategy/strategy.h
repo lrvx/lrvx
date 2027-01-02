@@ -26,6 +26,7 @@
 #include "lrvx/util/performance/busy_backoff.h"
 #include "lrvx/util/performance/force_inline.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <deque>
@@ -164,6 +165,19 @@ class Strategy : public IStrategy
       }
     }
     return out;
+  }
+
+  // The lotSize of the symbol's entry in symbolInfos().
+  Quantity sizeStep(SymbolId symbol) const override
+  {
+    if (const auto lot = _venueTicks->lotFor(symbol); lot && lot->raw() > 0)
+    {
+      return *lot;
+    }
+    const auto info = std::find_if(_symbolInfos.begin(), _symbolInfos.end(),
+                                   [symbol](const SymbolInfo& i)
+                                   { return i.id == symbol; });
+    return info == _symbolInfos.end() ? Quantity{} : info->lotSize;
   }
 
   // The venue tick log of the registry the strategy was built from. Shared,

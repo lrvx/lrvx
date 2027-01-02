@@ -202,14 +202,14 @@ MUTATIONS: list[Mutation] = [
           continue;
         }
 
-        // cumExecQty is cumulative,""",
+        // The fee goes out with the fill it is for.""",
         new="""          ev.status = OrderEventStatus::ACCEPTED;
           (void)_reportedFill.advance(key, ev.order.filledQuantity);
           publishVenueEvent(_orderTracker, *_orderBus, name, std::move(ev));
           continue;
         }
 
-        // cumExecQty is cumulative,""",
+        // The fee goes out with the fill it is for.""",
         target=BY,
         test="BybitFillContract.OrderTopicFillBeforeAnyAveragePriceIsNeverPricedAtZero",
     ),
@@ -669,8 +669,8 @@ MUTATIONS: list[Mutation] = [
         why=("the execution topic counts an execution again each time the venue repeats it, so a "
              "replayed execution frame is booked twice"),
         file=BYBIT_CONN,
-        old="""_reportedFill.addExecution(key, execId, *qtyOpt);""",
-        new="""_reportedFill.addExecution(key, {}, *qtyOpt);""",
+        old="""key, execId, *qtyOpt, spot ?""",
+        new="""key, {}, *qtyOpt, spot ?""",
         target=BY,
         test=None,
     ),

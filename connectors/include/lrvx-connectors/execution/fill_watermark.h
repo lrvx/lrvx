@@ -12,6 +12,8 @@
 #include <lrvx/common.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <string>
 #include <string_view>
@@ -114,14 +116,45 @@ class BasicFillWatermark
   // by the venue's id. While they all have one, that is never more than the
   // order's true total and can go to `advance` next to totals from another
   // channel. One without an id cannot be told from a repeat and always counts.
-  Quantity addExecution(const Key& id, std::string_view executionId, Quantity quantity)
+  Quantity addExecution(const Key& id, std::string_view executionId, Quantity quantity,
+                        double coinFee = 0.0)
   {
     auto& entry = _entries[id];
     if (executionId.empty() || entry.executions.emplace(executionId).second)
     {
       entry.executed += quantity;
+      entry.executedFee += coinFee;
     }
     return entry.executed;
+  }
+
+  // What the fees of those executions add up to.
+  double executedFee(const Key& id) const
+  {
+    auto it = _entries.find(id);
+    return it != _entries.end() ? it->second.executedFee : 0.0;
+  }
+
+  // The fee the venue has kept of the coin itself, for the order as a whole.
+  // Returns what `cumulative` adds to the fee already published. All fees of an
+  // order have one sign, so the larger of two totals is the one that knows more.
+  // Two channels can round the same total apart by 1e-8, which is no news when
+  // there is no fill to go out with it.
+  Quantity advanceFee(const Key& id, double cumulative, bool hasFill)
+  {
+    const int64_t total = Quantity::fromDouble(cumulative).raw();
+    if (total == 0)
+    {
+      return Quantity{};
+    }
+    auto& published = _entries[id].fee;
+    if (std::abs(total) - std::abs(published.raw()) <= (hasFill ? 0 : 1))
+    {
+      return Quantity{};
+    }
+    const Quantity added = Quantity::fromRaw(total - published.raw());
+    published = Quantity::fromRaw(total);
+    return added;
   }
 
   // The venue has ended the order as filled at this total, and what brings it
@@ -161,6 +194,8 @@ class BasicFillWatermark
     Volume notional{};    // of what was published with a price
     Quantity executed{};  // the sum of `executions`
     Quantity expected{};
+    Quantity fee{};  // published, in the coin itself
+    double executedFee{0.0};
     std::unordered_set<std::string> executions;
     bool completed{false};
   };

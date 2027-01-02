@@ -59,7 +59,7 @@ void publishVenueEvent(OrderTracker* tracker, OrderExecutionBus& bus, const Venu
   {
     const bool isFill =
         ev.status == OrderEventStatus::PARTIALLY_FILLED || ev.status == OrderEventStatus::FILLED;
-    if (!isFill || ev.fillQty.isZero())
+    if (!isFill || (ev.fillQty.isZero() && ev.baseFee.isZero()))
     {
       return;
     }

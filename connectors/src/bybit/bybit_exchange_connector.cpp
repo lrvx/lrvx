@@ -85,14 +85,95 @@ std::optional<Quantity> optionalQty(Value& d, std::string_view key)
   return d[key].get_string().get(text) ? std::nullopt : util::parseQty(text);
 }
 
-// The one kind of order whose size can be in the quote currency.
 template <typename Value>
-bool isSpotMarketOrder(Value& d)
+bool isSpot(Value& d)
 {
   std::string_view category;
+  return !d["category"].get_string().get(category) && category == "spot";
+}
+
+template <typename Value>
+bool isMarketOrder(Value& d)
+{
   std::string_view type;
-  return !d["category"].get_string().get(category) && category == "spot" &&
-         !d["orderType"].get_string().get(type) && type == "Market";
+  return !d["orderType"].get_string().get(type) && type == "Market";
+}
+
+// Whether a fee in this currency is taken out of what a spot order trades. The
+// symbol is the base coin and the quote coin in one word, and the quote coin can
+// be how the base coin begins: USDTUSD.
+bool isBaseCoin(std::string_view symbol, std::string_view coin)
+{
+  return symbol.starts_with(coin) && !symbol.ends_with(coin);
+}
+
+template <typename Result>
+double feeAmount(Result&& field)
+{
+  std::string_view text;
+  if (field.get_string().get(text) || !util::parseQty(text))
+  {
+    return 0.0;
+  }
+  return util::safeParseDouble(text).value_or(0.0);
+}
+
+// What the venue kept of the coin itself for one spot execution: a buy pays its
+// fee in the coin bought. Negative for a rebate, zero for a fee in any other
+// currency.
+template <typename Value>
+double coinFeeOfExecution(Value& d, std::string_view symbol)
+{
+  double fee = 0.0;
+  std::string_view coin;
+  if (!d["feeCurrency"].get_string().get(coin) && isBaseCoin(symbol, coin))
+  {
+    fee = feeAmount(d["execFee"]);
+  }
+  // Taxes of some countries. An empty string stands for none.
+  simdjson::ondemand::array extra;
+  if (!d["extraFees"].get_array().get(extra))
+  {
+    for (auto item : extra)
+    {
+      if (!item["feeCoin"].get_string().get(coin) && isBaseCoin(symbol, coin))
+      {
+        fee += feeAmount(item["fee"]);
+      }
+    }
+  }
+  return fee;
+}
+
+// The same for all that a spot order has traded.
+template <typename Value>
+double coinFeeOfOrder(Value& d, std::string_view symbol)
+{
+  simdjson::ondemand::object fees;
+  if (d["cumFeeDetail"].get_object().get(fees))
+  {
+    return 0.0;
+  }
+  double fee = 0.0;
+  for (auto field : fees)
+  {
+    std::string_view coin;
+    if (!field.unescaped_key().get(coin) && isBaseCoin(symbol, coin))
+    {
+      fee += feeAmount(field.value());
+    }
+  }
+  return fee;
+}
+
+// A fee the venue told of after the fill it is for.
+OrderEvent feeAlone(const OrderEvent& ev, Quantity fee)
+{
+  OrderEvent alone = ev;
+  alone.status = OrderEventStatus::PARTIALLY_FILLED;
+  alone.fillQty = Quantity{};
+  alone.baseFee = fee;
+  return alone;
 }
 
 // orderStatus of the order topic. Nullopt for a status this connector does not
@@ -1017,7 +1098,9 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         std::string_view marketUnit;
         const bool hasUnit = d["marketUnit"].get_string().get(marketUnit) == simdjson::SUCCESS &&
                              !marketUnit.empty();
-        const bool isInQuote = isSpotMarketOrder(d) &&
+        // Only the size of a spot market order can be in the quote currency.
+        const bool spot = isSpot(d);
+        const bool isInQuote = spot && isMarketOrder(d) &&
                                (hasUnit ? marketUnit != "baseCoin" : ev.order.side == Side::BUY);
         if (!isInQuote)
         {
@@ -1063,6 +1146,19 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           continue;
         }
 
+        // The fee goes out with the fill it is for. One told of later goes out
+        // alone, and one for a fill that is held waits with it.
+        Quantity fee{};
+        if (spot && (isFillStatus || isEnd) && (!advancesFill || avgPriceReported))
+        {
+          fee = _reportedFill.advanceFee(key, coinFeeOfOrder(d, symbol), advancesFill);
+          if (!advancesFill && !fee.isZero())
+          {
+            publishVenueEvent(_orderTracker, *_orderBus, name, feeAlone(ev, fee));
+            fee = Quantity{};
+          }
+        }
+
         // cumExecQty is cumulative, so the increment (and whether this frame
         // reports an execution the execution topic has already published) comes
         // from the watermark; see _reportedFill.
@@ -1073,6 +1169,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           if (isFillStatus)
           {
             ev.fillQty = fill.quantity;
+            ev.baseFee = fee;
             if (!fill.quantity.isZero())
             {
               ev.fillPrice = fill.price;
@@ -1088,6 +1185,7 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
             last.status = OrderEventStatus::PARTIALLY_FILLED;
             last.fillQty = fill.quantity;
             last.fillPrice = fill.price;
+            last.baseFee = fee;
             publishVenueEvent(_orderTracker, *_orderBus, name, std::move(last));
           }
         }
@@ -1136,7 +1234,8 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         const VenueOrderName name{venueOrderId, linkIdOpt, {}};
         const std::string key =
             venueOrderId.empty() ? std::to_string(ev.order.id) : std::string(venueOrderId);
-        ev.order.symbol = resolveSymbolId(d["symbol"].get_string().value());
+        const std::string_view symbol = d["symbol"].get_string().value();
+        ev.order.symbol = resolveSymbolId(symbol);
         ev.order.side = d["side"].get_string().value() == "Buy" ? Side::BUY : Side::SELL;
 
         auto priceOpt = util::parsePrice(d["execPrice"].get_string().value());
@@ -1167,7 +1266,8 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
         const bool isTrade = (d["execType"].get_string().value() == "Trade");
         ev.status = isTrade ? OrderEventStatus::PARTIALLY_FILLED : OrderEventStatus::SUBMITTED;
         const auto orderQty = optionalQty(d, "orderQty");
-        if (orderQty && !isSpotMarketOrder(d))
+        const bool spot = isSpot(d);
+        if (orderQty && !(spot && isMarketOrder(d)))
         {
           ev.order.quantity = *orderQty;
         }
@@ -1186,7 +1286,8 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           {
             execId = {};
           }
-          const Quantity traded = _reportedFill.addExecution(key, execId, *qtyOpt);
+          const Quantity traded = _reportedFill.addExecution(
+              key, execId, *qtyOpt, spot ? coinFeeOfExecution(d, symbol) : 0.0);
 
           // Same rule as the order topic: a fill with no usable price is held,
           // not published. The venue always sends execPrice, so a zero is a
@@ -1209,6 +1310,11 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           }
           ev.order.filledQuantity = traded;
           ev.fillQty = _reportedFill.advance(key, traded, ev.fillPrice);
+          if (spot)
+          {
+            ev.baseFee =
+                _reportedFill.advanceFee(key, _reportedFill.executedFee(key), !ev.fillQty.isZero());
+          }
           const bool isFull =
               (totalsAgree && leavesQty->isZero()) || _reportedFill.reachedExpectedTotal(key);
           if (isFull)
@@ -1218,6 +1324,10 @@ void BybitExchangeConnector::handlePrivateMessage(std::string_view payload)
           const bool endsHere = isFull && _reportedFill.complete(key);
           if (ev.fillQty.isZero() && !endsHere)
           {
+            if (!ev.baseFee.isZero())
+            {
+              publishVenueEvent(_orderTracker, *_orderBus, name, feeAlone(ev, ev.baseFee));
+            }
             continue;
           }
         }
