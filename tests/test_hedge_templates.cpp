@@ -93,15 +93,45 @@ TEST(HedgeTemplatesTest, ProtectivePutCapsDownside)
   EXPECT_DOUBLE_EQ(r.fundingCost, 0.0);
 }
 
-// Funding is charged on the carried perp hedge notional; turning it on can only
-// reduce net relative to the same run with funding off.
-TEST(HedgeTemplatesTest, FundingReducesNet)
+// At a positive rate longs pay shorts. The perp that hedges a long call is short,
+// so it receives the funding, and the one that hedges a long put is long and pays
+// it. A negative rate turns both around, and nothing else in the run changes.
+TEST(HedgeTemplatesTest, FundingFollowsTheSideOfTheHedge)
 {
   const auto path = oscillatingPath(95.0, 105.0, 3, 5, 0.10, 0.30);
-  const auto noFunding = gammaScalp(OptionType::CALL, 100.0, 0.0, 0.0, 1.0, 0.05, 5.0, 0.0, path);
-  const auto withFunding = gammaScalp(OptionType::CALL, 100.0, 0.0, 0.0, 1.0, 0.05, 5.0, 1e-4, path);
-  EXPECT_GT(withFunding.fundingCost, 0.0);
-  EXPECT_LT(withFunding.net(), noFunding.net());
+  const auto run = [&](OptionType type, double rate)
+  { return gammaScalp(type, 100.0, 0.0, 0.0, 1.0, 0.05, 5.0, rate, path); };
+  for (OptionType type : {OptionType::CALL, OptionType::PUT})
+  {
+    SCOPED_TRACE(type == OptionType::CALL ? "call" : "put");
+    const auto none = run(type, 0.0);
+    const auto positive = run(type, 1e-4);
+    const auto negative = run(type, -1e-4);
+    EXPECT_DOUBLE_EQ(none.fundingCost, 0.0);
+    if (type == OptionType::CALL)
+    {
+      EXPECT_LT(positive.fundingCost, 0.0);
+      EXPECT_GT(positive.net(), none.net());
+    }
+    else
+    {
+      EXPECT_GT(positive.fundingCost, 0.0);
+      EXPECT_LT(positive.net(), none.net());
+    }
+    EXPECT_DOUBLE_EQ(negative.fundingCost, -positive.fundingCost);
+    EXPECT_DOUBLE_EQ(positive.hedgePnl, none.hedgePnl);
+    EXPECT_DOUBLE_EQ(positive.transactionCost, none.transactionCost);
+  }
+}
+
+// One step, by hand: short 0.5 of a perp at 100 that moves to 102, rate 0.01%.
+TEST(HedgeTemplatesTest, FundingOfOneStep)
+{
+  // At the strike, with no carry and hardly any time, the delta is a half.
+  const std::vector<HedgePathPoint> path = {{100.0, 1e-12, 0.30}, {102.0, 1e-12, 0.30}};
+  const auto r = gammaScalp(OptionType::CALL, 100.0, 0.0, 0.0, 1.0, 0.01, 0.0, 1e-4, path);
+  EXPECT_NEAR(r.hedgePnl, -0.5 * 2.0, 1e-5);
+  EXPECT_NEAR(r.fundingCost, -0.5 * 102.0 * 1e-4, 1e-8);
 }
 
 TEST(HedgeTemplatesTest, ShortPathIsZero)
