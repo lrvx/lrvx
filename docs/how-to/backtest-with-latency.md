@@ -37,8 +37,12 @@ Pass `seed` for reproducible runs. `reset(seed)` replays the same sequence.
 ## Define your own model
 
 Subclass `LatencyModel` and implement all three snake-case methods. The runner
-checks these methods when it is constructed. Negative values are treated as
-zero, just like the built-in stochastic models.
+checks these methods when it is constructed. A method may return any real
+number, a NumPy one included: its fraction is dropped, and a negative value is
+treated as zero, just like the built-in stochastic models. Anything else is an
+error that names the method. An error of the model, this one or its own, is
+raised by the run once the data is through: the order it was asked for has no
+answer, so the numbers of that run mean nothing.
 
 ```python
 import lrvx
@@ -55,6 +59,24 @@ class FixedOrderDelay(lrvx.LatencyModel):
 
 registry = lrvx.SymbolRegistry()
 bt = lrvx.BacktestRunner(registry, latency=FixedOrderDelay())
+```
+
+To change one delay of a built-in model, subclass that model. The methods you do
+not define keep its answers, and `super()` gives you the one you replace:
+
+```python
+import lrvx
+
+class SlowEveryTenth(lrvx.GaussianLatency):
+    orders = 0
+
+    def order_delay(self) -> int:
+        self.orders += 1
+        extra = 50_000_000 if self.orders % 10 == 0 else 0  # 50 ms
+        return super().order_delay() + extra
+
+latency = SlowEveryTenth(order_mean_ns=5_000_000, order_stddev_ns=1_000_000, seed=7)
+bt = lrvx.BacktestRunner(lrvx.SymbolRegistry(), latency=latency)
 ```
 
 ## Order latency the engine applies for you

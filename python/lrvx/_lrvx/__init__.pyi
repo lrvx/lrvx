@@ -672,6 +672,16 @@ class ConstantLatency(LatencyModel):
     """
     def __init__(self, feed_ns: typing.SupportsInt | typing.SupportsIndex = 0, order_ns: typing.SupportsInt | typing.SupportsIndex = 0, fill_ns: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
+    def feed_delay(self) -> int:
+        ...
+    def fill_delay(self) -> int:
+        ...
+    def order_delay(self) -> int:
+        ...
+    def reset(self, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
+        """
+        Re-seed the underlying RNG. No-op for deterministic models.
+        """
 class Correlation:
     def __init__(self, period: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
@@ -897,6 +907,16 @@ class EmpiricalLatency(LatencyModel):
     """
     def __init__(self, feed_samples: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], order_samples: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], fill_samples: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
+    def feed_delay(self) -> int:
+        ...
+    def fill_delay(self) -> int:
+        ...
+    def order_delay(self) -> int:
+        ...
+    def reset(self, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
+        """
+        Re-seed the underlying RNG. No-op for deterministic models.
+        """
 class Engine:
     def __init__(self, initial_capital: typing.SupportsFloat | typing.SupportsIndex = 100000.0, fee_rate: typing.SupportsFloat | typing.SupportsIndex = 0.0001) -> None:
         ...
@@ -1007,6 +1027,16 @@ class ExponentialLatency(LatencyModel):
     """
     def __init__(self, feed_mean_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, order_mean_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, fill_mean_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
+    def feed_delay(self) -> int:
+        ...
+    def fill_delay(self) -> int:
+        ...
+    def order_delay(self) -> int:
+        ...
+    def reset(self, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
+        """
+        Re-seed the underlying RNG. No-op for deterministic models.
+        """
 class FeeSchedule:
     @staticmethod
     def binance_um_futures() -> FeeSchedule:
@@ -1272,6 +1302,16 @@ class GaussianLatency(LatencyModel):
     """
     def __init__(self, feed_mean_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, feed_stddev_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, order_mean_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, order_stddev_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, fill_mean_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, fill_stddev_ns: typing.SupportsFloat | typing.SupportsIndex = 0.0, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
+    def feed_delay(self) -> int:
+        ...
+    def fill_delay(self) -> int:
+        ...
+    def order_delay(self) -> int:
+        ...
+    def reset(self, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
+        """
+        Re-seed the underlying RNG. No-op for deterministic models.
+        """
 class GridSearch:
     def __init__(self) -> None:
         ...
