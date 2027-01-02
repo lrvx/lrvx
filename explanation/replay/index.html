@@ -1,0 +1,3054 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="AI-native framework for building trading systems.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.lrvx.dev/explanation/replay/">
+      
+      
+        <link rel="prev" href="../amm-dex-connector/">
+      
+      
+        <link rel="next" href="../replay-equivalence-gate/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>How replay works - lrvx</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Inter";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#how-replay-works" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="lrvx" class="md-header__button md-logo" aria-label="lrvx" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 3a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2H3v2h1a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2v-2H8v-5a2 2 0 0 0-2-2 2 2 0 0 0 2-2V5h2V3m6 0a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h1v2h-1a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2v-2h2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5h-2V3z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            lrvx
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              How replay works
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/lrvx/lrvx" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    lrvx/lrvx
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+    
+      
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../tutorials/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Tutorials
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../bindings/python/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Python
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../how-to/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  How-To Guides
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../venue/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Venue
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Explanation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../spec/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Specifications
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../reference/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+    
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="lrvx" class="md-nav__button md-logo" aria-label="lrvx" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 3a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2H3v2h1a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2v-2H8v-5a2 2 0 0 0-2-2 2 2 0 0 0 2-2V5h2V3m6 0a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h1v2h-1a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2v-2h2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5h-2V3z"/></svg>
+
+    </a>
+    lrvx
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/lrvx/lrvx" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    lrvx/lrvx
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../tutorials/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorials
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+          
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../bindings/python/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../how-to/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    How-To Guides
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../venue/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Venue
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+    
+    
+      
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Explanation
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Explanation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bar-types/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Bar Types
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../clock-domains/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Clock Domains
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../disruptor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Disruptor Pattern
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../memory-model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Memory Model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../strategy-state-ownership/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Per-symbol strategy state
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../the-touch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The touch and the book
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../integration-flow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Integration Flow
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../indicators/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Indicators
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../connectors/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connectors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../venue-types/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Venue types
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../per-symbol-scale/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Per-symbol scale
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../order-book-tick-window/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Order book tick window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../onchain-order-lifecycle/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    On-chain order lifecycle
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../liquidity-provision/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Liquidity-provision signals
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../position-valuation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Position valuation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../amm-pricing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AMM pricing in backtests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../market-making-quoter/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Market-making quoter
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../amm-dex-connector/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AMM DEX connector
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    How replay works
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    How replay works
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-whole-path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The whole path
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-small-run-step-by-step" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A small run, step by step
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-event-stream" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The event stream
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#one-tape-in-time-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One tape in time order
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="One tape in time order">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#segments-that-overlap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Segments that overlap
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#events-that-come-late" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Events that come late
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#starting-in-the-middle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Starting in the middle
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#several-tapes-at-once" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Several tapes at once
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#one-event-in-a-backtest" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One event in a backtest
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="One event in a backtest">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#inside-the-executor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inside the executor
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-an-order-arrives" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When an order arrives
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#bars" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bars
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pausing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pausing
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#replay-through-the-live-path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replay through the live path
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#when-two-runs-are-the-same" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When two runs are the same
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-it-costs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What it costs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-choices-behind-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The choices behind it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-replay-leaves-out" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What replay leaves out
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#which-one-to-use" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which one to use
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#where-it-is-in-the-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where it is in the code
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#see-also" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        See also
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../replay-equivalence-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replay-equivalence gate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference-backtest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The reference backtest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bar-close-ordering/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Bar-close ordering on tied timestamps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../venue-stack-reproducibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Venue-stack reproducibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../build/feature-flags/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Build feature flags
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../contributors/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../spec/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Specifications
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../reference/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-whole-path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The whole path
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-small-run-step-by-step" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A small run, step by step
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-event-stream" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The event stream
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#one-tape-in-time-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One tape in time order
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="One tape in time order">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#segments-that-overlap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Segments that overlap
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#events-that-come-late" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Events that come late
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#starting-in-the-middle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Starting in the middle
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#several-tapes-at-once" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Several tapes at once
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#one-event-in-a-backtest" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One event in a backtest
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="One event in a backtest">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#inside-the-executor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inside the executor
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-an-order-arrives" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When an order arrives
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#bars" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bars
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pausing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pausing
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#replay-through-the-live-path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replay through the live path
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#when-two-runs-are-the-same" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When two runs are the same
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-it-costs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What it costs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-choices-behind-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The choices behind it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-replay-leaves-out" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What replay leaves out
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#which-one-to-use" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which one to use
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#where-it-is-in-the-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where it is in the code
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#see-also" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        See also
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="how-replay-works">How replay works<a class="headerlink" href="#how-replay-works" title="Permanent link">&para;</a></h1>
+<p>Replay turns a recorded tape back into the events a strategy saw live. This page follows an event from the disk to the strategy: how segments and tapes become one stream in time order, what the simulated exchange does with each record and in what order, what has to hold for two runs to give the same result, and what each step costs.</p>
+<h2 id="the-whole-path">The whole path<a class="headerlink" href="#the-whole-path" title="Permanent link">&para;</a></h2>
+<pre class="mermaid"><code>flowchart TD
+    T1[Tape: a directory of segments] --&gt; R1[BinaryLogReader&lt;br/&gt;puts the segments of one tape in time order]
+    T2[Several tapes] --&gt; R2[MergedTapeReader&lt;br/&gt;one symbol table, one time order]
+    OWN[Your own source] --&gt; S
+
+    R1 --&gt; S([One stream of ReplayEvent])
+    R2 --&gt; S
+
+    S --&gt; BR
+    S --&gt; PUMP[StrategyPump, aggregators,&lt;br/&gt;your callback]
+
+    subgraph BR["BacktestRunner: one thread, no buses"]
+        direction TB
+        CLK[1. Simulated clock] --&gt; EXE[2. SimulatedExecutor]
+        EXE --&gt; ST[3. Strategy]
+        ST --&gt;|orders| EXE
+    end
+
+    R1 --&gt; RC[ReplayConnector&lt;br/&gt;own thread, chosen speed]
+    RC --&gt; CB[Connector callbacks] --&gt; BUS[Buses, aggregators, strategy:&lt;br/&gt;the live path]</code></pre>
+<p>There are two ways to replay, and they answer different questions.</p>
+<ul>
+<li><strong><code>BacktestRunner</code></strong> answers "what would this strategy have earned?". It is a loop on the caller's thread. Nothing in it waits for real time, and every event is finished before the next one is read.</li>
+<li><strong><code>ReplayConnector</code></strong> answers "does my live system work?". It looks like an exchange connector to everything behind it, and can play the tape at the speed it was recorded.</li>
+</ul>
+<p>Both read tapes with the same reader, so both get the same events in the same order.</p>
+<h2 id="a-small-run-step-by-step">A small run, step by step<a class="headerlink" href="#a-small-run-step-by-step" title="Permanent link">&para;</a></h2>
+<p>The rest of the page explains why this output looks the way it does. The tape holds five records. The strategy sends a market order on the first book and a limit order on the first trade, and every order needs 5 ms to reach the venue.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="sd">"""</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="sd">Follow two orders through a replay, callback by callback.</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="sd">Writes a tape of five records, runs a strategy over it with 5 ms of order</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="sd">latency, and prints every callback with its time on the tape.</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="sd">Usage:</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="sd">    cd /path/to/lrvx</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="sd">    PYTHONPATH=build/python python3 docs/examples/python_replay_trace.py</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="sd">"""</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="kn">import</span><span class="w"> </span><span class="nn">tempfile</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lrvx</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="n">MS</span> <span class="o">=</span> <span class="mi">1_000_000</span>  <span class="c1"># nanoseconds in a millisecond</span>
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="n">T0</span> <span class="o">=</span> <span class="mi">1_700_000_000_000</span> <span class="o">*</span> <span class="n">MS</span>
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="n">LEVEL</span> <span class="o">=</span> <span class="p">[(</span><span class="s2">"price_raw"</span><span class="p">,</span> <span class="s2">"i8"</span><span class="p">),</span> <span class="p">(</span><span class="s2">"qty_raw"</span><span class="p">,</span> <span class="s2">"i8"</span><span class="p">),</span> <span class="p">(</span><span class="s2">"side"</span><span class="p">,</span> <span class="s2">"u1"</span><span class="p">)]</span>
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a><span class="k">def</span><span class="w"> </span><span class="nf">book</span><span class="p">(</span><span class="n">tape</span><span class="p">,</span> <span class="n">symbol</span><span class="p">,</span> <span class="n">ms</span><span class="p">,</span> <span class="n">bid</span><span class="p">,</span> <span class="n">ask</span><span class="p">):</span>
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>    <span class="n">bids</span><span class="p">,</span> <span class="n">asks</span> <span class="o">=</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([(</span><span class="nb">round</span><span class="p">(</span><span class="n">p</span> <span class="o">*</span> <span class="mf">1e8</span><span class="p">),</span> <span class="mi">5</span> <span class="o">*</span> <span class="mi">10</span><span class="o">**</span><span class="mi">8</span><span class="p">,</span> <span class="mi">0</span><span class="p">)],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">LEVEL</span><span class="p">)</span>
+</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>                  <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="p">(</span><span class="n">bid</span><span class="p">,</span> <span class="n">ask</span><span class="p">))</span>
+</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>    <span class="n">tape</span><span class="o">.</span><span class="n">write_book</span><span class="p">(</span><span class="n">T0</span> <span class="o">+</span> <span class="n">ms</span> <span class="o">*</span> <span class="n">MS</span><span class="p">,</span> <span class="n">T0</span> <span class="o">+</span> <span class="n">ms</span> <span class="o">*</span> <span class="n">MS</span><span class="p">,</span> <span class="n">seq</span><span class="o">=</span><span class="n">ms</span><span class="p">,</span> <span class="n">symbol_id</span><span class="o">=</span><span class="n">symbol</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
+</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>                    <span class="n">is_snapshot</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">bids</span><span class="o">=</span><span class="n">bids</span><span class="p">,</span> <span class="n">asks</span><span class="o">=</span><span class="n">asks</span><span class="p">)</span>
+</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a>
+</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a>
+</span><span id="__span-0-29"><a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a><span class="k">def</span><span class="w"> </span><span class="nf">trade</span><span class="p">(</span><span class="n">tape</span><span class="p">,</span> <span class="n">symbol</span><span class="p">,</span> <span class="n">ms</span><span class="p">,</span> <span class="n">price</span><span class="p">,</span> <span class="n">side</span><span class="p">):</span>  <span class="c1"># side 0: the buyer aggressed</span>
+</span><span id="__span-0-30"><a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a>    <span class="n">tape</span><span class="o">.</span><span class="n">write_trade</span><span class="p">(</span><span class="n">T0</span> <span class="o">+</span> <span class="n">ms</span> <span class="o">*</span> <span class="n">MS</span><span class="p">,</span> <span class="n">T0</span> <span class="o">+</span> <span class="n">ms</span> <span class="o">*</span> <span class="n">MS</span><span class="p">,</span> <span class="n">price</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">ms</span><span class="p">,</span>
+</span><span id="__span-0-31"><a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a>                     <span class="n">symbol</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">side</span><span class="p">)</span>
+</span><span id="__span-0-32"><a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a>
+</span><span id="__span-0-33"><a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a>
+</span><span id="__span-0-34"><a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a><span class="k">class</span><span class="w"> </span><span class="nc">Trace</span><span class="p">(</span><span class="n">lrvx</span><span class="o">.</span><span class="n">Strategy</span><span class="p">):</span>
+</span><span id="__span-0-35"><a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">symbols</span><span class="p">):</span>
+</span><span id="__span-0-36"><a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a>        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">symbols</span><span class="p">)</span>
+</span><span id="__span-0-37"><a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">sent</span> <span class="o">=</span> <span class="mi">0</span>
+</span><span id="__span-0-38"><a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">fills</span> <span class="o">=</span> <span class="p">[]</span>
+</span><span id="__span-0-39"><a id="__codelineno-0-39" name="__codelineno-0-39" href="#__codelineno-0-39"></a>
+</span><span id="__span-0-40"><a id="__codelineno-0-40" name="__codelineno-0-40" href="#__codelineno-0-40"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">show</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ts_ns</span><span class="p">,</span> <span class="n">text</span><span class="p">):</span>
+</span><span id="__span-0-41"><a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a>        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="p">(</span><span class="n">ts_ns</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">T0</span><span class="p">)</span><span class="w"> </span><span class="o">//</span><span class="w"> </span><span class="n">MS</span><span class="si">:</span><span class="s2">3</span><span class="si">}</span><span class="s2"> ms  </span><span class="si">{</span><span class="n">text</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</span><span id="__span-0-42"><a id="__codelineno-0-42" name="__codelineno-0-42" href="#__codelineno-0-42"></a>
+</span><span id="__span-0-43"><a id="__codelineno-0-43" name="__codelineno-0-43" href="#__codelineno-0-43"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">on_book_update</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ctx</span><span class="p">):</span>
+</span><span id="__span-0-44"><a id="__codelineno-0-44" name="__codelineno-0-44" href="#__codelineno-0-44"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">show</span><span class="p">(</span><span class="n">ctx</span><span class="o">.</span><span class="n">last_update_ns</span><span class="p">,</span>
+</span><span id="__span-0-45"><a id="__codelineno-0-45" name="__codelineno-0-45" href="#__codelineno-0-45"></a>                  <span class="sa">f</span><span class="s2">"on_book_update  ask </span><span class="si">{</span><span class="n">ctx</span><span class="o">.</span><span class="n">best_ask</span><span class="si">}</span><span class="s2">"</span>
+</span><span id="__span-0-46"><a id="__codelineno-0-46" name="__codelineno-0-46" href="#__codelineno-0-46"></a>                  <span class="sa">f</span><span class="s2">"  position </span><span class="si">{</span><span class="n">ctx</span><span class="o">.</span><span class="n">position</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</span><span id="__span-0-47"><a id="__codelineno-0-47" name="__codelineno-0-47" href="#__codelineno-0-47"></a>        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">sent</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+</span><span id="__span-0-48"><a id="__codelineno-0-48" name="__codelineno-0-48" href="#__codelineno-0-48"></a>            <span class="bp">self</span><span class="o">.</span><span class="n">sent</span> <span class="o">=</span> <span class="mi">1</span>
+</span><span id="__span-0-49"><a id="__codelineno-0-49" name="__codelineno-0-49" href="#__codelineno-0-49"></a>            <span class="bp">self</span><span class="o">.</span><span class="n">market_buy</span><span class="p">(</span><span class="mf">1.0</span><span class="p">)</span>
+</span><span id="__span-0-50"><a id="__codelineno-0-50" name="__codelineno-0-50" href="#__codelineno-0-50"></a>
+</span><span id="__span-0-51"><a id="__codelineno-0-51" name="__codelineno-0-51" href="#__codelineno-0-51"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">on_trade</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ctx</span><span class="p">,</span> <span class="n">trade</span><span class="p">):</span>
+</span><span id="__span-0-52"><a id="__codelineno-0-52" name="__codelineno-0-52" href="#__codelineno-0-52"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">show</span><span class="p">(</span><span class="n">trade</span><span class="o">.</span><span class="n">exchange_ts_ns</span><span class="p">,</span>
+</span><span id="__span-0-53"><a id="__codelineno-0-53" name="__codelineno-0-53" href="#__codelineno-0-53"></a>                  <span class="sa">f</span><span class="s2">"on_trade        price </span><span class="si">{</span><span class="n">trade</span><span class="o">.</span><span class="n">price</span><span class="si">}</span><span class="s2">"</span>
+</span><span id="__span-0-54"><a id="__codelineno-0-54" name="__codelineno-0-54" href="#__codelineno-0-54"></a>                  <span class="sa">f</span><span class="s2">"  position </span><span class="si">{</span><span class="n">ctx</span><span class="o">.</span><span class="n">position</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</span><span id="__span-0-55"><a id="__codelineno-0-55" name="__codelineno-0-55" href="#__codelineno-0-55"></a>        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">sent</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+</span><span id="__span-0-56"><a id="__codelineno-0-56" name="__codelineno-0-56" href="#__codelineno-0-56"></a>            <span class="bp">self</span><span class="o">.</span><span class="n">sent</span> <span class="o">=</span> <span class="mi">2</span>
+</span><span id="__span-0-57"><a id="__codelineno-0-57" name="__codelineno-0-57" href="#__codelineno-0-57"></a>            <span class="bp">self</span><span class="o">.</span><span class="n">limit_buy</span><span class="p">(</span><span class="mf">100.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>
+</span><span id="__span-0-58"><a id="__codelineno-0-58" name="__codelineno-0-58" href="#__codelineno-0-58"></a>
+</span><span id="__span-0-59"><a id="__codelineno-0-59" name="__codelineno-0-59" href="#__codelineno-0-59"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">on_order_update</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ctx</span><span class="p">,</span> <span class="n">event</span><span class="p">):</span>
+</span><span id="__span-0-60"><a id="__codelineno-0-60" name="__codelineno-0-60" href="#__codelineno-0-60"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">show</span><span class="p">(</span><span class="n">event</span><span class="o">.</span><span class="n">exchange_ts_ns</span><span class="p">,</span>
+</span><span id="__span-0-61"><a id="__codelineno-0-61" name="__codelineno-0-61" href="#__codelineno-0-61"></a>                  <span class="sa">f</span><span class="s2">"  </span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">order_type</span><span class="si">}</span><span class="s2"> order </span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">status</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</span><span id="__span-0-62"><a id="__codelineno-0-62" name="__codelineno-0-62" href="#__codelineno-0-62"></a>
+</span><span id="__span-0-63"><a id="__codelineno-0-63" name="__codelineno-0-63" href="#__codelineno-0-63"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">on_fill</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ctx</span><span class="p">,</span> <span class="n">event</span><span class="p">):</span>
+</span><span id="__span-0-64"><a id="__codelineno-0-64" name="__codelineno-0-64" href="#__codelineno-0-64"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">fills</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">event</span><span class="o">.</span><span class="n">fill_price</span><span class="p">)</span>
+</span><span id="__span-0-65"><a id="__codelineno-0-65" name="__codelineno-0-65" href="#__codelineno-0-65"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">show</span><span class="p">(</span><span class="n">event</span><span class="o">.</span><span class="n">exchange_ts_ns</span><span class="p">,</span>
+</span><span id="__span-0-66"><a id="__codelineno-0-66" name="__codelineno-0-66" href="#__codelineno-0-66"></a>                  <span class="sa">f</span><span class="s2">"  </span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">order_type</span><span class="si">}</span><span class="s2"> order FILLED"</span>
+</span><span id="__span-0-67"><a id="__codelineno-0-67" name="__codelineno-0-67" href="#__codelineno-0-67"></a>                  <span class="sa">f</span><span class="s2">" at </span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">fill_price</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</span><span id="__span-0-68"><a id="__codelineno-0-68" name="__codelineno-0-68" href="#__codelineno-0-68"></a>
+</span><span id="__span-0-69"><a id="__codelineno-0-69" name="__codelineno-0-69" href="#__codelineno-0-69"></a>
+</span><span id="__span-0-70"><a id="__codelineno-0-70" name="__codelineno-0-70" href="#__codelineno-0-70"></a><span class="n">registry</span> <span class="o">=</span> <span class="n">lrvx</span><span class="o">.</span><span class="n">SymbolRegistry</span><span class="p">()</span>
+</span><span id="__span-0-71"><a id="__codelineno-0-71" name="__codelineno-0-71" href="#__codelineno-0-71"></a><span class="n">btc</span> <span class="o">=</span> <span class="n">registry</span><span class="o">.</span><span class="n">add_symbol</span><span class="p">(</span><span class="s2">"demo"</span><span class="p">,</span> <span class="s2">"BTCUSDT"</span><span class="p">,</span> <span class="n">tick_size</span><span class="o">=</span><span class="mf">0.5</span><span class="p">)</span>
+</span><span id="__span-0-72"><a id="__codelineno-0-72" name="__codelineno-0-72" href="#__codelineno-0-72"></a>
+</span><span id="__span-0-73"><a id="__codelineno-0-73" name="__codelineno-0-73" href="#__codelineno-0-73"></a><span class="k">with</span> <span class="n">tempfile</span><span class="o">.</span><span class="n">TemporaryDirectory</span><span class="p">()</span> <span class="k">as</span> <span class="n">path</span><span class="p">:</span>
+</span><span id="__span-0-74"><a id="__codelineno-0-74" name="__codelineno-0-74" href="#__codelineno-0-74"></a>    <span class="n">tape</span> <span class="o">=</span> <span class="n">lrvx</span><span class="o">.</span><span class="n">DataWriter</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+</span><span id="__span-0-75"><a id="__codelineno-0-75" name="__codelineno-0-75" href="#__codelineno-0-75"></a>    <span class="n">book</span><span class="p">(</span><span class="n">tape</span><span class="p">,</span> <span class="n">btc</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">bid</span><span class="o">=</span><span class="mf">99.0</span><span class="p">,</span> <span class="n">ask</span><span class="o">=</span><span class="mf">100.0</span><span class="p">)</span>
+</span><span id="__span-0-76"><a id="__codelineno-0-76" name="__codelineno-0-76" href="#__codelineno-0-76"></a>    <span class="n">book</span><span class="p">(</span><span class="n">tape</span><span class="p">,</span> <span class="n">btc</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="n">bid</span><span class="o">=</span><span class="mf">100.0</span><span class="p">,</span> <span class="n">ask</span><span class="o">=</span><span class="mf">101.0</span><span class="p">)</span>
+</span><span id="__span-0-77"><a id="__codelineno-0-77" name="__codelineno-0-77" href="#__codelineno-0-77"></a>    <span class="n">trade</span><span class="p">(</span><span class="n">tape</span><span class="p">,</span> <span class="n">btc</span><span class="p">,</span> <span class="mi">7</span><span class="p">,</span> <span class="n">price</span><span class="o">=</span><span class="mf">101.0</span><span class="p">,</span> <span class="n">side</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+</span><span id="__span-0-78"><a id="__codelineno-0-78" name="__codelineno-0-78" href="#__codelineno-0-78"></a>    <span class="n">book</span><span class="p">(</span><span class="n">tape</span><span class="p">,</span> <span class="n">btc</span><span class="p">,</span> <span class="mi">9</span><span class="p">,</span> <span class="n">bid</span><span class="o">=</span><span class="mf">101.0</span><span class="p">,</span> <span class="n">ask</span><span class="o">=</span><span class="mf">102.0</span><span class="p">)</span>
+</span><span id="__span-0-79"><a id="__codelineno-0-79" name="__codelineno-0-79" href="#__codelineno-0-79"></a>    <span class="n">trade</span><span class="p">(</span><span class="n">tape</span><span class="p">,</span> <span class="n">btc</span><span class="p">,</span> <span class="mi">14</span><span class="p">,</span> <span class="n">price</span><span class="o">=</span><span class="mf">99.5</span><span class="p">,</span> <span class="n">side</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+</span><span id="__span-0-80"><a id="__codelineno-0-80" name="__codelineno-0-80" href="#__codelineno-0-80"></a>    <span class="n">tape</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
+</span><span id="__span-0-81"><a id="__codelineno-0-81" name="__codelineno-0-81" href="#__codelineno-0-81"></a>
+</span><span id="__span-0-82"><a id="__codelineno-0-82" name="__codelineno-0-82" href="#__codelineno-0-82"></a>    <span class="c1"># Every order needs 5 ms to reach the venue.</span>
+</span><span id="__span-0-83"><a id="__codelineno-0-83" name="__codelineno-0-83" href="#__codelineno-0-83"></a>    <span class="n">latency</span> <span class="o">=</span> <span class="n">lrvx</span><span class="o">.</span><span class="n">ConstantLatency</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">5</span> <span class="o">*</span> <span class="n">MS</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+</span><span id="__span-0-84"><a id="__codelineno-0-84" name="__codelineno-0-84" href="#__codelineno-0-84"></a>    <span class="n">runner</span> <span class="o">=</span> <span class="n">lrvx</span><span class="o">.</span><span class="n">BacktestRunner</span><span class="p">(</span><span class="n">registry</span><span class="p">,</span> <span class="n">fee_rate</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
+</span><span id="__span-0-85"><a id="__codelineno-0-85" name="__codelineno-0-85" href="#__codelineno-0-85"></a>                                 <span class="n">initial_capital</span><span class="o">=</span><span class="mf">10_000.0</span><span class="p">,</span> <span class="n">latency</span><span class="o">=</span><span class="n">latency</span><span class="p">)</span>
+</span><span id="__span-0-86"><a id="__codelineno-0-86" name="__codelineno-0-86" href="#__codelineno-0-86"></a>    <span class="n">strategy</span> <span class="o">=</span> <span class="n">Trace</span><span class="p">([</span><span class="n">btc</span><span class="p">])</span>
+</span><span id="__span-0-87"><a id="__codelineno-0-87" name="__codelineno-0-87" href="#__codelineno-0-87"></a>    <span class="n">runner</span><span class="o">.</span><span class="n">set_strategy</span><span class="p">(</span><span class="n">strategy</span><span class="p">)</span>
+</span><span id="__span-0-88"><a id="__codelineno-0-88" name="__codelineno-0-88" href="#__codelineno-0-88"></a>    <span class="n">runner</span><span class="o">.</span><span class="n">run_tape</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+</span><span id="__span-0-89"><a id="__codelineno-0-89" name="__codelineno-0-89" href="#__codelineno-0-89"></a>
+</span><span id="__span-0-90"><a id="__codelineno-0-90" name="__codelineno-0-90" href="#__codelineno-0-90"></a><span class="k">assert</span> <span class="n">strategy</span><span class="o">.</span><span class="n">fills</span> <span class="o">==</span> <span class="p">[</span><span class="mf">101.0</span><span class="p">,</span> <span class="mf">100.0</span><span class="p">],</span> <span class="n">strategy</span><span class="o">.</span><span class="n">fills</span>
+</span></code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>  0 ms  on_book_update  ask 100.0  position 0.0
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>  0 ms    market order SUBMITTED
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>  3 ms  on_book_update  ask 101.0  position 0.0
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>  7 ms    market order ACCEPTED
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>  7 ms    market order FILLED at 101.0
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>  7 ms  on_trade        price 101.0  position 1.0
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>  7 ms    limit order SUBMITTED
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>  9 ms  on_book_update  ask 102.0  position 1.0
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a> 14 ms    limit order ACCEPTED
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a> 14 ms    limit order FILLED at 100.0
+</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a> 14 ms  on_trade        price 99.5  position 2.0
+</span></code></pre></div>
+<ul>
+<li><strong>0 ms.</strong> The strategy sees an ask of 100 and buys. The order is on its way and nothing fills.</li>
+<li><strong>3 ms.</strong> The ask moves to 101. The order has 2 ms to go.</li>
+<li><strong>7 ms.</strong> The order was due at 5 ms, but no record has that time, and <a href="#one-event-in-a-backtest">time moves only with records</a>. The trade at 7 ms is the first event after it. The executor lets the order in before it matches anything against the trade, and the order buys at 101 from the book that has stood since 3 ms. The decision was made at 100, so the delay cost 1.</li>
+<li><strong>7 ms, <code>on_trade</code>.</strong> The strategy is called last. The position it sees already has the fill in it. It sends a limit order to buy at 100, which is due at 12 ms.</li>
+<li><strong>14 ms.</strong> The limit order comes in at the next record, a trade at 99.5. The book still asks 102, so the order rests, and then the trade goes through its price and fills it at 100.</li>
+</ul>
+<p>Run it again and the output is the same, line for line.</p>
+<h2 id="the-event-stream">The event stream<a class="headerlink" href="#the-event-stream" title="Permanent link">&para;</a></h2>
+<p>A tape is a directory of segment files. Trades, book records and side-channel records share one stream of frames inside a segment, so the order between a trade and the book update next to it is on the disk and does not have to be guessed later. The bytes are described in the <a href="../../spec/lrvx/">tape format specification</a>, which is enough to read a tape without lrvx.</p>
+<p>A reader decodes each frame into a <code>ReplayEvent</code>: a type, a timestamp in Unix nanoseconds, and the record. Prices and quantities stay the fixed-point integers they were recorded as. A frame that fails its CRC is skipped and counted, and a frame of an unknown type is stepped over; the read goes on with the next frame. Damage that hides where the next frame begins, such as a broken length, costs the rest of that segment. The reader counts the segment in <code>segments_truncated</code> and goes on with the next one.</p>
+<p>Everything behind the reader sees one interface, <code>IMultiSegmentReader</code>. Its <code>forEach</code> calls you back once per event, and a callback that returns <code>false</code> stops the walk. <code>BacktestRunner::run</code> takes any implementation of it. To replay data that is not on a tape, implement <code>forEach</code> and hand over events in time order.</p>
+<h2 id="one-tape-in-time-order">One tape in time order<a class="headerlink" href="#one-tape-in-time-order" title="Permanent link">&para;</a></h2>
+<p><strong>The timestamp of an event is the exchange's, not the recorder's.</strong> Events are ordered by <code>exchange_ts_ns</code>. The receive time is on the tape too, but it depends on the machine and the network of the recorder, and two recorders do not share a clock. A backtest can still show each event to the strategy when it was received, with the exchange at its own time: <a href="../../how-to/backtest-with-latency/#the-strategy-behind-the-exchange"><code>strategy_time="receive"</code></a>.</p>
+<h3 id="segments-that-overlap">Segments that overlap<a class="headerlink" href="#segments-that-overlap" title="Permanent link">&para;</a></h3>
+<p>File names carry the time a segment was opened, which is not the time of its events: an archive import can write day 3 before day 1, and two captures of one day cover the same hours. The order of files is therefore not the order of events.</p>
+<p>A segment with the <code>Sorted</code> flag holds its events in time order, so its beginning is known without reading it whole. The reader sorts such segments by their first event and walks along the time axis. It opens the next segment only when that segment could hold an event earlier than the ones it already has at hand:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>time       ------------------------------------------&gt;
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>a.lrvx     [=============]
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>b.lrvx             [=================]
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>c.lrvx                                   [===========]
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>open       a      a and b       b         c
+</span></code></pre></div>
+<p>While several segments are open, a heap holds the next event of each. The reader hands out the earliest one and takes the following event from the same file. With <em>k</em> segments open that is about log <em>k</em> comparisons per event, and the memory is one 64 KiB buffer or one decompressed block for each of them. A tape that was recorded in order never has two files open, and is read as a plain walk through the files.</p>
+<p><strong>Ties have a fixed rule.</strong> An exchange that sends updates in batches puts many events on one nanosecond, so ties are common. Equal timestamps go by file name, then by position in the segment. The rule itself matters less than having one: without it two runs over the same files could differ.</p>
+<p><strong>A segment without the <code>Sorted</code> flag proves nothing.</strong> It can be one that is still being written, or come from a tool that does not sort. It stays where its file name puts it. If it starts before the segments in front of it end, time steps back at that point.</p>
+<h3 id="events-that-come-late">Events that come late<a class="headerlink" href="#events-that-come-late" title="Permanent link">&para;</a></h3>
+<p>Inside a segment without the flag, an event can come after others with a later timestamp. There are two ways to put them right.</p>
+<p><code>forEach</code>, which <code>BacktestRunner</code> and <code>ReplayConnector</code> use, reads the whole segment and sorts it. Nothing is lost, and the price is memory for every event of the segment.</p>
+<p><code>streamForEach</code> and <code>run(aggregators)</code> keep a reorder window, 10 s by default. The reader remembers the latest timestamp it has seen. The boundary is that timestamp minus the window. An event waits in a heap until the boundary has passed it. An event that arrives already behind the boundary is late: it is dropped and counted in <code>late_dropped</code>, or raises <a href="../../errors/E_DATA_002/">E_DATA_002</a> when <code>strict_ordering</code> is set. With a window of 10 ms:</p>
+<table>
+<thead>
+<tr>
+<th>Arrives</th>
+<th>Boundary</th>
+<th>Handed out</th>
+<th>Waiting</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>100</td>
+<td>90</td>
+<td></td>
+<td>100</td>
+</tr>
+<tr>
+<td>104</td>
+<td>94</td>
+<td></td>
+<td>100, 104</td>
+</tr>
+<tr>
+<td>102</td>
+<td>94</td>
+<td></td>
+<td>100, 102, 104</td>
+</tr>
+<tr>
+<td>115</td>
+<td>105</td>
+<td>100, 102, 104</td>
+<td>115</td>
+</tr>
+<tr>
+<td>103</td>
+<td>105</td>
+<td>late, dropped</td>
+<td>115</td>
+</tr>
+<tr>
+<td>120</td>
+<td>110</td>
+<td></td>
+<td>115, 120</td>
+</tr>
+<tr>
+<td>end of the segment</td>
+<td></td>
+<td>115, 120</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>The output is in order whatever the input was. Everything handed out lies before the boundary, everything accepted later lies at it or after it, and the boundary never moves back. What the window decides is only how much is dropped, and how many events wait: about the window times the event rate.</p>
+<p>One event out of place is enough to need this. A recording that is read often is worth copying once through <code>BinaryLogWriter</code> in the order the reader gives, because the copy gets the <code>Sorted</code> flag. <a href="#what-it-costs">What it costs</a> has the difference in numbers, and <a href="../../reference/api/replay/binary_log_reader/#ordering-guarantee">Ordering guarantee</a> has the full rules.</p>
+<h3 id="starting-in-the-middle">Starting in the middle<a class="headerlink" href="#starting-in-the-middle" title="Permanent link">&para;</a></h3>
+<p>A segment ends with an index: a timestamp and a file offset for every 1000 events. In a compressed segment events are packed in blocks of up to 1000, the writer sorts each block before it compresses it, and the index has one entry per block with the earliest time in it.</p>
+<p>To start at a given time the reader takes the last entry that is strictly earlier, goes to its offset, and passes over the events before the start. Strictly, because events with one timestamp can lie on both sides of an entry. This works only when everything after an entry is at least as late as the entry, so the index is used for <code>Sorted</code> segments. A segment with no usable index, or without the flag, is read from its beginning, and each event is compared with the start.</p>
+<p>A run that starts in the middle has no book until the next snapshot. How often the recorder writes one decides how much of the beginning is lost.</p>
+<h2 id="several-tapes-at-once">Several tapes at once<a class="headerlink" href="#several-tapes-at-once" title="Permanent link">&para;</a></h2>
+<p>Each tape records one venue, and tapes are merged when they are read, not when they are written. A recorder that fails then takes down one venue, and any set of tapes can be combined later.</p>
+<p><code>MergedTapeReader</code> does two things:</p>
+<ol>
+<li><strong>It gives symbols new ids.</strong> The ids on a tape are local to it. The merge keys symbols by exchange and name, so one symbol on two tapes gets one id, and the same name on two exchanges gets two.</li>
+<li><strong>It merges the streams by time.</strong> Each tape is first put in order on its own, as above. Then a heap with one entry per tape picks the earliest event. Equal timestamps go by the order the tapes were passed in. Pass them in the same order to get the same run.</li>
+</ol>
+<p>It is stricter than the reader of a single tape. If one segment of a tape has no <code>Sorted</code> flag, the whole tape goes through the reorder window, and a late event is always an error. Two tapes that hold the book of one symbol over the same time are refused, because there is no right answer to which of the two books a delta belongs to. See <a href="../../how-to/multi-tape/">Merge multiple tapes on read</a>.</p>
+<h2 id="one-event-in-a-backtest">One event in a backtest<a class="headerlink" href="#one-event-in-a-backtest" title="Permanent link">&para;</a></h2>
+<p><code>BacktestRunner</code> handles each event to the end before it reads the next:</p>
+<pre class="mermaid"><code>sequenceDiagram
+    participant R as Reader
+    participant B as BacktestRunner
+    participant E as SimulatedExecutor
+    participant S as Strategy
+
+    R-&gt;&gt;B: ReplayEvent
+    B-&gt;&gt;B: move the clock to the event's time
+    B-&gt;&gt;E: trade or book
+    E-&gt;&gt;S: fills of orders that were already waiting
+    B-&gt;&gt;S: onTrade or onBookUpdate
+    S-&gt;&gt;E: new order, through the runner's pre-trade gates
+    E-&gt;&gt;S: order events, and a fill if it can trade now
+    B-&gt;&gt;R: next event</code></pre>
+<p><strong>The clock moves only with events.</strong> The simulated clock is set to the timestamp of the event. It never goes back, even if an event does. Between two events no time passes, so the speed of the machine cannot change a result.</p>
+<p><strong>The executor comes before the strategy.</strong> An order that was already resting meets the event first. The strategy then reacts to a market in which its earlier orders are settled, and an order it sends now cannot trade against the past.</p>
+<p><strong>The executor gets whole books, the strategy gets records.</strong> A delta holds only the levels that changed. The runner keeps the book of each symbol and gives the executor all of it after a delta. That needs a snapshot to start from: deltas before the first snapshot do not reach the executor. The strategy gets every delta as it was recorded, as it would live.</p>
+<p><strong>It all happens on one thread, without the event buses.</strong> With one thread the order of calls is the order of events, and there is no scheduler that could change it. To use more cores, run several backtests side by side, each with its own runner.</p>
+<h3 id="inside-the-executor">Inside the executor<a class="headerlink" href="#inside-the-executor" title="Permanent link">&para;</a></h3>
+<p>What the executor does with a record has a fixed order too, and results depend on it.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>A trade</th>
+<th>A book</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>The last price is updated. If the symbol has no book, the touch is too</td>
+<td>Requests that were due before this record arrive and meet the book that stood until now</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Requests that are due by now arrive: new orders, cancels, replaces, in the order they reach the venue. Orders past their time expire</td>
+<td>The new book replaces the old one, and what your orders had taken from it is back. Places in the queue are updated</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Resting limit orders fill if the trade went through their price, then those whose turn in the queue has come</td>
+<td>Requests that are due at the time of this record arrive, and orders past their time expire</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Stops and take-profits that are triggered go off</td>
+<td>Resting limit orders fill if the other side has reached their price</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Trailing stops follow the price</td>
+<td>Stops and take-profits that are triggered go off</td>
+</tr>
+<tr>
+<td>then</td>
+<td><code>onTrade</code></td>
+<td><code>onBookUpdate</code></td>
+</tr>
+</tbody>
+</table>
+<p>Four consequences are easy to miss:</p>
+<ul>
+<li>A cancel that is due at the time of a trade is in time: it takes the order away before the trade can fill it.</li>
+<li>A trade that moves a trailing stop cannot trigger it. The next event can.</li>
+<li>Which resting orders a trade fills is decided before the first fill is reported. An order you send from <code>onFill</code> is not among them, even if the trade went through its price too. It is matched when you send it, against the book; if the symbol has no book, against the price of that trade.</li>
+<li>A limit order larger than the size shown takes that size and waits with the rest. The next book fills the rest only with the size it shows on top of the last one, not all of it (<a href="../../reference/api/backtest/simulated_executor/#limit-orders">limit orders</a>).</li>
+</ul>
+<h3 id="when-an-order-arrives">When an order arrives<a class="headerlink" href="#when-an-order-arrives" title="Permanent link">&para;</a></h3>
+<p>With no latency configured, an order is matched inside the call that sends it, against the state the strategy sees. A market order from <code>onTrade</code> or <code>onBookUpdate</code> fills against the current book, or at the price of the last trade when the tape has no book. That is optimistic: nobody trades on a price in the moment they see it.</p>
+<p>With a <a href="../../how-to/backtest-with-latency/">latency model</a> the delay is drawn once, when the order is sent, and gives the time the order is due. The runner has no timers. Only records move the clock, so the order comes in with the first record at that time or later, of any symbol, and its events carry the time of that record. (<a href="../../how-to/backtest-with-latency/#the-strategy-behind-the-exchange"><code>strategy_time="receive"</code></a> is the exception: there the order comes in at the very time it is due, and so does the answer.) What it meets is the book of the time it was due: a book stands until the next one replaces it.</p>
+<p>Take a market order that is due at 5 ms, and a book that has asked 101 since 3 ms:</p>
+<table>
+<thead>
+<tr>
+<th>The first record from 5 ms on</th>
+<th>The order fills at</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>a trade at 9 ms</td>
+<td>101, from the book that stood at 5 ms</td>
+</tr>
+<tr>
+<td>a record of another symbol at 7 ms</td>
+<td>101, from the same book</td>
+</tr>
+<tr>
+<td>a book at 9 ms that asks 103</td>
+<td>101, from the same book: the order comes in before it is replaced</td>
+</tr>
+<tr>
+<td>a book at exactly 5 ms that asks 103</td>
+<td>103, from the new book</td>
+</tr>
+</tbody>
+</table>
+<p>If earlier orders have already taken everything that side of the book shows, a market order pays the price of the last trade. When a trade brings the order in, that is the trade itself, not the last one from before 5 ms.</p>
+<p>Two things have no standing book to offer:</p>
+<ul>
+<li><strong>A tape without books.</strong> A trade is over the moment it is printed. The order meets the first trade at its time or later. If a record of another symbol comes in before that trade, the order comes in with it and takes the last price of its own symbol.</li>
+<li><strong>An outage that takes the venue down.</strong> The book from before the outage says nothing about the market after it. If its symbol had a book, an order due after the outage began waits for the first one after it, and so does a change of an order's price or size. A bar of the symbol will do as well, at its own price; a trade or a record of another symbol will not. If the tape ends without a book or a bar of the symbol, the order never comes in. A symbol that never had a book has nothing to wait for, and its orders come in as on any tape without books. A cancel needs no price and goes through with the first record, unless an earlier request about the same order is still waiting.</li>
+</ul>
+<p>The time between books is still a limit on how fine a latency can be: on a tape that has nothing but a book snapshot every 100 ms, orders with 5 ms and with 50 ms of latency meet the same book.</p>
+<h3 id="bars">Bars<a class="headerlink" href="#bars" title="Permanent link">&para;</a></h3>
+<p>A bar has no record of the way the price took inside it, so the executor walks a fixed one: open, low, high, close. When the stop and the target of a position both lie inside a bar, the low decides first: a long position is stopped out, and a short one reaches its target. A stop fills at the far end of the step that crossed it, so a stop to sell fills at the low of the bar (<a href="../../how-to/backtest/#decide-on-bars-fill-on-ticks">what fills where</a>).</p>
+<p>A bar is over when the strategy sees it: its open, high, low and close are all in the past. If an order from <code>onBar</code> could fill inside that bar, the strategy would trade on prices it could not have had. The runner therefore holds the order until the next bar of that symbol opens. An order that already rests in the book and is changed from <code>onBar</code> waits for the same open: the change is in force at once, but the order meets no price before that.</p>
+<p><code>runTapeBarsOnTicks</code> takes a middle way. The strategy gets bars, and the executor gets the trades and books of the tape. A bar reaches the strategy when the first trade at or after its end arrives. With no latency configured, an order from <code>onBar</code> is first matched on that trade, against the book of that moment; book records between the end of the bar and that trade do not fill it. A change of an order in the book reaches the venue on that trade too. See <a href="../../how-to/backtest/#decide-on-bars-fill-on-ticks">Decide on bars, fill on ticks</a>.</p>
+<h3 id="pausing">Pausing<a class="headerlink" href="#pausing" title="Permanent link">&para;</a></h3>
+<p><code>start</code> runs the same loop, but can stop between two events, step through them one at a time, and break on a time, a count or a condition of your own. The events and their handling are those of <code>run</code>. See <a href="../../how-to/interactive-backtest/">Interactive backtest mode</a>.</p>
+<h2 id="replay-through-the-live-path">Replay through the live path<a class="headerlink" href="#replay-through-the-live-path" title="Permanent link">&para;</a></h2>
+<p><code>ReplayConnector</code> implements <code>IExchangeConnector</code>. It reads one tape on a thread of its own and hands trades and books to the same callbacks a real connector calls, so the code behind it needs no change. One field has another meaning: <code>recvNs</code> holds the receive time from the tape, not a reading of the local steady clock, so do not measure latency with it.</p>
+<p><strong>Speed.</strong> At <code>max()</code> events go out as fast as they are read. At any other speed the thread waits until each event is due. The due time is counted from one fixed pair, a time on the tape and the moment it was played:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>due = played_at + (event_time - tape_time) / speed
+</span></code></pre></div>
+<p>Waiting for the gap between two neighbours would be simpler, but every wait ends a little late, and the errors would add up over a day of tape. Counted from a fixed pair they do not. If something behind the connector is slow for a while, the replay runs late and then catches up. A change of speed starts a new pair. An event that is due in less than a millisecond goes out at once, so short bursts keep their order but not their spacing.</p>
+<p><strong>Slow consumers.</strong> An event bus makes the publisher wait for <a href="../disruptor/#required-vs-optional-consumers">consumers that are required</a>. At <code>max()</code> the replay therefore runs at the speed of the slowest of them, and no event is lost.</p>
+<p><strong>Seek.</strong> <code>seekTo</code> opens the tape again at the new time. It also works after the end of the tape. The segment index makes it cheap on <code>Sorted</code> segments. A seek does not restore the state of what is behind the connector: a book built from deltas is right again only after the next snapshot.</p>
+<p><strong>Order.</strong> The connector makes its calls in the order of the tape. What happens next is up to the live path. When trades and books go to separate buses, each bus calls the strategy from its own thread, and the order between a trade and a book update can differ from run to run. Use <code>BacktestRunner</code> for numbers you want to compare.</p>
+<h2 id="when-two-runs-are-the-same">When two runs are the same<a class="headerlink" href="#when-two-runs-are-the-same" title="Permanent link">&para;</a></h2>
+<p>A backtest repeats exactly when everything that could differ is fixed:</p>
+<table>
+<thead>
+<tr>
+<th>What could differ</th>
+<th>What fixes it</th>
+<th>Where that ends</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The order of events</td>
+<td>the tie rules</td>
+<td>renamed segment files, or tapes passed in another order, change the order of events with one timestamp</td>
+</tr>
+<tr>
+<td>Time</td>
+<td>the clock is set from the tape</td>
+<td>a strategy that reads the system clock</td>
+</tr>
+<tr>
+<td>The order of calls</td>
+<td>one thread</td>
+<td>the live path behind <code>ReplayConnector</code></td>
+</tr>
+<tr>
+<td>Prices and quantities</td>
+<td>they stay the integers that are on the tape</td>
+<td></td>
+</tr>
+<tr>
+<td>Random delays</td>
+<td>seeds</td>
+<td>see below</td>
+</tr>
+<tr>
+<td>What the last run left</td>
+<td>each run clears fills, orders, positions, the clock, the books, and what the strategy has seen of the market</td>
+<td>fields of your own strategy class are yours to reset</td>
+</tr>
+</tbody>
+</table>
+<p>The delays of the venue (<code>submitAckLatencyNs</code> and the others) are drawn from a seed in the configuration, and every run starts from it again. A <code>LatencyModel</code> is an object you own, and it goes on from where the last run stopped: call <code>reset(seed)</code> before the next one. The C++ standard does not say how its normal, exponential and integer distributions compute their values, so one seed can give other delays with another standard library. Compare runs with random delays on one platform.</p>
+<p><a href="../../reference/api/backtest/backtest_runner/#reruns">Reruns</a> lists what is cleared and what is not. The <a href="../replay-equivalence-gate/">replay-equivalence gate</a> checks in CI that a small tape repeats, and <a href="../venue-stack-reproducibility/">Venue-stack reproducibility</a> goes through each source of randomness in the simulated venue.</p>
+<h2 id="what-it-costs">What it costs<a class="headerlink" href="#what-it-costs" title="Permanent link">&para;</a></h2>
+<p>Measured on one core of an Apple M4 Pro, in a release build with link-time optimization, on tapes already in the file cache. The tape has a million events, half of them trades and half book records: deltas of five levels a side, and a snapshot of twenty every 2000 events. Each figure is the best of at least five runs. Expect other numbers on another machine; the proportions are what to take from here.</p>
+<p><strong>Reading</strong></p>
+<table>
+<thead>
+<tr>
+<th>Tape</th>
+<th>Per event</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>uncompressed, 136 bytes an event</td>
+<td>22 ns</td>
+</tr>
+<tr>
+<td>LZ4, 65 bytes an event</td>
+<td>49 ns</td>
+</tr>
+<tr>
+<td>16 segments, one after another</td>
+<td>22 ns</td>
+</tr>
+<tr>
+<td>4 segments over the same time</td>
+<td>32 ns</td>
+</tr>
+<tr>
+<td>16 segments over the same time</td>
+<td>45 ns</td>
+</tr>
+<tr>
+<td>4 tapes merged</td>
+<td>30 ns</td>
+</tr>
+<tr>
+<td>16 tapes merged</td>
+<td>35 ns</td>
+</tr>
+</tbody>
+</table>
+<p>Merging is cheap: sixteen sources cost about as much more as decompression does. The index pays off when a run needs a part of the tape: the last thousand events take 0.1 ms, and reading everything takes 22 ms.</p>
+<p><strong>One event out of place</strong></p>
+<p>The same tape with a single event 5 ms late, so that its one segment has no <code>Sorted</code> flag:</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Per event</th>
+<th>Peak memory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Sorted</code>, read as it is</td>
+<td>22 ns</td>
+<td>1.3 MB</td>
+</tr>
+<tr>
+<td>reorder window of 10 s, here 10,000 events</td>
+<td>168 ns</td>
+<td>17 MB</td>
+</tr>
+<tr>
+<td>whole segment sorted, as <code>BacktestRunner</code> does</td>
+<td>317 ns</td>
+<td>1.06 GB</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Backtest with an empty strategy</strong>, reading included</p>
+<table>
+<thead>
+<tr>
+<th>Tape</th>
+<th>Per event</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>trades only</td>
+<td>20 ns</td>
+</tr>
+<tr>
+<td>a book of 10 levels a side</td>
+<td>120 ns</td>
+</tr>
+<tr>
+<td>a book of 50 levels a side</td>
+<td>210 ns</td>
+</tr>
+<tr>
+<td>a book of 200 levels a side</td>
+<td>560 ns</td>
+</tr>
+<tr>
+<td>a book of 1000 levels a side</td>
+<td>2000 ns</td>
+</tr>
+</tbody>
+</table>
+<p>The tapes with a book hold book records only: a snapshot every 1000 records, and deltas of at most five levels a side in between.</p>
+<p>A trade costs about 8 ns on top of reading it. The cost of a book record grows with the depth of the book, however small the delta is, because the executor gets the whole book each time. If the strategy and its orders stay near the touch, a tape with fewer levels makes the run faster. Resting orders add up as well, since a trade is checked against each of them: 10 orders bring a trade to 70 ns, 100 orders to 420 ns.</p>
+<h2 id="the-choices-behind-it">The choices behind it<a class="headerlink" href="#the-choices-behind-it" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>What it gives</th>
+<th>What it costs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The backtest is a loop, not the live engine fed from a tape</td>
+<td>The same result every time, and no cost for threads</td>
+<td>It does not test your live wiring. <code>ReplayConnector</code> is for that</td>
+</tr>
+<tr>
+<td>Events go by exchange time, not by receive time</td>
+<td>Tapes of different recorders fit together, and a slow recorder changes nothing</td>
+<td>On two venues the strategy sees the far one earlier than it could live, unless the run has <a href="../../how-to/backtest-with-latency/#the-strategy-behind-the-exchange"><code>strategy_time="receive"</code></a></td>
+</tr>
+<tr>
+<td>Tapes are merged when they are read</td>
+<td>One recorder per venue, any combination later</td>
+<td>A few nanoseconds per event, and an open file per tape</td>
+</tr>
+<tr>
+<td>Only records move the clock, there is no queue of timers</td>
+<td>One order of events, the one on the tape</td>
+<td>An order that arrives between two records is reported at the time of the next, unless the run has <code>strategy_time="receive"</code></td>
+</tr>
+<tr>
+<td>The executor gets the whole book after each delta</td>
+<td>Matching always sees a complete book</td>
+<td>The cost of a record grows with the depth of the book</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-replay-leaves-out">What replay leaves out<a class="headerlink" href="#what-replay-leaves-out" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>The delay of the feed.</strong> The strategy sees an event at its exchange time. The receive time stays on the tape, and the runner does not use it unless you ask for <a href="../../how-to/backtest-with-latency/#the-strategy-behind-the-exchange"><code>strategy_time="receive"</code></a>. A strategy that compares venues can check how old each quote is with <a href="../../how-to/multi-feed-clock/"><code>MultiFeedClock</code></a>.</li>
+<li><strong>Your effect on the market.</strong> The tape does not react to your orders. The executor models a place in the queue and slippage, but the recorded trades and books stay as they were. What a market order takes from the book is back with the next book record.</li>
+<li><strong>Side-channel records.</strong> Option quotes and pool states are read and counted, and not given to the strategy. Read them from the tape directly.</li>
+<li><strong>Events that were not recorded.</strong> A gap in the tape is a gap in the replay. The <a href="../../reference/api/replay/validator/">validator</a> reports damaged segments.</li>
+</ul>
+<h2 id="which-one-to-use">Which one to use<a class="headerlink" href="#which-one-to-use" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>You want</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Profit and fills of a strategy on ticks</td>
+<td><code>BacktestRunner::runTape</code></td>
+</tr>
+<tr>
+<td>The same over several venues</td>
+<td><code>BacktestRunner::runTapes</code></td>
+</tr>
+<tr>
+<td>A strategy that works on bars</td>
+<td><code>runTapeBars</code>, or <code>runTapeBarsOnTicks</code> for fills on ticks</td>
+</tr>
+<tr>
+<td>To step through a run and look inside</td>
+<td><code>BacktestRunner::start</code></td>
+</tr>
+<tr>
+<td>To run the live system from a recording</td>
+<td><a href="../../reference/api/replay/replay_connector/"><code>ReplayConnector</code></a></td>
+</tr>
+<tr>
+<td>To check a signal over a tape, with no orders</td>
+<td><a href="../../how-to/strategy-pump/"><code>StrategyPump</code></a></td>
+</tr>
+<tr>
+<td>Statistics over a tape</td>
+<td><a href="../../how-to/aggregate-tape-events/">Aggregators</a></td>
+</tr>
+<tr>
+<td>The raw events in Python</td>
+<td><a href="../../how-to/tape-record/#replay-a-tape"><code>replay_tape</code></a> or <code>replay_tapes</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>BacktestRunner</code> has the same methods in Python, in snake case: <code>run_tape</code>, <code>run_tapes</code>, <code>run_tape_bars</code>, <code>run_tape_bars_on_ticks</code>. <code>ReplayConnector</code>, <code>StrategyPump</code> and the interactive mode are C++ only.</p>
+<h2 id="where-it-is-in-the-code">Where it is in the code<a class="headerlink" href="#where-it-is-in-the-code" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Part</th>
+<th>File</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Reader interface, <code>createMultiSegmentReader</code></td>
+<td><code>include/lrvx/replay/abstract_event_reader.h</code></td>
+</tr>
+<tr>
+<td>One tape: order, reorder window, index</td>
+<td><code>src/replay/binary_log_reader.cpp</code></td>
+</tr>
+<tr>
+<td>Several tapes</td>
+<td><code>src/replay/merged_tape_reader.cpp</code></td>
+</tr>
+<tr>
+<td>Backtest loop</td>
+<td><code>src/backtest/backtest_runner.cpp</code>, <code>processEvent</code></td>
+</tr>
+<tr>
+<td>Matching</td>
+<td><code>src/backtest/simulated_executor.cpp</code></td>
+</tr>
+<tr>
+<td>Replay at a chosen speed</td>
+<td><code>src/replay/replay_connector.cpp</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
+<ul>
+<li><a href="../../how-to/tape-record/">Record and replay tapes</a></li>
+<li><a href="../../how-to/backtest/">Running a backtest</a></li>
+<li><a href="../clock-domains/">Clock domains</a></li>
+<li><a href="../the-touch/">The touch and the book</a></li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.tabs.sticky", "navigation.top", "navigation.indexes", "navigation.prune", "search.suggest", "search.highlight", "content.code.copy", "content.code.annotate", "toc.follow"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

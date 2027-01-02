@@ -1,0 +1,5173 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="AI-native framework for building trading systems.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.lrvx.dev/how-to/ccxt-adapter/">
+      
+      
+        <link rel="prev" href="../multi-feed-clock/">
+      
+      
+        <link rel="next" href="../ccxt-stops/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Connect to CCXT exchange - lrvx</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Inter";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#connect-lrvx-to-a-ccxt-exchange" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="lrvx" class="md-header__button md-logo" aria-label="lrvx" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 3a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2H3v2h1a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2v-2H8v-5a2 2 0 0 0-2-2 2 2 0 0 0 2-2V5h2V3m6 0a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h1v2h-1a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2v-2h2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5h-2V3z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            lrvx
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Connect to CCXT exchange
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/lrvx/lrvx" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    lrvx/lrvx
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+    
+      
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../tutorials/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Tutorials
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../bindings/python/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Python
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+    
+  
+  How-To Guides
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../venue/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Venue
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../explanation/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Explanation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../spec/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Specifications
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../reference/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+    
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="lrvx" class="md-nav__button md-logo" aria-label="lrvx" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 3a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2H3v2h1a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2v-2H8v-5a2 2 0 0 0-2-2 2 2 0 0 0 2-2V5h2V3m6 0a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h1v2h-1a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2v-2h2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5h-2V3z"/></svg>
+
+    </a>
+    lrvx
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/lrvx/lrvx" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    lrvx/lrvx
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../tutorials/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorials
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+          
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../bindings/python/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+    
+    
+      
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    How-To Guides
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_4" id="__nav_4_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    How-To Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4_2" id="__nav_4_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Strategy & Backtest
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Strategy & Backtest
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lrvx-new/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Scaffold a Project (lrvx new)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../strategy-classes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Strategy Classes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../strategy-hot-reload/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Strategy hot-reload
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../delta-book-compression/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Delta book compression
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lrvxrun/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Record a strategy run as .lrvxrun
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lrvxrun-auto-capture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Capture a strategy run automatically
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../replay-viewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inspect a tape and run in the replay viewer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../multi-tf-context/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Read multi-timeframe context from a strategy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../read-the-touch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Read the touch from a strategy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../composite-conditions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compose multi-symbol multi-TF entry conditions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../multi-leg-order-group/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Submit a multi-leg order group
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../multi-feed-clock/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Wait for multiple feeds with staleness budget
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect to CCXT exchange
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect to CCXT exchange
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#install" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Install
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quick-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quick start
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#lifecycle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Lifecycle
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Lifecycle">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#orders-from-on_stop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Orders from on_stop
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stop-and-go-on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stop and go on
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#orders-that-were-open-before-the-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Orders that were open before the start
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#streams" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Streams
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#order-updates-and-fills" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Order updates and fills
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Order updates and fills">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#stops-take-profits-and-trailing-orders" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stops, take-profits and trailing orders
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#order-routing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Order routing
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Order routing">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#market-orders-that-need-a-price" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Market orders that need a price
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stops-on-each-exchange" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stops on each exchange
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#units-of-a-quantity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Units of a quantity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#position-reconciliation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Position reconciliation
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Position reconciliation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#coins-on-a-spot-account" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Coins on a spot account
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-fee-in-the-coins-bought" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A fee in the coins bought
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-long-and-a-short-of-one-symbol" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A long and a short of one symbol
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#backoff" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Backoff
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subclassing-per-exchange" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subclassing per exchange
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recording-market-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recording market data
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#multi-exchange" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Multi-exchange
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#runnable-example" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Runnable example
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ccxt-stops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Stops on each CCXT exchange
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../latency-contour/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Measure per-hop latency
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../alpha-to-onnx/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    From alpha to ONNX inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../colo-host-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prepare a colo host (memory profile)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backtest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backtesting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backtest-html-report/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backtest HTML report
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../heatmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Heatmap rendering
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backtest-realistic-fills/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Realistic Backtest Fills
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../iceberg-orders/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Native iceberg orders
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../realistic-backtest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Realistic backtest in one call
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cross-margin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-margin accounts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../liquidation-and-adl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Liquidation and ADL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../perpetual-funding/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Perpetual funding
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../price-a-dex-swap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Price a DEX swap
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backtest-an-lp-position/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backtest an LP position
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../route-and-arb-dex-pools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Route, arb, and ingest DEX pools
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../options-pricing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Price options and implied volatility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../options-greeks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute option greeks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../order-tif-flags/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Order TIF flags
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../self-match-prevention/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Self-match prevention
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../matching-modes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Matching modes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rate-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rate limits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../venue-downtime/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Venue downtime
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../calibrate-live-queue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibrate live queue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tape-record/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Record and replay market data
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../multi-tape/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Merge multiple tapes on read
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../import-binance-archive/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import Binance public archives
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../import-binance-book-archive/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import Binance book archives
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../import-multi-exchange-archives/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import multi-exchange archives
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../iterate-orderbook/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Iterate the order book from a tape
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rolling-thresholds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rolling top-K thresholds
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cross-sectional-panel/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-sectional panel builder
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../interactive-backtest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Interactive Backtest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../grid-search/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Grid Search
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sweep-over-bars/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sweep parameters over bars
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bar-exits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Exits for bar strategies
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../walk-forward/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Walk-forward
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../whites-reality-check/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    White's reality check
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../robustness-statistics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overfitting checks for a parameter sweep
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mlflow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Log to MLflow
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../advanced-orders/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advanced Orders
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bracket-orders/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Submit a native bracket order
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../order-group-replace/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replace a leg of an active OrderGroup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../order-replace-flow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Model order replace acknowledgement
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../order-state-timestamps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Per-lifecycle-stage order timestamps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../order-journey-forensics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Record and analyse order journeys
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../maker-taker-classification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Read maker / taker on a fill
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../queue-position/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Read queue position from a strategy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../live-queue-position/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Estimate queue position from live events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../hidden-order-attribution/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Attribute hidden / iceberg flow in queue estimation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resting-order-market-position/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Track a resting order's market position
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../level-empty-detection/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Detect when a resting order is alone at its level
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../submit-latency-modeling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Model submit-side ack latency
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cancel-latency-modeling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Model cancellation ack latency
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../latency-distributions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configure ack-latency distributions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../latency-profiles/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Apply a named latency profile
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tiered-fees/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Model venue volume-tiered fees
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backtest-recipes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backtest recipes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../strategy-pump/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sweep a signal over a tape
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../multi-exchange-trading/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Multi-Exchange Trading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../hyperliquid/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Trade on Hyperliquid (C++)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../paper-trading/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Paper trading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reproducibility-bundles/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reproducibility bundles
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lookahead-detector/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lookahead-bias detector
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../portfolio-risk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Portfolio risk aggregator
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backtest-with-latency/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backtest with latency
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../execution-algorithms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Execution algorithms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rl-environment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    RL environment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../indicator-graph/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Indicators & Aggregation
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../optimize-performance/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance (system-level)
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../add-an-indicator/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Extending the core (C++)
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../project-layout/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project ops
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../venue/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Venue
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../explanation/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Explanation
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../spec/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Specifications
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../reference/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#install" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Install
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quick-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quick start
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#lifecycle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Lifecycle
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Lifecycle">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#orders-from-on_stop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Orders from on_stop
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stop-and-go-on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stop and go on
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#orders-that-were-open-before-the-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Orders that were open before the start
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#streams" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Streams
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#order-updates-and-fills" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Order updates and fills
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Order updates and fills">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#stops-take-profits-and-trailing-orders" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stops, take-profits and trailing orders
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#order-routing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Order routing
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Order routing">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#market-orders-that-need-a-price" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Market orders that need a price
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stops-on-each-exchange" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stops on each exchange
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#units-of-a-quantity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Units of a quantity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#position-reconciliation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Position reconciliation
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Position reconciliation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#coins-on-a-spot-account" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Coins on a spot account
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-fee-in-the-coins-bought" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A fee in the coins bought
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-long-and-a-short-of-one-symbol" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A long and a short of one symbol
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#backoff" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Backoff
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subclassing-per-exchange" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subclassing per exchange
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recording-market-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recording market data
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#multi-exchange" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Multi-exchange
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#runnable-example" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Runnable example
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="connect-lrvx-to-a-ccxt-exchange">Connect lrvx to a CCXT exchange<a class="headerlink" href="#connect-lrvx-to-a-ccxt-exchange" title="Permanent link">&para;</a></h1>
+<p><code>lrvx.ccxt.CcxtBroker</code> wraps a <a href="https://github.com/ccxt/ccxt/wiki/ccxt.pro">ccxt.pro</a> exchange. Market data flows in (trades, L2 books, order updates) and orders flow out (<code>self.market_buy(...)</code>, <code>self.limit_sell(...)</code>, <code>self.stop_market(...)</code> from inside the strategy translate into <code>create_*_order</code> calls on the exchange).</p>
+<h2 id="install">Install<a class="headerlink" href="#install" title="Permanent link">&para;</a></h2>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>pip<span class="w"> </span>install<span class="w"> </span>lrvx<span class="w"> </span><span class="s2">"ccxt&gt;=4.4.100"</span>
+</span></code></pre></div>
+<p>Stops on some exchanges need a newer ccxt: <a href="../ccxt-stops/#which-exchange-takes-what">the table</a> says which.</p>
+<h2 id="quick-start">Quick start<a class="headerlink" href="#quick-start" title="Permanent link">&para;</a></h2>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lrvx</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">lrvx.ccxt</span><span class="w"> </span><span class="kn">import</span> <span class="n">CcxtBroker</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="k">class</span><span class="w"> </span><span class="nc">SMA</span><span class="p">(</span><span class="n">lrvx</span><span class="o">.</span><span class="n">Strategy</span><span class="p">):</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">symbols</span><span class="p">):</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">symbols</span><span class="p">)</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">fast</span> <span class="o">=</span> <span class="n">lrvx</span><span class="o">.</span><span class="n">SMA</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span>
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">slow</span> <span class="o">=</span> <span class="n">lrvx</span><span class="o">.</span><span class="n">SMA</span><span class="p">(</span><span class="mi">30</span><span class="p">)</span>
+</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a>
+</span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">on_trade</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ctx</span><span class="p">,</span> <span class="n">trade</span><span class="p">):</span>
+</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a>        <span class="n">f</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">fast</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">trade</span><span class="o">.</span><span class="n">price</span><span class="p">)</span>
+</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a>        <span class="n">s</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">slow</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">trade</span><span class="o">.</span><span class="n">price</span><span class="p">)</span>
+</span><span id="__span-1-15"><a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a>        <span class="k">if</span> <span class="n">f</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">s</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+</span><span id="__span-1-16"><a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a>            <span class="k">return</span>
+</span><span id="__span-1-17"><a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a>        <span class="k">if</span> <span class="n">f</span> <span class="o">&gt;</span> <span class="n">s</span> <span class="ow">and</span> <span class="n">ctx</span><span class="o">.</span><span class="n">is_flat</span><span class="p">():</span>
+</span><span id="__span-1-18"><a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a>            <span class="bp">self</span><span class="o">.</span><span class="n">market_buy</span><span class="p">(</span><span class="mf">0.001</span><span class="p">)</span>
+</span><span id="__span-1-19"><a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a>        <span class="k">elif</span> <span class="n">f</span> <span class="o">&lt;</span> <span class="n">s</span> <span class="ow">and</span> <span class="n">ctx</span><span class="o">.</span><span class="n">is_long</span><span class="p">():</span>
+</span><span id="__span-1-20"><a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a>            <span class="bp">self</span><span class="o">.</span><span class="n">market_sell</span><span class="p">(</span><span class="mf">0.001</span><span class="p">)</span>
+</span><span id="__span-1-21"><a id="__codelineno-1-21" name="__codelineno-1-21" href="#__codelineno-1-21"></a>
+</span><span id="__span-1-22"><a id="__codelineno-1-22" name="__codelineno-1-22" href="#__codelineno-1-22"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">on_fill</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ctx</span><span class="p">,</span> <span class="n">event</span><span class="p">):</span>
+</span><span id="__span-1-23"><a id="__codelineno-1-23" name="__codelineno-1-23" href="#__codelineno-1-23"></a>        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"  order </span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">order_id</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">status</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">fill_qty</span><span class="si">}</span><span class="s2"> @ </span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">fill_price</span><span class="si">}</span><span class="s2">"</span>
+</span><span id="__span-1-24"><a id="__codelineno-1-24" name="__codelineno-1-24" href="#__codelineno-1-24"></a>              <span class="sa">f</span><span class="s2">" position=</span><span class="si">{</span><span class="n">ctx</span><span class="o">.</span><span class="n">position</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</span><span id="__span-1-25"><a id="__codelineno-1-25" name="__codelineno-1-25" href="#__codelineno-1-25"></a>
+</span><span id="__span-1-26"><a id="__codelineno-1-26" name="__codelineno-1-26" href="#__codelineno-1-26"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">on_order_update</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ctx</span><span class="p">,</span> <span class="n">event</span><span class="p">):</span>
+</span><span id="__span-1-27"><a id="__codelineno-1-27" name="__codelineno-1-27" href="#__codelineno-1-27"></a>        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"  order </span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">order_id</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">status</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</span><span id="__span-1-28"><a id="__codelineno-1-28" name="__codelineno-1-28" href="#__codelineno-1-28"></a>
+</span><span id="__span-1-29"><a id="__codelineno-1-29" name="__codelineno-1-29" href="#__codelineno-1-29"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">on_initial_position</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">sym</span><span class="p">,</span> <span class="n">qty</span><span class="p">,</span> <span class="n">avg</span><span class="p">):</span>
+</span><span id="__span-1-30"><a id="__codelineno-1-30" name="__codelineno-1-30" href="#__codelineno-1-30"></a>        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"  starting position on </span><span class="si">{</span><span class="n">sym</span><span class="si">}</span><span class="s2">: qty=</span><span class="si">{</span><span class="n">qty</span><span class="si">}</span><span class="s2"> avg=</span><span class="si">{</span><span class="n">avg</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</span><span id="__span-1-31"><a id="__codelineno-1-31" name="__codelineno-1-31" href="#__codelineno-1-31"></a>
+</span><span id="__span-1-32"><a id="__codelineno-1-32" name="__codelineno-1-32" href="#__codelineno-1-32"></a>
+</span><span id="__span-1-33"><a id="__codelineno-1-33" name="__codelineno-1-33" href="#__codelineno-1-33"></a><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
+</span><span id="__span-1-34"><a id="__codelineno-1-34" name="__codelineno-1-34" href="#__codelineno-1-34"></a>    <span class="k">async</span> <span class="k">with</span> <span class="n">CcxtBroker</span><span class="p">(</span>
+</span><span id="__span-1-35"><a id="__codelineno-1-35" name="__codelineno-1-35" href="#__codelineno-1-35"></a>        <span class="s2">"binance"</span><span class="p">,</span>
+</span><span id="__span-1-36"><a id="__codelineno-1-36" name="__codelineno-1-36" href="#__codelineno-1-36"></a>        <span class="n">api_key</span><span class="o">=</span><span class="s2">"..."</span><span class="p">,</span>       <span class="c1"># leave None for public market data only</span>
+</span><span id="__span-1-37"><a id="__codelineno-1-37" name="__codelineno-1-37" href="#__codelineno-1-37"></a>        <span class="n">secret</span><span class="o">=</span><span class="s2">"..."</span><span class="p">,</span>
+</span><span id="__span-1-38"><a id="__codelineno-1-38" name="__codelineno-1-38" href="#__codelineno-1-38"></a>        <span class="n">sandbox</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+</span><span id="__span-1-39"><a id="__codelineno-1-39" name="__codelineno-1-39" href="#__codelineno-1-39"></a>    <span class="p">)</span> <span class="k">as</span> <span class="n">broker</span><span class="p">:</span>
+</span><span id="__span-1-40"><a id="__codelineno-1-40" name="__codelineno-1-40" href="#__codelineno-1-40"></a>        <span class="n">btc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">broker</span><span class="o">.</span><span class="n">add_symbol</span><span class="p">(</span><span class="s2">"BTC/USDT"</span><span class="p">)</span>
+</span><span id="__span-1-41"><a id="__codelineno-1-41" name="__codelineno-1-41" href="#__codelineno-1-41"></a>        <span class="n">broker</span><span class="o">.</span><span class="n">add_strategy</span><span class="p">(</span><span class="n">SMA</span><span class="p">([</span><span class="n">btc</span><span class="p">]))</span>
+</span><span id="__span-1-42"><a id="__codelineno-1-42" name="__codelineno-1-42" href="#__codelineno-1-42"></a>        <span class="k">await</span> <span class="n">broker</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">streams</span><span class="o">=</span><span class="p">(</span><span class="s2">"trades"</span><span class="p">,</span> <span class="s2">"book"</span><span class="p">))</span>
+</span><span id="__span-1-43"><a id="__codelineno-1-43" name="__codelineno-1-43" href="#__codelineno-1-43"></a>
+</span><span id="__span-1-44"><a id="__codelineno-1-44" name="__codelineno-1-44" href="#__codelineno-1-44"></a>
+</span><span id="__span-1-45"><a id="__codelineno-1-45" name="__codelineno-1-45" href="#__codelineno-1-45"></a><span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span>
+</span></code></pre></div>
+<p>Other constructor keywords: <code>spot_position</code> (what a strategy starts with if the account has coins of a spot symbol, see <a href="#coins-on-a-spot-account">Coins on a spot account</a>), <code>password</code> (for venues that need a passphrase), <code>on_error</code> (a <code>Callable[[str, BaseException], None]</code> invoked per stream failure with a tag like <code>"balance"</code> / <code>"orders"</code>; the default logs at WARN), and <code>exchange</code> (a ccxt.pro exchange you have configured yourself, or a stand-in for tests; left at <code>None</code>, the broker constructs one from the other arguments).</p>
+<p><code>add_symbol</code> calls <code>exchange.load_markets()</code> once and reads tick size from <code>markets[sym]["precision"]["price"]</code>, resolved against <code>exchange.precisionMode</code> when the exchange exposes it, since ccxt's three precision conventions (<code>DECIMAL_PLACES</code>, <code>SIGNIFICANT_DIGITS</code>, <code>TICK_SIZE</code>) are not interchangeable. <code>add_strategy</code> attaches to the broker's internal <code>Runner</code>. The runner's signal callback is wired to <code>_handle_signal</code>, which dispatches to a per-order-type method (<code>_place_market</code>, <code>_place_limit</code>, <code>_place_stop_market</code>, ...). Calling <code>self.market_buy(...)</code> inside the strategy ends up calling <code>exchange.create_market_buy_order(...)</code>.</p>
+<h2 id="lifecycle">Lifecycle<a class="headerlink" href="#lifecycle" title="Permanent link">&para;</a></h2>
+<p><code>async with CcxtBroker(...)</code> constructs the exchange. <code>await broker.run(...)</code> asks for the account's positions, starts the runner (<code>on_start</code>), dispatches initial-position callbacks, spawns one asyncio task per (symbol × stream), and awaits until cancelled. On <code>__aexit__</code> the broker closes, see <a href="#orders-from-on_stop">below</a>.</p>
+<p><code>broker.run(...)</code> blocks until it is cancelled (e.g. via <code>Ctrl+C</code> or an outer task cancel) or <code>stop()</code> or <code>close()</code> is called. If one of its tasks fails, the others end with it and <code>run()</code> raises the error. To run alongside other coroutines, schedule it as a task and cancel it on shutdown.</p>
+<p>All strategies are added before <code>run()</code>. Once it has started them, <code>add_strategy()</code> raises <code>RuntimeError</code> until the broker is closed.</p>
+<h3 id="orders-from-on_stop">Orders from on_stop<a class="headerlink" href="#orders-from-on_stop" title="Permanent link">&para;</a></h3>
+<p>A strategy can cancel its orders and close its position in <code>on_stop</code>:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">on_stop</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>    <span class="bp">self</span><span class="o">.</span><span class="n">cancel_all_orders</span><span class="p">()</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>    <span class="bp">self</span><span class="o">.</span><span class="n">close_position</span><span class="p">()</span>
+</span></code></pre></div>
+<p><code>await broker.close()</code>, which <code>__aexit__</code> calls, runs in this order:</p>
+<ol>
+<li>It cancels the stream tasks.</li>
+<li>It stops the runner, and the strategies get <code>on_stop</code>.</li>
+<li>It waits for the exchange to answer everything the strategies have sent, and for the market orders among it to end. Their fills reach <code>on_fill</code>, after <code>on_stop</code>. The wait is at most <code>close_timeout</code> seconds, 10 by default; with nothing under way there is none.</li>
+<li>It closes the connection to the exchange.</li>
+</ol>
+<p>What has no answer in time is reported through <code>on_error</code>: each request by its name and order id, and each market order whose end is not known. Check the account then.</p>
+<p>After its <code>on_stop</code> a strategy can still send what cannot add to a position: a cancel or <code>close_position()</code>. Anything else, such as a new quote in answer to a cancel, is not sent, and <code>on_error</code> says so. The strategy gets no <code>REJECTED</code> for it.</p>
+<p>Limit orders and stops that are not cancelled stay on the exchange.</p>
+<h3 id="stop-and-go-on">Stop and go on<a class="headerlink" href="#stop-and-go-on" title="Permanent link">&para;</a></h3>
+<p><code>await broker.stop()</code> ends <code>run()</code> and the streams, and leaves the strategies and the connection as they are. So does a <code>run()</code> that is cancelled. Another <code>run()</code> on the same broker goes on with the same strategies:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">pause</span><span class="p">(</span><span class="n">broker</span><span class="p">):</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>    <span class="k">await</span> <span class="n">broker</span><span class="o">.</span><span class="n">stop</span><span class="p">()</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>    <span class="o">...</span>                                       <span class="c1"># no market data, no callbacks</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>    <span class="k">await</span> <span class="n">broker</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">streams</span><span class="o">=</span><span class="p">(</span><span class="s2">"trades"</span><span class="p">,))</span>     <span class="c1"># the strategies go on</span>
+</span></code></pre></div>
+<ul>
+<li>The strategies keep their positions and their orders, and the order ids go on. <code>on_start</code> and <code>on_initial_position</code> are not called again.</li>
+<li>With <code>reconcile=True</code> the broker first asks the exchange about every order whose end it does not know, and the fills that were missed reach <code>on_fill</code>. Then it compares the positions. An exchange may tell of a fill in the position before the order has it, so while the two differ the broker asks again, every second for about 5 seconds. If the account still has something else than the strategy holds, because somebody has traded by hand or a position was liquidated, the account is right: the strategy reads its position from then on, and <code>on_error</code> names both. There is no <code>on_fill</code> for the difference.</li>
+<li>The position of the strategy stays, and <code>on_error</code> says why, where the difference does not tell enough: an order cannot be asked about and its fill may still come, several strategies trade the symbol, or the account has both a long and a short of it. With several strategies call <code>broker.runner.correct_position(strategy, symbol, position, avg_entry_price)</code> for the one the difference belongs to.</li>
+<li>Coins of a spot account are compared only with <code>spot_position="balance"</code>.</li>
+<li>With <code>reconcile=False</code> nothing is asked or compared.</li>
+</ul>
+<p>Only one <code>run()</code> goes on at a time. A second one raises <code>RuntimeError</code> until the first has ended, so await the task of a cancelled <code>run()</code> before the next one.</p>
+<p>After <code>close()</code>, which calls <code>on_stop</code>, a <code>run()</code> starts anew instead: <code>on_start</code> is called again, the positions are those of the account, and the broker no longer knows the orders from before. The same goes for a <code>run()</code> after one that failed while it was starting the strategies; those that were started get <code>on_stop</code> first.</p>
+<h3 id="orders-that-were-open-before-the-start">Orders that were open before the start<a class="headerlink" href="#orders-that-were-open-before-the-start" title="Permanent link">&para;</a></h3>
+<p>A new broker does not know the orders of an earlier run, nor those that you or another program have
+placed on the account. The strategy gets no updates and no fills of them, and <code>cancel_all_orders()</code>
+cancels only what this broker has placed. The first <code>cancel_all_orders()</code> for a symbol in a <code>run()</code>
+also asks the exchange which other orders of the symbol are open, and logs a warning with their ids
+if there are any:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>ccxt broker: cancel_all_orders() cancels the orders that this broker has placed. binance has others open on BTC/USDT, and they stay: 100, 101. To cancel every order of the symbol on the account, pass cancel_all="account" to CcxtBroker
+</span></code></pre></div>
+<p>If the strategy is alone on the account, let it start with an empty book:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">broker</span> <span class="o">=</span> <span class="n">CcxtBroker</span><span class="p">(</span><span class="s2">"binance"</span><span class="p">,</span> <span class="n">api_key</span><span class="o">=...</span><span class="p">,</span> <span class="n">secret</span><span class="o">=...</span><span class="p">,</span> <span class="n">cancel_all</span><span class="o">=</span><span class="s2">"account"</span><span class="p">)</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="k">class</span><span class="w"> </span><span class="nc">Quoter</span><span class="p">(</span><span class="n">lrvx</span><span class="o">.</span><span class="n">Strategy</span><span class="p">):</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">on_start</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>        <span class="bp">self</span><span class="o">.</span><span class="n">cancel_all_orders</span><span class="p">()</span>
+</span></code></pre></div>
+<p>With <code>cancel_all="account"</code> every <code>cancel_all_orders()</code> cancels all open orders of the symbol on the
+account, whoever has placed them: limit orders, stops, take-profits and trailing orders, also those
+that protect a position opened by hand. An order that the strategy sends after the call stays. Where
+the exchange keeps stops apart, the broker asks for each of its lists, up to five on OKX. An order
+that is not cancelled is named in <code>on_error</code>, and so is a list that the exchange has not shown.</p>
+<h2 id="streams">Streams<a class="headerlink" href="#streams" title="Permanent link">&para;</a></h2>
+<p>Pass any subset of <code>("trades", "book", "bbo", "orders")</code> to <code>run(streams=...)</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Stream</th>
+<th>ccxt method</th>
+<th>lrvx target</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>trades</code></td>
+<td><code>watch_trades(sym)</code></td>
+<td><code>runner.on_trade(sym_id, price, qty, is_buy, ts_ns)</code></td>
+</tr>
+<tr>
+<td><code>book</code></td>
+<td><code>watch_order_book(sym)</code></td>
+<td><code>runner.on_book_snapshot(sym_id, bids/asks)</code></td>
+</tr>
+<tr>
+<td><code>bbo</code></td>
+<td><code>watch_bids_asks(sym)</code></td>
+<td><code>runner.on_book_top(sym_id, bid, ask)</code></td>
+</tr>
+<tr>
+<td><code>orders</code></td>
+<td><code>watch_orders(...)</code></td>
+<td><code>runner.on_order_event(...)</code>: the strategy's <code>on_fill</code> / <code>on_order_update</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>orders</code> need not be named. Before the broker places or modifies an order it opens the stream that
+hears of that order, unless it is running, whatever <code>streams</code> says: without it a resting order is
+never reported filled and never leaves the broker's maps. Naming <code>orders</code> opens the streams of all
+registered symbols at the start. A broker that only watches market data opens none, so it runs
+without credentials.</p>
+<p>Some exchanges, Hyperliquid and Bitget among them, send the last trades again each time the
+connection is made. The strategy gets each trade once. A trade made while the connection was down
+arrives after it is back, with the time the exchange gives it. On some exchanges, among them
+<code>bithumb</code>, <code>bitrue</code>, <code>lbank</code>, <code>mexc</code> and <code>woo</code>, ccxt 4.6 has no id of the exchange for a trade.
+Such trades cannot be told apart and are all passed on, repeated or not.</p>
+<p>Trades made before <code>run()</code> was called are left out of the first answer of each symbol, by the time
+the exchange gives them and the local clock. So the first trade a strategy gets is one made while it
+ran. Two exceptions: a trade without a time is passed on, and so is an old one without an id if the
+exchange sends it again after a reconnect.</p>
+<p>How many streams that takes depends on the exchange:</p>
+<table>
+<thead>
+<tr>
+<th>Exchange</th>
+<th>Streams of orders</th>
+<th>ccxt call</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>aster</code>, <code>binance</code>, <code>binancecoinm</code>, <code>binanceus</code>, <code>binanceusdm</code>, <code>bingx</code>, <code>bitget</code>, <code>bitstamp</code>, <code>bitvavo</code>, <code>cex</code>, <code>coinbaseexchange</code>, <code>kucoin</code>, <code>kucoinfutures</code>, <code>mexc</code>, <code>phemex</code>, <code>weex</code>, <code>whitebit</code></td>
+<td>one per symbol</td>
+<td><code>watch_orders(sym)</code></td>
+</tr>
+<tr>
+<td><code>gate</code>, <code>gateeu</code>, <code>htx</code></td>
+<td>one per market type: spot, linear swaps, inverse swaps, ...</td>
+<td><code>watch_orders(None, None, None, {"type": ..., "subType": ...})</code></td>
+</tr>
+<tr>
+<td><code>hitbtc</code>, <code>xt</code></td>
+<td>one for spot, one for all contracts</td>
+<td><code>watch_orders(None, None, None, {"type": ...})</code></td>
+</tr>
+<tr>
+<td><code>bitget</code> with a unified account (<code>options["uta"]</code>)</td>
+<td>one for the account</td>
+<td><code>watch_orders(None, None, None, {"type": "spot"})</code></td>
+</tr>
+<tr>
+<td>any other</td>
+<td>one for the account</td>
+<td><code>watch_orders()</code></td>
+</tr>
+</tbody>
+</table>
+<p>Before the first stop, take-profit or trailing order the broker opens one stream more on the exchanges
+that tell of such orders apart: <code>blofin</code>, <code>gate</code>, <code>gateeu</code>, <code>kucoin</code>, <code>kucoinfutures</code>, <code>modetrade</code>,
+<code>myokx</code>, <code>okx</code>, <code>okxus</code>, <code>woo</code>, <code>woofipro</code>, and <code>bitget</code> on contracts without a unified account. The
+call is the one of the table with <code>{"trigger": True}</code> added. The broker takes only its own orders from
+that stream. On <code>bitget</code> and <code>blofin</code> it opens together with the stream of ordinary orders, because
+nothing else there tells of a stop that has triggered. If a stop may be the first order that your
+strategy sends, name <code>"orders"</code> in <code>streams</code>, so that both are open before it.</p>
+<p>Each stream is retried on its own: when one fails the others keep running. <code>on_error</code> hears of any of
+them as <code>"orders"</code>.</p>
+<p>On <code>bitrue</code> and <code>poloniex</code> ccxt places orders on contracts, but its private stream has spot orders
+only, so the fills of a resting contract order do not reach the strategy there.</p>
+<p>Gate's private streams of contracts need the account's user id, ccxt's <code>uid</code>, and <code>CcxtBroker</code> has no
+argument for it. Without it ccxt raises <code>ArgumentsRequired</code> at every attempt to subscribe. Pass an
+exchange that has it:
+<code>CcxtBroker("gate", exchange=ccxt.pro.gate({"apiKey": key, "secret": secret, "uid": uid}))</code>. The
+broker's own <code>api_key</code>, <code>secret</code>, <code>password</code> and <code>sandbox</code> are not applied to such an exchange.</p>
+<h2 id="order-updates-and-fills">Order updates and fills<a class="headerlink" href="#order-updates-and-fills" title="Permanent link">&para;</a></h2>
+<p>Order updates reach the strategy through the callbacks a backtest and paper mode use, with the same
+arguments, so one strategy class runs in all three:</p>
+<table>
+<thead>
+<tr>
+<th>The exchange reports</th>
+<th>Event <code>status</code></th>
+<th>Callback</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>open</code>, the first time the order is seen</td>
+<td><code>ACCEPTED</code></td>
+<td><code>on_order_update(ctx, event)</code></td>
+</tr>
+<tr>
+<td><code>filled</code> grew and the order still works</td>
+<td><code>PARTIALLY_FILLED</code></td>
+<td><code>on_fill(ctx, event)</code></td>
+</tr>
+<tr>
+<td><code>filled</code> grew and the order is <code>closed</code> or has nothing remaining</td>
+<td><code>FILLED</code></td>
+<td><code>on_fill(ctx, event)</code></td>
+</tr>
+<tr>
+<td>a stop, take-profit or trailing order has triggered</td>
+<td><code>TRIGGERED</code></td>
+<td><code>on_order_update(ctx, event)</code></td>
+</tr>
+<tr>
+<td><code>canceled</code>, <code>expired</code>, <code>rejected</code></td>
+<td><code>CANCELED</code>, <code>EXPIRED</code>, <code>REJECTED</code></td>
+<td><code>on_order_update(ctx, event)</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>event</code> is a <code>lrvx.OrderEventData</code>. <code>event.order_id</code> is the id the emit returned, <code>event.side</code> and
+<code>event.order_type</code> are the order's. A fill reaches <code>on_fill</code> and only <code>on_fill</code>, and <code>ctx.position</code>
+inside it already counts the fill. ccxt reports an order's running totals; <code>event.fill_qty</code> is the
+quantity of this fill alone (how much <code>filled</code> grew since the order was last reported) and
+<code>event.fill_price</code> its price, worked back from the change in <code>average</code>. The answer to a placement,
+the answer to a cancel and the stream may all report the same state of an order: only what is new
+produces an event. An order the broker did not place carries <code>order_id</code> 0 and goes to every strategy
+subscribed to its symbol; each of the broker's own goes to the strategy that emitted it. The stream
+can be faster than the answer that names a new order. An update for an order the broker does not
+know yet waits for the placements and modifies of its symbol that are under way, and then reaches the
+strategy with the right <code>order_id</code>. It does not wait for a placement when its <code>clientOrderId</code> shows
+that it is another order. While a modify is under way the end of its order waits too, since
+the edit itself may have ended it. A fill that leaves the order open reaches the strategy at once.</p>
+<p>The broker used to call <code>strategy.on_order_update(ccxt_sym, status, filled, avg)</code>. That is not the
+signature <code>lrvx.Strategy</code> declares, so a strategy that did not override the method raised
+<code>TypeError</code> on every update, and a fill never reached <code>on_fill</code>.</p>
+<p><strong>Compatibility.</strong> A strategy whose <code>on_order_update</code> takes four arguments, the old form, still
+receives exactly that call (<code>ccxt_sym</code>, ccxt's <code>status</code>, cumulative <code>filled</code>, <code>average</code>) for every
+update on the orders stream and every answer to a question about an order (see below), and
+<code>add_strategy</code> warns with a <code>DeprecationWarning</code>. Its <code>on_order_update</code> is not called with
+<code>(ctx, event)</code>; its <code>on_fill</code> is called like any other strategy's. Move to the two-argument form to
+receive <code>ACCEPTED</code> / <code>TRIGGERED</code> / <code>CANCELED</code> / <code>EXPIRED</code> / <code>REJECTED</code> as events.</p>
+<p>The broker keeps, for every order it placed that is still open, the exchange's
+order id and what was placed, so that a later <code>cancel_order</code> or <code>modify_order</code>
+can name it to the exchange. An order leaves those maps when the strategy
+cancels it (a <code>cancel_all_orders</code> drops the orders whose cancel the exchange accepted and calls
+<code>Runner.order_closed</code> for each; one whose cancel failed stays tracked and the failure goes to
+<code>on_error</code>), when <code>orders</code> reports a terminal status for it (<code>closed</code>,
+<code>canceled</code>, <code>expired</code>, <code>rejected</code>), and at once when the exchange's answer to
+the placement already carries a terminal status, as a market order's usually
+does. <code>Runner.order_closed</code> is called for it at the same moment. A
+<code>cancel_order</code> or <code>modify_order</code> for an order that has left is not sent; it is
+reported through <code>on_error</code>.</p>
+<p>When a stream of orders has opened, for the first time or again after a failure, the broker calls
+<code>fetch_order(id, symbol)</code> once for each of those orders that belongs to the stream and treats the
+answer like an update of the stream, so a fill or a cancel that happened before it was open still
+reaches the strategy. It also asks about replaced and cancelled orders whose end the stream has not
+reported (the latest 100 of the stream), and, when a placement or a modify was still waiting for its answer, about
+the order that the answer names. It does so <code>orders_check_delay</code> seconds (5 by default) after it
+subscribes, to give the connection time to open and sign in, or with the first update if that comes
+sooner. Raise the delay if your connection takes longer, because a fill between the check and that
+moment is missed.</p>
+<p>Until a stream has been checked, the broker also asks about an order as soon as the exchange has
+answered its placement, modify or cancel, unless the answer says that the order has ended. So a
+market order filled at once is reported without waiting for the check, even when the answer carries
+only an id. The exchange may not show a new order that soon, so <code>OrderNotFound</code> is not reported then; the
+check asks again.</p>
+<p>The stream does not wait for these answers, and at most 5 questions are under way at a time. An order
+that cannot be fetched is reported through <code>on_error</code> and does not hold up the others. On an exchange
+without <code>fetch_order</code> nothing is asked, and the broker logs one warning.</p>
+<p>When a placement is refused by the exchange (<code>ccxt.ExchangeError</code> and its
+subclasses, such as <code>InsufficientFunds</code> or <code>InvalidOrder</code>) or by the broker
+before sending (bad quantity, bad price, unsupported order type), <code>on_error</code> is
+called, the strategy receives <code>REJECTED</code> in <code>on_order_update</code> with the error
+text as <code>reject_reason</code>, and <code>Runner.order_closed</code> is called for the order.
+This applies to placements only: a failed cancel or modify calls <code>on_error</code> and
+is not reported as the end of the order.</p>
+<p>An order that a pre-trade gate of the runner refuses (<code>RiskManager</code>, <code>KillSwitch</code>,
+<code>OrderValidator</code>) is not sent. The strategy receives <code>REJECTED</code> in <code>on_order_update</code> with
+the name of the gate in <code>event.reject_reason</code>, such as <code>risk_manager</code>, after the callback
+that sent the order has returned. <code>on_error</code> is not called.</p>
+<p>The exchange also refuses to cancel an order that is over: one that has just been
+filled, for example, while the update that told of the fill was lost with the
+connection. So when the exchange refuses a cancel, the broker asks <code>fetch_order</code>
+once where the order is. If it has been filled or cancelled, the strategy
+receives that in <code>on_order_update</code> and its position is right again; <code>on_error</code> is
+called with the refusal all the same. Every refusal counts (<code>ccxt.ExchangeError</code>
+and its subclasses), because exchanges name this case differently: <code>OrderNotFound</code>
+on <code>okx</code>, <code>InvalidOrder</code> or a plain <code>ExchangeError</code> on <code>gate</code>. <code>cancel_all_orders</code>
+sends all of its cancels before it asks. After a refused modify the broker asks
+only if the error is <code>OrderNotFound</code>. It does not ask after a <code>ccxt.NetworkError</code>.</p>
+<p>When a placement fails with an unknown outcome, the order may be live on the
+exchange: the connection dropped or timed out (<code>ccxt.NetworkError</code>), or the
+answer came without an order id. The broker does not send the order again. It
+reports the error through <code>on_error</code> and looks for the order, on the orders stream
+and in the exchange's lists of open and finished orders of the symbol. It asks for
+the lists 1, 3, 7, 15 and 30 seconds after the failure; <code>placement_search_delays</code>
+sets the pauses between the requests. The first request that fails is reported
+through <code>on_error</code>, and the next one goes out at its time. Meanwhile the strategy
+can cancel the order: <code>cancel_order</code> and <code>cancel_all_orders</code> are remembered and
+sent once the order is found. <code>modify_order</code> goes to <code>on_error</code>. The search ends
+in one of three ways:</p>
+<ul>
+<li>The order is found. The strategy hears <code>ACCEPTED</code> and the fills with the id
+  that the emit returned, as if the exchange had answered the placement.</li>
+<li>The exchange has shown both its open and its finished orders, and the order is
+  not there. The strategy hears <code>REJECTED</code>, with the first error in
+  <code>reject_reason</code>, and <code>Runner.order_closed</code> is called.</li>
+<li>The exchange cannot list its finished orders, the last request for the lists
+  failed or did not show all the orders since the placement, or several orders
+  look like this one, among them those that the lists have shown and no longer
+  do. <code>on_error</code> says that the outcome is still unknown and that the position may
+  differ from the account's, and names the orders that may be it. No <code>REJECTED</code>
+  is sent. If a cancel was remembered, <code>on_error</code> says that it was not sent.
+  Check the account.</li>
+</ul>
+<p>The search ends with the broker as well: when the broker stops before the order is
+found, <code>on_error</code> says that the order may be live.</p>
+<p>Some exchanges list a stop loss and a take-profit apart from other conditional
+orders, and ccxt does not say so. Where the broker does not know the lists of the
+exchange, the search for a stop or a take-profit that is not found ends the third
+way.</p>
+<p>The broker recognises its order by the <code>clientOrderId</code> that it sends with every
+placement on these exchanges:</p>
+<table>
+<thead>
+<tr>
+<th>Exchange</th>
+<th><code>clientOrderId</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>binance</code>, <code>binancecoinm</code>, <code>binanceus</code>, <code>binanceusdm</code>, <code>bitget</code>, <code>bybit</code>, <code>bybiteu</code>, <code>bybitid</code>, <code>coinbase</code>, <code>kraken</code>, <code>krakenfutures</code>, <code>kucoin</code>, <code>kucoinfutures</code>, <code>phemex</code>, <code>whitebit</code></td>
+<td><code>lx</code> and 16 hex digits</td>
+</tr>
+<tr>
+<td><code>okx</code>, <code>okxus</code>, <code>myokx</code></td>
+<td>the same, except on stops, take-profits and trailing orders</td>
+</tr>
+<tr>
+<td><code>gate</code>, <code>gateeu</code></td>
+<td><code>t-lx</code> and 16 hex digits, except on stops, take-profits and trailing orders</td>
+</tr>
+<tr>
+<td><code>htx</code></td>
+<td><code>lx</code> and 16 hex digits, on spot only</td>
+</tr>
+<tr>
+<td><code>hyperliquid</code></td>
+<td><code>0x</code> and 32 hex digits</td>
+</tr>
+</tbody>
+</table>
+<p>An update that names the order this way reaches the strategy with the right
+<code>order_id</code> even after the search has ended, also after <code>REJECTED</code>. The orders
+streams of Kraken and Kraken Futures leave the id out, so there only the lists
+tell the broker about its order.</p>
+<p>Elsewhere the broker takes the order that has the symbol, side and quantity of the
+placement, the price of a limit order and the trigger price of a stop or a
+take-profit, was created no earlier than 10 seconds before it was sent, and is not
+one the broker knows. An equal order that you place by hand at that moment can be
+taken for the lost one. An order that differs only in its kind, say a limit order
+where a market order or a stop was lost, is not taken, but it may still be the lost
+one under another name, so the search ends the third way. The search for a trailing
+order that the exchange has ends so too: ccxt does not say how far an order trails.
+While the search runs, updates for orders that may be the lost one wait for it. To
+use an id of your own, return <code>clientOrderId</code> from
+<a href="#subclassing-per-exchange"><code>order_params</code></a>.</p>
+<p>A modify that fails can still end the order where the edit is a cancel and a new
+order. If the cancel worked and the new order was refused, nothing is left on the
+exchange and the strategy hears <code>CANCELED</code>. If both worked and only the answer
+was lost (a timeout), the strategy hears <code>CANCELED</code> as well, but the new order is
+live. The broker does not know that it is yours: its events carry <code>order_id</code> 0,
+and neither <code>cancel_order</code> nor <code>cancel_all_orders</code> reaches it. After a modify that
+timed out, check the open orders on the exchange.</p>
+<p>An exchange may report a fill after it has answered a cancel. The strategy then
+receives it in <code>on_fill</code> as <code>PARTIALLY_FILLED</code> after <code>CANCELED</code>, and the
+position includes it.</p>
+<h3 id="stops-take-profits-and-trailing-orders">Stops, take-profits and trailing orders<a class="headerlink" href="#stops-take-profits-and-trailing-orders" title="Permanent link">&para;</a></h3>
+<p>On most exchanges a stop that triggers places an ordinary order with an id of its own, and that is
+the order that fills. The strategy sees one order all along, with the id that <code>stop_market(...)</code>
+returned:</p>
+<ol>
+<li><code>ACCEPTED</code> when the exchange has taken the stop;</li>
+<li><code>TRIGGERED</code> when it has triggered. This is not the end of the order, and the position has not
+   changed yet;</li>
+<li><code>PARTIALLY_FILLED</code> and <code>FILLED</code> in <code>on_fill</code> with the price of the ordinary order, or <code>CANCELED</code>,
+   <code>EXPIRED</code> or <code>REJECTED</code> when that order ended without a fill, or could not be placed.</li>
+</ol>
+<p><code>cancel_order</code> and <code>cancel_all_orders</code> cancel the stop before it has triggered, and the ordinary order
+after. A cancel that comes before the id of the ordinary order is known is remembered and sent once it
+is. If the exchange answers that there is no such stop, the broker asks whether it has triggered, and
+cancels what it has placed. An answer that does not confirm the cancel goes to <code>on_error</code>, and the
+order stays tracked.</p>
+<p>How the broker learns which ordinary order a stop has placed depends on the exchange:</p>
+<table>
+<thead>
+<tr>
+<th>Exchange</th>
+<th>The ordinary order is known by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>binance</code>, <code>binancecoinm</code>, <code>binanceusdm</code> on contracts, <code>gate</code>, <code>gateeu</code>, <code>myokx</code>, <code>okx</code>, <code>okxus</code>, <code>modetrade</code>, <code>woo</code>, <code>woofipro</code></td>
+<td>the id that the exchange names</td>
+</tr>
+<tr>
+<td><code>bybit</code>, <code>bybiteu</code>, <code>bybitid</code>, <code>kucoinfutures</code>, <code>kucoin</code> on contracts</td>
+<td>the id of the stop, which it keeps</td>
+</tr>
+<tr>
+<td><code>kucoin</code> on spot, whose documentation does not say whether the id stays</td>
+<td>the id of the stop, or else as in the next row</td>
+</tr>
+<tr>
+<td><code>bitget</code>, <code>blofin</code>, <code>deepcoin</code>, <code>htx</code>, <code>mexc</code>, <code>weex</code>, <code>xt</code> and others</td>
+<td>the <code>clientOrderId</code> if it is that of the stop, or else the symbol, side, quantity and limit price</td>
+</tr>
+</tbody>
+</table>
+<p>In the last row an order counts as the one a stop has placed only if that stop has triggered and no
+other pair of a stop and an order fits by then. A stop-market places a market order, so a limit order is
+never taken for that one, and the order of a stop-limit has its limit price. When two equal stops
+trigger together, the broker cannot tell their orders apart: <code>on_error</code> names them, their fills carry
+<code>order_id</code> 0, and the position of the strategy may differ from the account's. Give the stops of one
+symbol different quantities there. An equal order that you place by hand at that moment may be taken for
+the one of the stop. If the exchange names the right one later, the broker goes on with that, and
+<code>on_error</code> says so when it has already reported a fill or the end of the wrong one.</p>
+<p>While a stop is open, an order the broker does not know, like the one the stop would place, waits until
+the exchange has said whether the stop has triggered: the broker calls <code>fetch_order</code> for the stop at
+once. If the stop is still open by the answer, and the exchange is one that does not name the order a
+stop has placed (<code>htx</code>, <code>xt</code>, <code>kucoin</code> on spot), the broker asks once more <code>orders_check_delay</code> seconds
+later, since the answer may be older than the update. Where <code>fetch_order</code> finds no open stop (<code>bitget</code>,
+<code>blofin</code>, <code>deepcoin</code>, <code>derive</code>, <code>dydx</code>, <code>exmo</code>, <code>mexc</code>, <code>nado</code>, <code>pacifica</code>, <code>weex</code>, and any exchange
+without <code>fetch_order</code>), such an order waits <code>orders_check_delay</code> seconds for word on the stream. There a
+stop that triggers while the stream is down is not heard of either: it stays <code>ACCEPTED</code>, and its fill may
+reach the strategy with <code>order_id</code> 0. Check the account after an outage.</p>
+<p>If the order that a stop has placed is not found 30 seconds after <code>TRIGGERED</code>, <code>on_error</code> says so
+once. The stop stays tracked.</p>
+<p><code>trades</code> and <code>book</code> yield a snapshot per call. <code>bbo</code> yields a touch-only
+frame: it lands in the strategy's touch fields without replacing the depth
+book <code>book</code> maintains, so the touch stays fresh between (often throttled)
+depth updates.</p>
+<p>Book depth is a keyword on <code>run()</code>, not on the constructor: <code>run(book_depth=N)</code>. It defaults to <code>None</code>, which means no <code>limit</code> is passed to <code>watch_order_book</code> and ccxt picks the venue's default channel. The one exception is a built-in per-exchange override — <code>_BOOK_DEPTH_OVERRIDE = {"bitget": 15}</code>, because ccxt.pro's default <code>books50</code> channel for Bitget USDT-FUTURES is rejected by the venue with error 30016.</p>
+<h2 id="order-routing">Order routing<a class="headerlink" href="#order-routing" title="Permanent link">&para;</a></h2>
+<p>When a strategy emits a signal (via <code>self.market_buy(...)</code> etc.), the broker's signal callback maps it to ccxt:</p>
+<table>
+<thead>
+<tr>
+<th><code>Signal.order_type</code></th>
+<th>ccxt call</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MARKET</code></td>
+<td><code>create_market_&lt;side&gt;_order(sym, qty)</code>; where the exchange needs a price or a sum of money, <code>create_order(sym, "market", side, qty, price)</code>, see <a href="#market-orders-that-need-a-price">below</a></td>
+</tr>
+<tr>
+<td><code>LIMIT</code></td>
+<td><code>create_limit_&lt;side&gt;_order(sym, qty, price)</code></td>
+</tr>
+<tr>
+<td><code>STOP_MARKET</code>, <code>STOP_LIMIT</code>, <code>TP_MARKET</code>, <code>TP_LIMIT</code></td>
+<td><code>create_order(...)</code> with the type and the <code>params</code> that the exchange needs, see <a href="#stops-on-each-exchange">below</a></td>
+</tr>
+<tr>
+<td><code>TRAILING_STOP</code> with <code>trailing_bps &gt; 0</code> (<code>trailing_stop_percent</code>)</td>
+<td><code>create_order(sym, "market", side, qty, None, {"trailingPercent": bps/100})</code></td>
+</tr>
+<tr>
+<td><code>TRAILING_STOP</code> with <code>trailing_offset &gt; 0</code> (<code>trailing_stop</code>)</td>
+<td><code>create_order(sym, "market", side, qty, None, {"trailingAmount": offset})</code></td>
+</tr>
+<tr>
+<td><code>CLOSE_POSITION</code></td>
+<td><code>create_order(sym, "market", side, qty, None, {"reduceOnly": True})</code></td>
+</tr>
+<tr>
+<td><code>CANCEL</code></td>
+<td><code>cancel_order(ccxt_id, ccxt_sym)</code> using the id and symbol tracked from the original signal</td>
+</tr>
+<tr>
+<td><code>CANCEL</code> of a stop, take-profit or trailing order that has not triggered</td>
+<td>the same with <code>{"trigger": True}</code> or <code>{"trailing": True}</code>, on the exchanges that keep such orders apart</td>
+</tr>
+<tr>
+<td><code>CANCEL_ALL</code></td>
+<td><code>cancel_order</code> for every tracked id on the symbol, and with <code>cancel_all="account"</code> for every other open order of it, see <a href="#orders-that-were-open-before-the-start">below</a></td>
+</tr>
+<tr>
+<td><code>MODIFY</code></td>
+<td><code>edit_order(ccxt_id, ccxt_sym, type, side, new_qty, new_price)</code> with the symbol, side and type the order was placed with</td>
+</tr>
+</tbody>
+</table>
+<p>What the strategy asked of the order goes into the <code>params</code> of the same call:</p>
+<table>
+<thead>
+<tr>
+<th>Asked for</th>
+<th><code>params</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>close_position()</code></td>
+<td><code>{"reduceOnly": True}</code>, left out on a spot market</td>
+</tr>
+<tr>
+<td><code>limit_buy(..., tif="ioc")</code>, <code>limit_sell(..., tif="ioc")</code></td>
+<td><code>{"timeInForce": "IOC"}</code></td>
+</tr>
+<tr>
+<td><code>limit_buy(..., tif="fok")</code>, <code>limit_sell(..., tif="fok")</code></td>
+<td><code>{"timeInForce": "FOK"}</code></td>
+</tr>
+<tr>
+<td><code>limit_buy(..., tif="post_only")</code>, <code>limit_sell(..., tif="post_only")</code></td>
+<td><code>{"postOnly": True}</code></td>
+</tr>
+</tbody>
+</table>
+<p>On the exchanges listed <a href="#order-updates-and-fills">above</a> every placement also carries a <code>clientOrderId</code>.</p>
+<p>A reduce-only order can shrink a position and never opens one the other way, so <code>close_position()</code> is safe to send while a stop on the same position may be filling. Spot exchanges refuse the parameter, and there the account cannot sell more than it holds. On a margin market where borrowing can turn a sale into a short, add the parameter your exchange uses in <code>order_params</code> (see <a href="#subclassing-per-exchange">below</a>). An exchange refuses a post-only order that would trade at once: the strategy hears <code>REJECTED</code>, or <code>CANCELED</code> when the exchange accepts the order first.</p>
+<p>A <code>CANCEL</code> or <code>MODIFY</code> signal names an order id and nothing else, so the broker keeps the symbol, side and ccxt type of every order it places and sends those. The new price of a modify is the limit price; for a stop-market or take-profit-market, which has none, it is the trigger. A stop-limit or take-profit-limit keeps its trigger. One that has triggered is modified as the limit order it has placed. A stop that has not triggered can be modified on <a href="../ccxt-stops/#which-exchange-takes-what">some exchanges</a>, and a trailing order on none: <code>on_error</code> is called and the order stays as it was. Cancel it and place a new one there. When the exchange answers an edit with a new order id, later cancels and modifies use it. An order stays post-only and reduce-only when it is modified: on exchanges where an edit sends the whole order again, the broker repeats the flags; on those that amend the order in place it leaves them out, since the order keeps them. Where ccxt edits by a cancel and a new order, the new one goes out with everything <code>order_params</code> returns for the new price and size. The strategy keeps the same order id and hears nothing of the cancel. The edit that ccxt has for Bitget spot, Bitstamp and Foxbit replaces the order and has no field for post-only: there, cancel the order and place a new one; the broker logs a warning if you modify it. On Nado an edit of a partly filled order places nothing: the documentation of the exchange says that the new order is not placed when the old one was partly filled. <code>on_error</code> is called then, and the strategy hears <code>CANCELED</code>. A modify for an id the broker did not place, for one already cancelled, or for one whose placement has no answer yet, goes to <code>on_error</code>.</p>
+<p>The broker sends one modify of an order at a time. If you call <code>modify_order</code> while an earlier modify or cancel of the same order has no answer yet, the new one waits for that answer. If several wait, only the last one is sent, so the order ends up at the price you asked for last. <code>cancel_order</code> never waits. It goes out at once, drops a modify that waits, and also cancels the order that a running modify puts in the place of the old one.</p>
+<p><code>new_qty</code> of <code>modify_order</code> is the quantity left to work. If 0.4 of 1.0 is filled, <code>modify_order(id, price, 1.0)</code> leaves 1.0 to fill, 1.4 in all. Some exchanges count the filled part in the size of an order. By their documentation these are Binance futures, BitMEX, Bitvavo, BloFin, Bybit, Coinbase Advanced, CoinEx, Delta, Deribit, Gate, Kraken spot, Lighter and OKX. There the broker sends the filled quantity plus <code>new_qty</code>. On other exchanges it sends <code>new_qty</code> as it is.</p>
+<h3 id="market-orders-that-need-a-price">Market orders that need a price<a class="headerlink" href="#market-orders-that-need-a-price" title="Permanent link">&para;</a></h3>
+<p><code>market_buy(0.01)</code> buys 0.01 BTC, and most exchanges take that number. Some spot exchanges do not: they take the sum of money to spend. The broker sends them what 0.01 BTC costs at this moment. At 50,000 USDT that is 500 USDT. If the order is then filled at 50,050, it buys 0.00999 BTC, so the size can differ a little from the one you asked for. <code>on_fill</code> and the position have what was bought.</p>
+<table>
+<thead>
+<tr>
+<th>Exchange</th>
+<th>Which market orders</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Bithumb, BitoPro, BitTrade, Coinbase, Coincheck, Gate, HTX, LBank, Luno, Poloniex, Toobit, Upbit, XT</td>
+<td>buys on a spot market</td>
+</tr>
+<tr>
+<td>Bitget</td>
+<td>buys on a spot market, on a unified account too</td>
+</tr>
+<tr>
+<td>Bybit</td>
+<td>buys on a spot market, unless the account is a unified one: that one takes coins</td>
+</tr>
+<tr>
+<td>Hyperliquid</td>
+<td>all. It has no market orders, and ccxt sends a limit order 5% beyond the price, which is filled at once or cancelled</td>
+</tr>
+<tr>
+<td>Mudrex</td>
+<td>all, on contracts. It fills them at the price of the market and ignores the one in the request</td>
+</tr>
+</tbody>
+</table>
+<p>The price is the best ask for a buy and the best bid for a sale, from the book or the ticker that the broker streams, or else that of the last trade. If none of them is from the last 5 seconds, the broker calls <code>fetch_ticker</code> once. The order waits for the answer; other orders and cancels do not. If you cancel the order meanwhile, it is not sent, and the strategy hears <code>CANCELED</code>. If there is no price, nothing is sent, and the strategy hears <code>REJECTED</code> with the reason.</p>
+<p>You can give the sum yourself: return it from <a href="#subclassing-per-exchange"><code>order_params</code></a> as <code>cost</code>, or return <code>createMarketBuyOrderRequiresPrice</code> as <code>False</code> there and pass the sum as the quantity. The broker then sends that sum and needs no price. On Bybit with a unified account only <code>cost</code> works.</p>
+<p>The order ends as <code>FILLED</code> when the exchange closes it, or cancels it with a rest that is less than one step of the size costs. If more is left, the strategy hears <code>PARTIALLY_FILLED</code> and then <code>CANCELED</code>. Some exchanges, Upbit and Bithumb among them, tell of the last fill and of the end apart: the strategy hears <code>PARTIALLY_FILLED</code> with the coins, and then <code>FILLED</code> with <code>fill_qty</code> 0. The orders stream of HTX, LBank and XT does not say in coins how much such an order has bought, so the broker asks with <code>fetch_order</code> and the fill comes with the answer.</p>
+<p>ccxt has no orders stream for BitoPro, BitTrade, Coincheck and Luno. The strategy does not hear of fills there while it runs, of these orders or any other.</p>
+<p>Apex, Derive, Extended and Lighter want the worst price you accept for a market order. The broker does not choose it: the order is <code>REJECTED</code>. Use a limit order with <code>tif="ioc"</code> there.</p>
+<p>Do the same for a market buy of a Bitrue contract and for any market buy on Interactive Brokers: it is <code>REJECTED</code> too. ccxt wants a sum of money for them. It does not say what the sum of a Bitrue contract is counted in, or which instruments Interactive Brokers sells by a sum, so the broker does not guess. Market sales work on both.</p>
+<h3 id="stops-on-each-exchange">Stops on each exchange<a class="headerlink" href="#stops-on-each-exchange" title="Permanent link">&para;</a></h3>
+<p>A stop is a different request on each exchange, and ccxt does not hide that: the trigger is <code>triggerPrice</code> on one, <code>stopLossPrice</code> or <code>takeProfitPrice</code> on another, and on a third ccxt drops it and sends an order that is filled at once. The broker knows the request for about sixty exchanges. A stop on Binance spot, for example, goes out as <code>create_order(sym, "market", side, qty, None, {"stopLossPrice": trigger})</code>. Where it knows of none that is right, it sends nothing, <code>on_error</code> gets the reason and the strategy hears <code>REJECTED</code>. <a href="../ccxt-stops/">Stops and take-profits on each CCXT exchange</a> says which exchange takes what.</p>
+<p><code>order_params</code> still gets and returns the trigger as <code>stopPrice</code>, and the distance of a trailing stop as <code>callbackRate</code> or <code>trailingDelta</code>. The broker writes them the way of the exchange afterwards. If you return the trigger under the exchange's own name (<code>triggerPx</code>, <code>slTriggerPx</code>, ...), the order goes out with your <code>params</code> as they are. Where ccxt is known to make another order of them, the broker <a href="../ccxt-stops/#send-it-your-own-way">refuses it</a>.</p>
+<p>Order types outside the table dispatch to <code>on_error(sym, UnsupportedOrderType(...))</code> and report <code>REJECTED</code> to the strategy. The exchange call is skipped.</p>
+<h2 id="units-of-a-quantity">Units of a quantity<a class="headerlink" href="#units-of-a-quantity" title="Permanent link">&para;</a></h2>
+<p>The broker sends the quantity of a signal as it is, and the exchange decides what one of it is. A backtest counts coins. Many exchanges count the contracts of a futures market, and a contract is often not one coin: on OKX one contract of <code>DOGE/USDT:USDT</code> is 1000 DOGE, so a strategy that buys 100 DOGE in a backtest buys 100,000 DOGE there. Fills and positions come back in the unit that was sent.</p>
+<table>
+<thead>
+<tr>
+<th>Exchange</th>
+<th>Futures market</th>
+<th>1 is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Bitrue, BloFin, Coinbase, Coinbase International, Gate, HashKey, HTX, KuCoin, MEXC, OKX, Phemex, Poloniex, XT</td>
+<td>every</td>
+<td>one contract</td>
+</tr>
+<tr>
+<td>Binance COIN-M, BingX, Kraken Futures</td>
+<td>margined in the coin</td>
+<td>one contract</td>
+</tr>
+<tr>
+<td>Bybit, Deribit</td>
+<td>margined in the coin</td>
+<td>1 USD</td>
+</tr>
+<tr>
+<td>Bybit, Binance USD-M, Bitget</td>
+<td>margined in USDT or USDC</td>
+<td>one coin</td>
+</tr>
+</tbody>
+</table>
+<p><code>run()</code> logs one warning with the symbols of these exchanges on which 1 is not one coin, and what it is there:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>ccxt broker: okx does not count the quantities of these symbols in coins, and the broker sends the numbers of the strategy as they are: market_buy(1) buys 1000 DOGE on DOGE/USDT:USDT, 0.01 BTC on BTC/USDT:USDT. Fills and positions are in the same unit
+</span></code></pre></div>
+<p>On an exchange that is not in the table, and for options, the broker says nothing. Look the unit up in the documentation of the exchange: <code>contractSize</code> of ccxt is the size of the smallest order on some of them.</p>
+<p>Where the exchange counts contracts and the margin is not in the coin, divide the coins by the size of a contract:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="n">contract</span> <span class="o">=</span> <span class="n">broker</span><span class="o">.</span><span class="n">exchange</span><span class="o">.</span><span class="n">market</span><span class="p">(</span><span class="s2">"DOGE/USDT:USDT"</span><span class="p">)[</span><span class="s2">"contractSize"</span><span class="p">]</span>  <span class="c1"># 1000.0</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="bp">self</span><span class="o">.</span><span class="n">market_buy</span><span class="p">(</span><span class="mi">3000</span> <span class="o">/</span> <span class="n">contract</span><span class="p">)</span>                                     <span class="c1"># 3000 DOGE</span>
+</span></code></pre></div>
+<p>See also <a href="../import-multi-exchange-archives/#quantity-units">the units of the archives</a>, if the strategy is to be tested on them.</p>
+<h2 id="position-reconciliation">Position reconciliation<a class="headerlink" href="#position-reconciliation" title="Permanent link">&para;</a></h2>
+<p><code>run(reconcile=True)</code> (default) calls <code>fetch_balance()</code> and <code>fetch_positions()</code> before the strategies start. For each non-zero position on a registered symbol the broker seeds the runner with it (<code>Runner.seed_position</code>), so the strategy reads the position from <code>self.position()</code> in <code>on_start</code> already, and from <code>ctx.position</code> in the callbacks, and later fills add to it. After <code>on_start</code> the broker calls <code>strategy.on_initial_position(ccxt_sym, qty, avg_price)</code>.</p>
+<p>The seed is signed: a position ccxt reports with <code>side: "short"</code> is negative (<code>qty</code> in the callback is the size the exchange reports, as before). A runner keeps a position per strategy and an account's position names none, so the seed goes to the one attached strategy that trades the symbol. With several strategies on the symbol none is seeded and <code>on_error</code> reports it; call <code>broker.runner.seed_position(strategy, symbol, position, avg_entry_price)</code> for the one that holds the position, from <code>on_initial_position</code> or after <code>run()</code> has started the runner.</p>
+<p>Some exchanges leave contracts out of the list of all positions: Binance, BingX, Bitget, Bybit, Gate, HTX, Phemex and XT some of those that are not perpetuals margined in USDT, and Hyperliquid the markets of builders (HIP-3). HashKey has no such list. The broker asks for each of these contracts that a strategy trades, one request per symbol.</p>
+<p>On Bitfinex and WhiteBIT ccxt does not say how large a position is. <code>on_error</code> names the symbol then, and the strategy starts at zero: seed the position in the same way.</p>
+<p><code>fetch_positions</code> is a derivatives concept. Spot exchanges raise <code>NotSupported</code>; the broker swallows it and proceeds with an empty position list.</p>
+<h3 id="coins-on-a-spot-account">Coins on a spot account<a class="headerlink" href="#coins-on-a-spot-account" title="Permanent link">&para;</a></h3>
+<p>The coins of a spot account are in no list of positions, and the broker cannot tell those a strategy has bought from those the account holds for another reason. <code>spot_position</code> says what the strategy starts with in a spot symbol:</p>
+<table>
+<thead>
+<tr>
+<th><code>spot_position</code></th>
+<th>the strategy starts with</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>not given</td>
+<td>0. If the account has coins of the symbol, a warning names them</td>
+</tr>
+<tr>
+<td><code>"balance"</code></td>
+<td>all the coins of the symbol on the account, with those its open orders hold, entered at the last price</td>
+</tr>
+<tr>
+<td><code>"zero"</code></td>
+<td>0, and nothing is said</td>
+</tr>
+</tbody>
+</table>
+<p>With 1 BTC on the account a strategy that buys when its position is 0 buys another one, and the log says at the start:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>ccxt broker: binance has 1 BTC on the account, and the position of the strategy starts at zero in BTC/USDT. To start with what the account has, pass spot_position="balance" to CcxtBroker; to start at zero without this warning, spot_position="zero"
+</span></code></pre></div>
+<p>With <code>"balance"</code> the position is 1.0, and <code>close_position()</code> sells all of it, the coins bought by hand too. It is cut to the step of an order, and what is too little for an order counts as 0. If two symbols of the strategies trade the same coin, <code>BTC/USDT</code> and <code>BTC/EUR</code>, neither is given it, and <code>on_error</code> says so.</p>
+<h3 id="a-fee-in-the-coins-bought">A fee in the coins bought<a class="headerlink" href="#a-fee-in-the-coins-bought" title="Permanent link">&para;</a></h3>
+<p>On a spot market many exchanges take the fee of a purchase out of the coins: of 1 BTC bought the account gets 0.999, and refuses an order that sells 1. The position of the strategy is what it can sell:</p>
+<ul>
+<li><code>self.position()</code> and <code>ctx.position</code> are 0.999 after the purchase, in <code>on_fill</code> already. <code>event.fill_qty</code> is 1.0, what was traded, and the entry price is the price of the trade. <code>self.market_sell(self.position(sym))</code> and <code>self.close_position()</code> sell all of it.</li>
+<li>A fee in USDT, in BNB or in any other currency changes nothing, and neither does a fee of a contract. A rebate in the coin is added.</li>
+<li>What is left of a position that has been sold, and is less than one step of the order size, is 0. The step of a spot symbol is its <code>lot_size</code>; of a contract that is <code>None</code>. So is the position of a strategy that has sold as much as it has bought, when the fee came out of other coins of the account.</li>
+<li>Buy a little more than the least the exchange takes. Of a purchase of exactly the least, 0.999 of it is left, which no order can sell: the exchange refuses <code>close_position()</code>, and the position does not become 0.</li>
+<li>Where the order does not tell its fee, the broker asks for the trades of the order (<code>fetchOrderTrades</code>, or <code>fetchMyTrades</code>). <code>on_fill</code> does not wait for that: it sees 1.0, and the position becomes 0.999 when the answer is there, without a callback. To sell from <code>on_fill</code> on such an exchange, sell less than the position, or wait for a later event.</li>
+<li>Where the trades do not tell it either, the log has a warning, and the position stays at 1.0.</li>
+</ul>
+<p>A backtest charges its fee in the quote currency: the same purchase makes the position 1.0 there. A strategy that compares its position with the size it ordered, as in <code>self.position(sym) == 1.0</code>, works in a backtest and not on such an exchange; compare with a margin, or ask whether there is a position at all.</p>
+<h3 id="a-long-and-a-short-of-one-symbol">A long and a short of one symbol<a class="headerlink" href="#a-long-and-a-short-of-one-symbol" title="Permanent link">&para;</a></h3>
+<p>In the hedge mode of a derivatives account a symbol can have a long and a short position at the same time. A strategy has one position in a symbol, and its orders do not say which of the two they are for, so <code>run()</code> raises <code>RuntimeError</code> if the account has both in a symbol that a strategy trades. Close one of them and turn the hedge mode off. <code>run(reconcile=False)</code> starts all the same, with a position of 0.</p>
+<h2 id="backoff">Backoff<a class="headerlink" href="#backoff" title="Permanent link">&para;</a></h2>
+<p>Stream errors (network drops, exchange 5xx, etc.) are caught and retried with exponential backoff:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="n">broker</span> <span class="o">=</span> <span class="n">CcxtBroker</span><span class="p">(</span>
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>    <span class="s2">"binance"</span><span class="p">,</span>
+</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>    <span class="n">retry_initial_delay</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span>    <span class="c1"># first sleep after a failure</span>
+</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a>    <span class="n">retry_max_delay</span><span class="o">=</span><span class="mf">60.0</span><span class="p">,</span>       <span class="c1"># cap</span>
+</span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>    <span class="n">retry_multiplier</span><span class="o">=</span><span class="mf">2.0</span><span class="p">,</span>       <span class="c1"># delay *= multiplier on each consecutive fail</span>
+</span><span id="__span-9-6"><a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a>    <span class="n">orders_check_delay</span><span class="o">=</span><span class="mf">5.0</span><span class="p">,</span>     <span class="c1"># from subscribing to orders to checking them</span>
+</span><span id="__span-9-7"><a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a>    <span class="n">close_timeout</span><span class="o">=</span><span class="mf">10.0</span><span class="p">,</span>         <span class="c1"># longest wait for answers in close()</span>
+</span><span id="__span-9-8"><a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a>    <span class="n">cancel_all</span><span class="o">=</span><span class="s2">"own"</span><span class="p">,</span>           <span class="c1"># or "account", see "Orders that were open before the start"</span>
+</span><span id="__span-9-9"><a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a>    <span class="c1"># pauses before each request for the orders of a symbol, when a placement</span>
+</span><span id="__span-9-10"><a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a>    <span class="c1"># failed and the order may be live</span>
+</span><span id="__span-9-11"><a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a>    <span class="n">placement_search_delays</span><span class="o">=</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="mf">4.0</span><span class="p">,</span> <span class="mf">8.0</span><span class="p">,</span> <span class="mf">15.0</span><span class="p">),</span>
+</span><span id="__span-9-12"><a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a><span class="p">)</span>
+</span></code></pre></div>
+<p>Delay starts at <code>retry_initial_delay</code>, multiplies on each consecutive failure, caps at <code>retry_max_delay</code>, and resets to the initial value after a successful yield.</p>
+<h2 id="subclassing-per-exchange">Subclassing per exchange<a class="headerlink" href="#subclassing-per-exchange" title="Permanent link">&para;</a></h2>
+<p><code>order_params(ccxt_sym, sig)</code> returns the <code>params</code> of every order the broker places, and of the order that takes the place of a modified one. Override it to add what your exchange needs (Bybit <code>triggerBy</code>, OKX <code>tdMode</code>, etc.):</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">BybitBroker</span><span class="p">(</span><span class="n">CcxtBroker</span><span class="p">):</span>
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">order_params</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ccxt_sym</span><span class="p">,</span> <span class="n">sig</span><span class="p">):</span>
+</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>        <span class="n">params</span> <span class="o">=</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">order_params</span><span class="p">(</span><span class="n">ccxt_sym</span><span class="p">,</span> <span class="n">sig</span><span class="p">)</span>
+</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>        <span class="k">if</span> <span class="n">sig</span><span class="o">.</span><span class="n">order_type</span> <span class="o">==</span> <span class="s2">"stop_market"</span><span class="p">:</span>
+</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a>            <span class="n">params</span><span class="p">[</span><span class="s2">"triggerBy"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"MarkPrice"</span>
+</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a>        <span class="k">return</span> <span class="n">params</span>
+</span></code></pre></div>
+<p>An order gets the broker's <code>clientOrderId</code> unless the returned <code>params</code> already have one, as <code>clientOrderId</code> or under the exchange's own name for it (<code>newClientOrderId</code>, <code>orderLinkId</code>, ...). Return a new one on every call: the order that takes the place of a modified one needs its own. Follow the exchange's rules for its form, or the exchange refuses the order:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">uuid</span>
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>
+</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="k">class</span><span class="w"> </span><span class="nc">NamedOrders</span><span class="p">(</span><span class="n">CcxtBroker</span><span class="p">):</span>
+</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">order_params</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ccxt_sym</span><span class="p">,</span> <span class="n">sig</span><span class="p">):</span>
+</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a>        <span class="n">params</span> <span class="o">=</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">order_params</span><span class="p">(</span><span class="n">ccxt_sym</span><span class="p">,</span> <span class="n">sig</span><span class="p">)</span>
+</span><span id="__span-11-6"><a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a>        <span class="n">params</span><span class="p">[</span><span class="s2">"clientOrderId"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"my"</span> <span class="o">+</span> <span class="n">uuid</span><span class="o">.</span><span class="n">uuid4</span><span class="p">()</span><span class="o">.</span><span class="n">hex</span><span class="p">[:</span><span class="mi">16</span><span class="p">]</span>
+</span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a>        <span class="k">return</span> <span class="n">params</span>
+</span></code></pre></div>
+<p>To change the call itself, override the <code>_place_*</code> method of the order type, take the <code>params</code> from <code>self._params_of(sym, sig)</code>, which adds the <code>clientOrderId</code>, and hand the exchange's answer to <code>self._track_order(sym, sig, res)</code>. The broker learns the exchange's order id there; without it the strategy cannot cancel or modify the order, and the broker logs a warning.</p>
+<h2 id="recording-market-data">Recording market data<a class="headerlink" href="#recording-market-data" title="Permanent link">&para;</a></h2>
+<p><code>broker.set_market_data_recorder(recorder)</code> attaches a <code>MarketDataRecorderHook</code> subclass that sees every trade and book update flowing through the broker. This is the hook <code>lrvx tape record</code> uses, and it is also the fix when a capture's <code>metadata.json</code> comes out with an empty <code>symbols</code> list — attach the recorder before <code>run()</code> so the symbol registrations are captured. It registers the symbols with the recorder's <code>add_symbol</code>, and what that raises is passed on: a directory that already holds another symbol under the same id is refused (<a href="../../errors/E_INPUT_004/"><code>E_INPUT_004</code></a>).</p>
+<h2 id="multi-exchange">Multi-exchange<a class="headerlink" href="#multi-exchange" title="Permanent link">&para;</a></h2>
+<p>Instantiate one broker per exchange. A strategy attached to one broker only sees that exchange's market data; symbol ids are scoped to the broker that registered them.</p>
+<h2 id="runnable-example">Runnable example<a class="headerlink" href="#runnable-example" title="Permanent link">&para;</a></h2>
+<p>A complete script lives at <a href="../../examples/python-ccxt-live/"><code>docs/examples/python_ccxt_live.py</code></a>: SMA(10/30) on <code>BTC/USDT</code> against Binance's public WebSocket. Runs in dry-run mode by default; set <code>LRVX_LIVE=1</code> plus <code>BINANCE_API_KEY</code> / <code>BINANCE_SECRET</code> to actually place sandbox orders.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.tabs.sticky", "navigation.top", "navigation.indexes", "navigation.prune", "search.suggest", "search.highlight", "content.code.copy", "content.code.annotate", "toc.follow"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

@@ -1,0 +1,2741 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="AI-native framework for building trading systems.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.lrvx.dev/contributors/ci-pipeline/">
+      
+      
+        <link rel="prev" href="../doc-gates/">
+      
+      
+        <link rel="next" href="../../spec/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>CI pipeline - lrvx</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Inter";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#ci-pipeline" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="lrvx" class="md-header__button md-logo" aria-label="lrvx" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 3a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2H3v2h1a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2v-2H8v-5a2 2 0 0 0-2-2 2 2 0 0 0 2-2V5h2V3m6 0a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h1v2h-1a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2v-2h2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5h-2V3z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            lrvx
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              CI pipeline
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/lrvx/lrvx" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    lrvx/lrvx
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+    
+      
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../tutorials/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Tutorials
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../bindings/python/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Python
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../how-to/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  How-To Guides
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../venue/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Venue
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../../explanation/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Explanation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../spec/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Specifications
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../reference/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+    
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="lrvx" class="md-nav__button md-logo" aria-label="lrvx" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 3a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2H3v2h1a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2v-2H8v-5a2 2 0 0 0-2-2 2 2 0 0 0 2-2V5h2V3m6 0a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h1v2h-1a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2v-2h2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5h-2V3z"/></svg>
+
+    </a>
+    lrvx
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/lrvx/lrvx" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    lrvx/lrvx
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../tutorials/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorials
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+          
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../bindings/python/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../how-to/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    How-To Guides
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../venue/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Venue
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+    
+    
+      
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../explanation/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Explanation
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Explanation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/bar-types/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Bar Types
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/clock-domains/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Clock Domains
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/disruptor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Disruptor Pattern
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/memory-model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Memory Model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/strategy-state-ownership/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Per-symbol strategy state
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/the-touch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The touch and the book
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/integration-flow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Integration Flow
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/indicators/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Indicators
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/connectors/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connectors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/venue-types/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Venue types
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/per-symbol-scale/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Per-symbol scale
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/order-book-tick-window/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Order book tick window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/onchain-order-lifecycle/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    On-chain order lifecycle
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/liquidity-provision/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Liquidity-provision signals
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/position-valuation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Position valuation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/amm-pricing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AMM pricing in backtests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/market-making-quoter/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Market-making quoter
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/amm-dex-connector/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AMM DEX connector
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    How replay works
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/replay-equivalence-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replay-equivalence gate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/reference-backtest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The reference backtest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/bar-close-ordering/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Bar-close ordering on tied timestamps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/venue-stack-reproducibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Venue-stack reproducibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../build/feature-flags/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Build feature flags
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_27" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6_27" id="__nav_6_27_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_27_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_6_27">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Contributing
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture-overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture for contributors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../extension-hook-pattern/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Extension hook pattern
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../test-gating/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Test gating
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../doc-gates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Documentation gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI pipeline
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#workflow-shape" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Workflow shape
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fast-fail-wiring" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fast-fail wiring
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pull-requests-without-c" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pull requests without C++
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-runs-in-each-gate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What runs in each gate
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="What runs in each gate">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#format-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        format-check
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#verify-docs-current" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        verify-docs-current
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#linux-gcc" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        linux-gcc
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-other-build-jobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The other build jobs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tests-run-in-parallel" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tests run in parallel
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#downloads" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Downloads
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#compiler-caches" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Compiler caches
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#green-does-not-mean-checked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Green does not mean checked
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Green does not mean checked">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-sanitizer-report-inside-a-passing-test" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A sanitizer report inside a passing test
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-docs-sync-chain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The docs sync chain
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-fails-first-debugging-guide" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What fails first (debugging guide)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#adding-a-new-gate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Adding a new gate
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../spec/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Specifications
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../reference/" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#workflow-shape" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Workflow shape
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fast-fail-wiring" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fast-fail wiring
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pull-requests-without-c" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pull requests without C++
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-runs-in-each-gate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What runs in each gate
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="What runs in each gate">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#format-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        format-check
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#verify-docs-current" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        verify-docs-current
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#linux-gcc" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        linux-gcc
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-other-build-jobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The other build jobs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tests-run-in-parallel" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tests run in parallel
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#downloads" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Downloads
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#compiler-caches" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Compiler caches
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#green-does-not-mean-checked" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Green does not mean checked
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Green does not mean checked">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-sanitizer-report-inside-a-passing-test" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A sanitizer report inside a passing test
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-docs-sync-chain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The docs sync chain
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-fails-first-debugging-guide" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What fails first (debugging guide)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#adding-a-new-gate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Adding a new gate
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="ci-pipeline">CI Pipeline<a class="headerlink" href="#ci-pipeline" title="Permanent link">&para;</a></h1>
+<p>Mental model for the CI workflow under <a href="../../.github/workflows/"><code>.github/workflows/</code></a> — what runs in what order, what fails fast, and what to regenerate locally before pushing.</p>
+<h2 id="workflow-shape">Workflow shape<a class="headerlink" href="#workflow-shape" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>Jobs</th>
+<th>Starts</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Quick gates</td>
+<td><code>format-check</code>, <code>verify-docs-current</code></td>
+<td>At once</td>
+</tr>
+<tr>
+<td>Flag combinations (<a href="../../.github/workflows/build-matrix.yml"><code>build-matrix.yml</code></a>)</td>
+<td><code>minimal-core</code>, <code>tests-only</code>, <code>python-only</code>, <code>connectors-bybit-only</code>, <code>production-typical</code></td>
+<td>At once</td>
+</tr>
+<tr>
+<td>The engine and the Python module</td>
+<td><code>linux-gcc</code></td>
+<td>After <code>format-check</code></td>
+</tr>
+<tr>
+<td>Other compilers and configurations</td>
+<td><code>linux-clang</code>, <code>windows-msvc</code>, <code>windows-clang-cl</code>, <code>sanitizers</code> (<code>address</code>, <code>undefined</code>, <code>thread</code>), <code>connectors-build</code>, <code>venue-gate-reachability</code>, <code>venue-optional</code>, <code>venue-lite</code>, <code>venue-lite-standalone</code></td>
+<td>After <code>format-check</code>, and only for <a href="#pull-requests-without-c">a change that can matter to them</a></td>
+</tr>
+</tbody>
+</table>
+<p>macOS and MSVC with link-time optimisation are not in the matrix. <a href="../../.github/workflows/macos.yml"><code>macos.yml</code></a> and <a href="../../.github/workflows/windows-lto.yml"><code>windows-lto.yml</code></a> run them nightly on <code>main</code>, and on a pull request that has the <code>macos</code> or the <code>windows-lto</code> label. See <a href="../../how-to/ci/#nightly-and-on-request">Nightly and on request</a>.</p>
+<h2 id="fast-fail-wiring">Fast-fail wiring<a class="headerlink" href="#fast-fail-wiring" title="Permanent link">&para;</a></h2>
+<p>Three mechanisms keep the pipeline cheap on bad pushes:</p>
+<ol>
+<li><strong><code>needs:</code> dependency.</strong> Every build job in <a href="../../.github/workflows/ci.yml"><code>ci.yml</code></a> declares <code>needs: [format-check]</code>. If the formatting is wrong, they are skipped. <code>verify-docs-current</code> runs beside them: it takes minutes, and the build jobs would wait for it.</li>
+<li><strong><code>concurrency.cancel-in-progress</code>.</strong> A new push to the same branch / PR cancels the in-flight workflow run for that ref. No more "two builds racing on stale code". The weekly run of <code>ci.yml</code> is in a group of its own, so a merge does not cancel it.</li>
+<li><strong><code>push:</code> is filtered to <code>main</code>.</strong> With an unfiltered <code>push:</code> alongside <code>pull_request:</code>, every push to a branch with an open PR ran the whole matrix twice, and three <code>clang-format</code> jobs because <code>build-matrix.yml</code> duplicated <code>ci.yml</code>'s. A branch now gets exactly one run, from <code>pull_request</code>.</li>
+</ol>
+<p>The first two in the workflow:</p>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nt">concurrency</span><span class="p">:</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="nt">group</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ github.workflow }}-${{ github.event_name == 'schedule' &amp;&amp; 'weekly' || github.ref }}</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span><span class="nt">cancel-in-progress</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="nt">jobs</span><span class="p">:</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">  </span><span class="nt">linux-gcc</span><span class="p">:</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">    </span><span class="nt">needs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">format-check</span><span class="p p-Indicator">]</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">    </span><span class="l l-Scalar l-Scalar-Plain">...</span>
+</span></code></pre></div>
+<h2 id="pull-requests-without-c">Pull requests without C++<a class="headerlink" href="#pull-requests-without-c" title="Permanent link">&para;</a></h2>
+<p>A pull request that changes only documentation or <code>.py</code> files does not run the jobs of the last row of the table above, nor the rows of <code>build-matrix.yml</code> without Python. They would compile and test the same C++ as the last run on <code>main</code>. <code>linux-gcc</code>, <code>verify-docs-current</code>, <code>python-only</code> and <code>production-typical</code> run for every pull request, and <code>linux-gcc</code> runs the whole Python suite.</p>
+<p><a href="../../scripts/ci_scope.py"><code>scripts/ci_scope.py</code></a> decides, from the list of changed files:</p>
+<ul>
+<li><strong>One file that can matter is enough</strong> for the full set. Every C++ and CMake file does, wherever it is, the pybind11 headers in <code>python/</code> included, and so does every path that the script does not know.</li>
+<li><strong>Some places look harmless and are not on its list.</strong> The venue's tests and its standalone mirror read <code>docs/venue/</code>, and the jobs themselves run <code>scripts/</code> and <code>.github/</code>.</li>
+<li><strong>A push to <code>main</code> always runs everything</strong>, and so do the scheduled runs.</li>
+</ul>
+<p>A skipped job is grey, and GitHub counts it as passed. <code>sanitizers</code> and the rows of <code>build-matrix.yml</code> are green instead, after a few seconds in which every step was skipped: a matrix job that is skipped as a whole never reports the names that the branch rules wait for. The log of the step "Decide whether the C++ jobs have anything to check" gives the reason.</p>
+<p>Some C++ tests read a page or a data file under <code>docs/</code>, for example <code>test_reference_backtest</code>. That is fine as long as <code>linux-gcc</code> runs the test too. If a build file, or a test that <code>linux-gcc</code> does not run, starts to read something under <code>docs/</code> or <code>python/</code>, add the path to <code>CPP_DIRS</code> in the script.</p>
+<h2 id="what-runs-in-each-gate">What runs in each gate<a class="headerlink" href="#what-runs-in-each-gate" title="Permanent link">&para;</a></h2>
+<h3 id="format-check"><code>format-check</code><a class="headerlink" href="#format-check" title="Permanent link">&para;</a></h3>
+<p><code>./scripts/check-format.sh</code> runs <code>clang-format --dry-run -Werror</code> on every C/C++/header file. Failures show the exact lines that differ from the configured style; fix is <code>clang-format -i &lt;file&gt;</code>. The job also decides <a href="#pull-requests-without-c">which other jobs have anything to check</a>, and tests the wrapper that the workflows install packages with (<code>scripts/test_ci_apt_install.sh</code>).</p>
+<h3 id="verify-docs-current"><code>verify-docs-current</code><a class="headerlink" href="#verify-docs-current" title="Permanent link">&para;</a></h3>
+<p>Checks that need no build, in sequence:</p>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>What it does</th>
+<th>If it fails</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>gen_indicator_docs.py</code></td>
+<td>Indicator reference matches <code>registry.def</code></td>
+<td>Run <code>python3 scripts/gen_indicator_docs.py</code></td>
+</tr>
+<tr>
+<td><code>gen_llms_txt.py --check</code></td>
+<td><code>docs/llms.txt</code> + <code>llms-full.txt</code> match <code>docs/</code></td>
+<td>Run <code>python3 scripts/gen_llms_txt.py</code></td>
+</tr>
+<tr>
+<td><code>pytest scripts/tests</code></td>
+<td>The gates themselves go red on a broken miniature repository</td>
+<td>Fix the gate or the test</td>
+</tr>
+<tr>
+<td><code>check_error_codes.py</code></td>
+<td>Every error code has a doc page; pages aren't stale</td>
+<td>Add the doc page or remove the unused code</td>
+</tr>
+<tr>
+<td><code>check_test_gating.py</code></td>
+<td>Every <code>tests/*.cpp</code> is registered in CMake</td>
+<td>Register the target — see <a href="../test-gating/">test-gating.md</a></td>
+</tr>
+<tr>
+<td><code>check_thread_bodies_contained.py</code></td>
+<td>Every thread is created through <code>lrvx::makeThread</code></td>
+<td>Replace the bare <code>std::thread</code></td>
+</tr>
+<tr>
+<td><code>check_iteration_order.py</code></td>
+<td>Every loop over an unordered container in <code>venue/include</code> says why its order is safe</td>
+<td>Add an <code>// order: ...</code> comment, or sort</td>
+</tr>
+<tr>
+<td><code>check_suite_discovery.py</code></td>
+<td>Every Python test file is reachable by the suite runners, and nobody lists files by hand</td>
+<td>Rename the file to <code>test_*</code>, add cases, or drop the hand-written step</td>
+</tr>
+<tr>
+<td><code>gen_api_index.py --check</code></td>
+<td><code>docs/reference/python/_api_index.md</code> matches <code>.pyi</code></td>
+<td>Run <code>python3 scripts/gen_api_index.py</code></td>
+</tr>
+<tr>
+<td><code>check_doc_snippets.py</code></td>
+<td>Doc snippets follow <code>--8&lt;--</code> include pattern</td>
+<td>Refactor inline snippets into includes</td>
+</tr>
+<tr>
+<td><code>check_doc_symbols.py</code>, <code>check_doc_params.py</code>, <code>check_doc_cpp_examples.py</code>, <code>check_doc_examples.py</code>, <code>check_doc_nav.py</code>, <code>check_doc_links.py</code>, <code>check_doc_conventions.py</code></td>
+<td>Hand-written pages name real symbols and parameters, their examples compile and run, links and navigation resolve</td>
+<td>See <a href="../doc-gates/">doc-gates.md</a></td>
+</tr>
+<tr>
+<td><code>check_wheel_matrix.py</code></td>
+<td>A wheel is built for every Python version the package claims</td>
+<td>Align <code>pyproject.toml</code> and <code>python-wheels.yml</code></td>
+</tr>
+<tr>
+<td><code>check_sanitizer_scan.py</code></td>
+<td>Every job that builds with <code>-fsanitize=</code> runs its tests through the transcript scan</td>
+<td>Wrap the step in <code>scripts/run-with-sanitizer-scan.sh</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="linux-gcc"><code>linux-gcc</code><a class="headerlink" href="#linux-gcc" title="Permanent link">&para;</a></h3>
+<p>The job that builds the engine and the Python module together and tests both. It is the only place where the whole Python suite runs:</p>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>What it does</th>
+<th>If it fails</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ctest</code></td>
+<td>The C++ tests, through the <a href="#a-sanitizer-report-inside-a-passing-test">sanitizer scan</a></td>
+<td>Fix the test</td>
+</tr>
+<tr>
+<td><code>pytest python/tests -q</code></td>
+<td>The entire Python suite, under <code>PYTHONPATH=build/python</code></td>
+<td>Fix the test. Reproduce locally with <code>scripts/ci-local.sh</code>, which uses the same <code>PYTHONPATH</code>. In CI it is a <em>relative</em> path, so a test that spawns a subprocess with a different <code>cwd</code> must absolutise it</td>
+</tr>
+<tr>
+<td><code>replay_equivalence_gate.py</code></td>
+<td>The simulator gives the frozen fills for every scenario in <code>tests/replay-equivalence/</code></td>
+<td>See <a href="../../explanation/replay-equivalence-gate/">Replay equivalence gate</a></td>
+</tr>
+<tr>
+<td><code>gen_pyi_stubs.py --check</code></td>
+<td>The committed type stubs match the built module</td>
+<td>Build <code>_lrvx</code>, run <code>python3 scripts/gen_pyi_stubs.py</code></td>
+</tr>
+<tr>
+<td>mypy and pyright</td>
+<td>The examples type-check against the stubs</td>
+<td>Fix the example, or the signature in <code>python/*.h</code></td>
+</tr>
+<tr>
+<td><code>check_doc_examples.py --require-runtime</code></td>
+<td><code>docs/examples/*.py</code> run</td>
+<td>See <a href="../doc-gates/">doc-gates.md</a></td>
+</tr>
+<tr>
+<td><code>check_doc_blocks.py --require-runtime</code></td>
+<td>The Python blocks written in the pages run</td>
+<td>Fix the page, or give it a setup file, see <a href="../doc-gates/#check_doc_blockspy-the-block-on-the-page-must-run">doc-gates.md</a></td>
+</tr>
+<tr>
+<td><code>rl_alpha_decay_gate.py</code></td>
+<td>The same policy on the same tape ends with close equity in <code>LrvxTradingEnv</code> and in <code>PaperBroker</code></td>
+<td>Find which of the two changed</td>
+</tr>
+</tbody>
+</table>
+<p>It also runs a few Python examples and the demo. The benchmarks run on a pull request that has the <code>bench</code> label.</p>
+<p>The suite is not a list of files. <code>check_suite_discovery.py</code> fails CI if a test file would not be picked up, or if anyone lists files one by one.</p>
+<h3 id="the-other-build-jobs">The other build jobs<a class="headerlink" href="#the-other-build-jobs" title="Permanent link">&para;</a></h3>
+<p>Each one covers a compiler, a sanitizer or a configuration that <code>linux-gcc</code> does not. Clang, MSVC and clang-cl build the engine and run <code>ctest</code>. <code>sanitizers</code> runs the tests under AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer. <code>connectors-build</code> builds the exchange connectors, and the <code>venue-*</code> jobs build the matching engine in its different configurations and check what each build leaves out. The rows of <code>build-matrix.yml</code> prove that the build flags work in the listed combinations.</p>
+<h3 id="tests-run-in-parallel">Tests run in parallel<a class="headerlink" href="#tests-run-in-parallel" title="Permanent link">&para;</a></h3>
+<p>The Linux jobs run <code>ctest -j"$(nproc)"</code>. Two kinds of tests carry a property for that:</p>
+<ul>
+<li><strong>A test that asserts how long something took</strong> has <code>RUN_SERIAL</code>, so nothing runs beside it. This covers an upper bound on elapsed time and a comparison of two timings. A lower bound ("waited at least 50 ms") and a deadline that only stops a hung test do not need it.</li>
+<li><strong>The longest tests</strong> have a <code>COST</code>, so ctest starts them first.</li>
+</ul>
+<p>Both lists are at the end of <code>tests/CMakeLists.txt</code>, <code>venue/CMakeLists.txt</code> and <code>connectors/tests/CMakeLists.txt</code>. If you add a test that asserts elapsed time, add its name to the first list.</p>
+<p>Test programs also share the machine. Let the system choose the port of a socket. Put temporary files in <code>std::filesystem::temp_directory_path()</code>: each test program of the core and the connectors has a temporary directory of its own, which is removed when the program ends. The venue tests do not have one, so build their file names with <code>tmpPath()</code> from <code>venue/tests/support/tmp_path.h</code>, which adds the process id.</p>
+<h3 id="downloads">Downloads<a class="headerlink" href="#downloads" title="Permanent link">&para;</a></h3>
+<p>The build clones some dependencies, such as simdjson. The workflows set <code>GIT_HTTP_LOW_SPEED_LIMIT</code> and <code>GIT_HTTP_LOW_SPEED_TIME</code>, so git gives up on a connection that has been silent for a minute. CMake then repeats the clone, up to three times. A workflow that builds the project needs the same two lines.</p>
+<h3 id="compiler-caches">Compiler caches<a class="headerlink" href="#compiler-caches" title="Permanent link">&para;</a></h3>
+<p>Every Linux job that compiles much keeps its own ccache in the GitHub Actions cache, under a key of its own. Only a run on <code>main</code> saves one; a pull request restores the newest cache of <code>main</code>. Before saving, a green run deletes the objects that it did not use. Without that step a cache only grows, and GitHub evicts the caches of other jobs when the repository passes its limit.</p>
+<p>Each run on <code>main</code> saves a new cache for every job, and nothing reads the one before it again. <a href="../../.github/workflows/drop-old-caches.yml"><code>drop-old-caches.yml</code></a> deletes those when a run on <code>main</code> ends, also when the next merge cancelled it. Otherwise three runs fill the limit of the repository, and the nightly jobs, whose caches are used once a day, start with none. <code>python3 scripts/ci_drop_old_caches.py lrvx/lrvx --dry-run</code> shows what it would delete now.</p>
+<p>If you add a job with a cache, make sure that its key does not start with the restore prefix of another job. <code>venue-lite-</code> as a prefix also matches <code>venue-lite-standalone-</code>, and then each job restores the other's objects. End the key with the hash of the build files and the run id, as the other jobs do, and if the workflow is a new one, add its name to <code>drop-old-caches.yml</code>. <code>scripts/tests/test_ci_drop_old_caches.py</code> checks all three.</p>
+<p><code>venue-lite</code> and <code>venue-lite-standalone</code> build without link-time optimisation on pull requests and on <code>main</code>. The weekly run builds them with it, as the preset does.</p>
+<h2 id="green-does-not-mean-checked">Green does not mean checked<a class="headerlink" href="#green-does-not-mean-checked" title="Permanent link">&para;</a></h2>
+<p>One step in this pipeline used to report success while checking less than its
+name implied. It is fixed. The shape is worth knowing because it recurs.</p>
+<h3 id="a-sanitizer-report-inside-a-passing-test">A sanitizer report inside a passing test<a class="headerlink" href="#a-sanitizer-report-inside-a-passing-test" title="Permanent link">&para;</a></h3>
+<p><code>ctest --output-on-failure</code> prints the output of the tests ctest decided had
+failed. A test whose assertions all pass, but which printed a sanitizer report
+on the way, is recorded as <code>Passed</code> and its output never reaches the log. The
+undefined-behavior sanitizer does that by default: it prints
+<code>runtime error: ...</code>, carries on, and the process exits 0.</p>
+<p>That is the case sanitizers are run for. Twice during the 2026-09 audit a real
+defect in production code turned up exactly that way, under fully green
+assertions: a data race on the logger's file descriptor, and an out-of-bounds
+vector read in the execution simulator. Both were found by hand, by re-running
+with full output and grepping a few thousand lines of transcript.</p>
+<p>The run reads its own transcript now. Every sanitizer job calls the suite
+through <a href="../../scripts/run-with-sanitizer-scan.sh"><code>scripts/run-with-sanitizer-scan.sh</code></a>.
+It runs the command, keeps its exit code, and also scans ctest's per-test log —
+<code>build/Testing/Temporary/LastTest.log</code>, which holds every test's output
+whatever its verdict — for Address, Leak, Thread, Memory and
+UndefinedBehavior report banners. A report fails the step even when the command
+returned 0, and the failure names the test and the verdict ctest gave it.</p>
+<p>Locally, same call:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>scripts/run-with-sanitizer-scan.sh<span class="w"> </span>ctest<span class="w"> </span>--output-on-failure<span class="w"> </span>--test-dir<span class="w"> </span>build<span class="w"> </span>-j<span class="s2">"</span><span class="k">$(</span>nproc<span class="k">)</span><span class="s2">"</span>
+</span></code></pre></div>
+<p><code>scripts/check_sanitizer_scan.py</code> keeps the wiring in place: a job that
+compiles with <code>-fsanitize=</code> and does not wrap its test step fails the docs
+gate. The matcher has a <code>--self-test</code> that feeds it every report shape it
+claims to catch, plus text it must not match — an unwatched detector is not a
+detector.</p>
+<h2 id="the-docs-sync-chain">The docs sync chain<a class="headerlink" href="#the-docs-sync-chain" title="Permanent link">&para;</a></h2>
+<p>The "verify-docs" gates each check that a generated artifact matches what's committed. Several of those artifacts depend on each other, so the order matters:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>1. cmake --build build --target _lrvx   → Python module (only if you touched python/*.h or python/*.cpp)
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>2. scripts/gen_pyi_stubs.py             → .pyi from the built module (only after step 1)
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>3. scripts/gen_indicator_docs.py        → docs/reference/python/indicators.md
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>4. scripts/gen_api_index.py             → docs/reference/python/_api_index.md from .pyi
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>5. scripts/gen_llms_txt.py              → docs/llms.txt + llms-full.txt (embeds the pages from 3 and 4)
+</span></code></pre></div>
+<p>Steps 3 to 5 need no build and take about two seconds together. Run the three on every change; the exact commands are in <a href="https://github.com/lrvx/lrvx/blob/main/.github/CONTRIBUTING.md#before-you-push">CONTRIBUTING.md</a>.</p>
+<h2 id="what-fails-first-debugging-guide">What fails first (debugging guide)<a class="headerlink" href="#what-fails-first-debugging-guide" title="Permanent link">&para;</a></h2>
+<p>When CI is red, look at the topmost failed step:</p>
+<ul>
+<li><strong>format-check fails</strong> → run <code>clang-format -i</code> on the listed files</li>
+<li><strong>verify-docs-current fails</strong> → look at the specific step name; run the script it names</li>
+<li><strong>OS build fails</strong> → reproduce locally with the matching toolchain (most issues are platform-specific compile errors visible in the log)</li>
+<li><strong>OS build but only on sanitizers</strong> → the bug exists, sanitizers caught what regular tests missed; address it, don't disable the sanitizer</li>
+</ul>
+<p>If <code>format-check</code> fails, the build jobs of <code>ci.yml</code> are <code>SKIPPED</code> (gray, not red). Fix the formatting; they run on the next push.</p>
+<h2 id="adding-a-new-gate">Adding a new gate<a class="headerlink" href="#adding-a-new-gate" title="Permanent link">&para;</a></h2>
+<p>To add a new check that should block builds:</p>
+<ol>
+<li>Add a step under <code>verify-docs-current</code> (if it's a docs/sync check) or <code>format-check</code> (if it's a static check on source).</li>
+<li>Make sure the script exits non-zero on failure with a clear <code>::error::</code> annotation.</li>
+<li>Add it to <code>scripts/ci-local.sh</code>, which runs the same documentation gates.</li>
+<li>A step in <code>format-check</code> also holds back the build jobs, which wait for that job, so keep it to seconds. A step in <code>verify-docs-current</code> does not.</li>
+</ol>
+<p>If a check needs to run on every OS, put it in each OS build job instead. It does not start if <code>format-check</code> failed.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.tabs.sticky", "navigation.top", "navigation.indexes", "navigation.prune", "search.suggest", "search.highlight", "content.code.copy", "content.code.annotate", "toc.follow"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
