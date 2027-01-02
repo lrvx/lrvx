@@ -16832,6 +16832,8 @@ OHLC volatility estimator designed to handle drift (trending markets) without bi
 
 Better than Parkinson for trending assets. Both can be annualized by multiplying by `sqrt(periods_per_year)`.
 
+The result is NaN while a bar with a NaN, or with a price that is not above 0, is in the window.
+
 ---
 
 ## Volume
