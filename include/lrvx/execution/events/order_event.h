@@ -127,10 +127,16 @@ struct OrderEvent
 
   // For fills of a spot pair on a live venue: what the venue has kept of the
   // coin itself as its fee, negative for a rebate paid in the coin. fillQty is
-  // the size of the trade and does not count it. The live runner takes it off
-  // the position of the strategy that owns the order. Zero where the fee is
-  // paid in another currency, or is not known.
+  // the size of the trade and does not count it; the position trackers take it
+  // off the position. Zero where the fee is paid in another currency, or is not
+  // known.
   Quantity baseFee{0};
+
+  // A fee the venue told of after the fill it is for. Nothing has traded.
+  bool isFeeAlone() const noexcept
+  {
+    return status == OrderEventStatus::PARTIALLY_FILLED && fillQty.isZero() && !baseFee.isZero();
+  }
 
   // For PARTIALLY_FILLED / FILLED: true if the order rested in the
   // book and was consumed by an aggressive opposite trade (maker);

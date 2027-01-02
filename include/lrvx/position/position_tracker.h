@@ -9,15 +9,20 @@
 
 #pragma once
 
+#include "lrvx/execution/events/order_event.h"
 #include "lrvx/position/abstract_position_manager.h"
 #include "lrvx/position/average_cost.h"
+#include "lrvx/position/coin_fees.h"
 #include "lrvx/strategy/symbol_state_map.h"
 #include "lrvx/util/base/scale_check.h"
+#include "lrvx/util/performance/force_inline.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <deque>
 #include <mutex>
+#include <utility>
 
 namespace lrvx
 {
@@ -145,6 +150,37 @@ inline Volume closeFromLot(const Lot& lot, int64_t& rest, Quantity qty, Price pr
   return pnl;
 }
 
+// What is held changes by `change` with no trade. What is left keeps its entry
+// prices; `price` is the entry of what is held on the other side, or from
+// nothing.
+inline void changeLots(std::deque<Lot>& lots, int64_t& rest, int64_t change, Price price)
+{
+  // Less than 1e-8 of an average price, counted for the size there was.
+  rest = 0;
+  if (!lots.empty() && (lots.back().quantity.raw() > 0) == (change > 0))
+  {
+    Quantity& last = lots.back().quantity;
+    last = Quantity::fromRaw(checkedAddI64(last.raw(), change));
+    return;
+  }
+  // The last lot is the one of the fill that the fee is for.
+  while (change != 0 && !lots.empty())
+  {
+    Quantity& last = lots.back().quantity;
+    if (std::abs(last.raw()) > std::abs(change))
+    {
+      last = Quantity::fromRaw(last.raw() + change);
+      return;
+    }
+    change += last.raw();
+    lots.pop_back();
+  }
+  if (change != 0)
+  {
+    lots.push_back({Quantity::fromRaw(change), price});
+  }
+}
+
 inline Price averageOf(const std::deque<Lot>& lots)
 {
   // One lot is the whole position with CostBasisMethod::AVERAGE: its price is
@@ -200,6 +236,7 @@ struct PositionState
   // is what its rounding leaves out (detail::AverageCost). Zero otherwise.
   int64_t averageRest{0};
   Volume realizedPnl{};
+  detail::CoinFees coinFees;
 
   Quantity position() const
   {
@@ -252,6 +289,11 @@ class PositionTracker : public IPositionManager
   void stop() override {}
 
   CostBasisMethod method() const { return _method; }
+
+  // For a spot venue that takes its fee in the coin bought: what is left of a
+  // closed position and is less than one step counts as 0. Before the first
+  // event. Called with the tracker locked: it must not read the tracker.
+  void setSizeSteps(SizeStepOf stepOf) { _stepOf = std::move(stepOf); }
 
   Quantity getPosition(SymbolId symbol) const override
   {
@@ -316,13 +358,13 @@ class PositionTracker : public IPositionManager
   void onOrderPartiallyFilled(const Order& order, Quantity fillQty) override
   {
     std::lock_guard<std::mutex> lock(_mutex);
-    updatePosition(order.symbol, order.side, order.price, fillQty);
+    updatePosition(order, order.price, fillQty);
   }
 
   void onOrderFilled(const Order& order) override
   {
     std::lock_guard<std::mutex> lock(_mutex);
-    updatePosition(order.symbol, order.side, order.price, order.quantity);
+    updatePosition(order, order.price, order.quantity);
   }
 
   // Preferred forms: they carry the price the fill actually happened at. A
@@ -332,20 +374,45 @@ class PositionTracker : public IPositionManager
                               Price fillPrice) override
   {
     std::lock_guard<std::mutex> lock(_mutex);
-    updatePosition(order.symbol, order.side, fillPrice, fillQty);
+    updatePosition(order, fillPrice, fillQty);
   }
 
   void onOrderFilled(const Order& order, Quantity fillQty, Price fillPrice) override
   {
     std::lock_guard<std::mutex> lock(_mutex);
-    updatePosition(order.symbol, order.side, fillPrice, fillQty);
+    updatePosition(order, fillPrice, fillQty);
+  }
+
+  // After the fill itself: a fee in the coin comes off the position.
+  void onOrderEvent(const OrderEvent& ev) override
+  {
+    const bool isFill = ev.status == OrderEventStatus::FILLED ||
+                        ev.status == OrderEventStatus::PARTIALLY_FILLED;
+    if (!isFill || (ev.baseFee.isZero() && !_hasCoinFees))
+    {
+      return;
+    }
+    takeCoinFee(ev);
   }
 
  private:
-  void updatePosition(SymbolId symbol, Side side, Price price, Quantity qty)
+  LRVX_NO_INLINE void takeCoinFee(const OrderEvent& ev)
   {
-    auto& s = _states[symbol];
-    int64_t signedQty = (side == Side::BUY) ? qty.raw() : -qty.raw();
+    std::lock_guard<std::mutex> lock(_mutex);
+    _hasCoinFees = true;
+    auto& s = _states[ev.order.symbol];
+    const int64_t held = s.position().raw();
+    const int64_t left = s.coinFees.settle(ev, held, _stepOf);
+    if (left != held)
+    {
+      detail::changeLots(s.lots, s.averageRest, left - held, ev.fillPrice);
+    }
+  }
+
+  void updatePosition(const Order& order, Price price, Quantity qty)
+  {
+    auto& s = _states[order.symbol];
+    int64_t signedQty = (order.side == Side::BUY) ? qty.raw() : -qty.raw();
     int64_t currentPos = s.position().raw();
 
     bool isOpening = (currentPos >= 0 && signedQty > 0) || (currentPos <= 0 && signedQty < 0);
@@ -353,6 +420,7 @@ class PositionTracker : public IPositionManager
 
     if (isClosing)
     {
+      s.coinFees.onReduced(order.id);
       int64_t absSignedQty = std::abs(signedQty);
       int64_t absCurrentPos = std::abs(currentPos);
       int64_t qtyToClose = std::min(absSignedQty, absCurrentPos);
@@ -368,6 +436,10 @@ class PositionTracker : public IPositionManager
     }
     else if (isOpening)
     {
+      if (currentPos == 0)
+      {
+        s.coinFees.onOpenedFromFlat();
+      }
       addLot(s, Quantity::fromRaw(signedQty), price);
     }
   }
@@ -429,6 +501,8 @@ class PositionTracker : public IPositionManager
   }
 
   CostBasisMethod _method;
+  SizeStepOf _stepOf;
+  std::atomic<bool> _hasCoinFees{false};
   mutable std::mutex _mutex;
   // Not mutable. Every write goes through a non-const method (updatePosition
   // and friends), so this never needs to change from a const one -- and it

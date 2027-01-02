@@ -77,6 +77,10 @@ struct OrderEvent {
   Price fillPrice{};
   Price newTrailingPrice{};
 
+  // For spot fills: what the venue kept of the coin itself as its fee
+  Quantity baseFee{0};
+  bool isFeeAlone() const noexcept;
+
   bool isMaker{false};
   bool isOfEarlierOrder{false};
 
@@ -109,6 +113,7 @@ struct OrderEvent {
 | order        | The primary order involved in the event.                    |
 | newOrder     | Used only for `REPLACED` events.                            |
 | fillQty      | Quantity filled (used in `PARTIALLY_FILLED` and `FILLED`).  |
+| baseFee      | What a spot venue kept of the coin itself as its fee, negative for a rebate. `fillQty` does not count it; the position trackers take it off the position. The rebate of a sale that closes the position is not counted: the position is 0. An event with a fee and no fill is a fee that became known later (`isFeeAlone()`). |
 | rejectReason | Human-readable rejection reason (for `REJECTED` events).    |
 | tickSequence | Event ordering marker for sequencing and backtesting.       |
 

@@ -119,7 +119,15 @@ void onOrderPartiallyFilled(const Order& order, Quantity fillQty) override;
 void onOrderFilled(const Order& order, Quantity fillQty, Price fillPrice) override;
 void onOrderPartiallyFilled(const Order& order, Quantity fillQty,
                             Price fillPrice) override;
+
+// After the fill itself: a fee that the venue took in the coin.
+void onOrderEvent(const OrderEvent& ev) override;
+
+// The size increment of each symbol, for what is left after a sale.
+void setSizeSteps(SizeStepOf stepOf);
 ```
+
+`OrderEvent::baseFee` comes off the position when the tracker hears the whole event, from the bus or through `event.dispatchTo(tracker)`. With `setSizeSteps()`, what is left of a position after a sale and is less than one step counts as 0, because it cannot be sold.
 
 ## Example Usage
 

@@ -111,6 +111,14 @@ bus.subscribe(&multi);
 
 `onOrderFilled` is called once with the full order quantity for complete fills. `onOrderPartiallyFilled` is called for each partial fill. Do not call both for the same fill.
 
+A fee that a spot venue takes in the coin itself comes with the event (`OrderEvent::baseFee`) and not with the order, so these two do not count it. Pass the whole event, `event.dispatchTo(tracker)`, or subscribe the tracker to the bus: the fee then comes off the position. Its entry price and the realized PnL do not count it. This works in the `NET` mode; `PER_SIDE` and `GROUPED` leave the fee out.
+
+```cpp
+tracker.setSizeSteps([](SymbolId) { return Quantity::fromDouble(0.01); });
+```
+
+Of 1 bought 0.999 is held, and with a step of 0.01 only 0.99 can be sold. With `setSizeSteps()` the 0.009 left after the sale count as 0. Without it they stay a position. A `Runner` and a `LiveEngine` set it for the trackers of their strategies.
+
 ## Reconciliation
 
 ```cpp

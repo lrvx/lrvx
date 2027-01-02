@@ -19,8 +19,10 @@
 #include "lrvx/position/published_positions.h"
 #include "lrvx/strategy/symbol_state_map.h"
 #include "lrvx/util/base/move_only_function.h"
+#include "lrvx/util/performance/force_inline.h"
 
 #include <algorithm>
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -39,6 +41,7 @@ struct CachedPositionState
   int64_t averageRest{0};  // as in PositionState
   int64_t cachedNetQty{0};
   Price realizedPnl{};
+  detail::CoinFees coinFees;
 
   Quantity position() const { return Quantity::fromRaw(cachedNetQty); }
 
@@ -175,47 +178,14 @@ class MultiModePositionTracker : public IPositionManager
       throw std::logic_error("changeWithoutTrade: the position has no single side to change");
     }
     std::lock_guard<std::mutex> lock(_mutex);
-    if (change.isZero())
-    {
-      return;
-    }
-    if (_published)
-    {
-      _published->expire(symbol);
-    }
-    auto& s = (*_netStates)[symbol];
-    // Less than 1e-8 of an average price, counted for the size there was.
-    s.averageRest = 0;
-    int64_t left = change.raw();
-    if (!s.lots.empty() && (s.cachedNetQty > 0) == (left > 0))
-    {
-      Quantity& last = s.lots.back().quantity;
-      last = Quantity::fromRaw(checkedAddI64(last.raw(), left));
-      left = 0;
-    }
-    // The last lot is the one of the fill that the fee is for.
-    while (left != 0 && !s.lots.empty())
-    {
-      const int64_t last = s.lots.back().quantity.raw();
-      if (std::abs(last) > std::abs(left))
-      {
-        s.lots.back().quantity = Quantity::fromRaw(last + left);
-        left = 0;
-        break;
-      }
-      left += last;
-      s.lots.pop_back();
-    }
-    if (left != 0)
-    {
-      addLot(s.lots, s.averageRest, Quantity::fromRaw(left), price);
-    }
-    s.cachedNetQty = checkedAddI64(s.cachedNetQty, change.raw());
-    if (_onChange)
-    {
-      _onChange(symbol, snapshotUnlocked(symbol));
-    }
+    changeUnlocked(symbol, change, price);
   }
+
+  // For a spot venue that takes its fee in the coin bought: what is left of a
+  // closed position and is less than one step counts as 0. Before the first
+  // event, and for the NET mode. Called with the tracker locked: it must not
+  // read the tracker.
+  void setSizeSteps(SizeStepOf stepOf) { _stepOf = std::move(stepOf); }
 
   PositionAggregationMode mode() const { return _mode; }
   CostBasisMethod costBasisMethod() const { return _costBasis; }
@@ -458,6 +428,20 @@ class MultiModePositionTracker : public IPositionManager
     applyFillInternal(atFillPrice, fillQty, precomputeFill(atFillPrice, fillQty));
   }
 
+  // After the fill itself: a fee in the coin comes off the position. In the NET
+  // mode only, the others have no single side to take it off.
+  void onOrderEvent(const OrderEvent& ev) override
+  {
+    const bool isFill = ev.status == OrderEventStatus::FILLED ||
+                        ev.status == OrderEventStatus::PARTIALLY_FILLED;
+    if (!isFill || _mode != PositionAggregationMode::NET ||
+        (ev.baseFee.isZero() && !_hasCoinFees))
+    {
+      return;
+    }
+    takeCoinFee(ev);
+  }
+
   void onOrderCanceled(const Order& order) override
   {
     if (_mode == PositionAggregationMode::GROUPED)
@@ -489,6 +473,8 @@ class MultiModePositionTracker : public IPositionManager
  private:
   static constexpr OrderId kExplicitFillBaseId = kExplicitFillOrderIdBase;
   OrderId _nextExplicitId{kExplicitFillBaseId};
+  SizeStepOf _stepOf;
+  std::atomic<bool> _hasCoinFees{false};
 
   struct PrecomputedFill
   {
@@ -522,6 +508,35 @@ class MultiModePositionTracker : public IPositionManager
     applyFillInternal(order, qty, pc);
   }
 
+  LRVX_NO_INLINE void takeCoinFee(const OrderEvent& ev)
+  {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _hasCoinFees = true;
+    auto& s = (*_netStates)[ev.order.symbol];
+    const int64_t held = s.cachedNetQty;
+    const int64_t left = s.coinFees.settle(ev, held, _stepOf);
+    changeUnlocked(ev.order.symbol, Quantity::fromRaw(left - held), ev.fillPrice);
+  }
+
+  void changeUnlocked(SymbolId symbol, Quantity change, Price price)
+  {
+    if (change.isZero())
+    {
+      return;
+    }
+    if (_published)
+    {
+      _published->expire(symbol);
+    }
+    auto& s = (*_netStates)[symbol];
+    detail::changeLots(s.lots, s.averageRest, change.raw(), price);
+    s.cachedNetQty = checkedAddI64(s.cachedNetQty, change.raw());
+    if (_onChange)
+    {
+      _onChange(symbol, snapshotUnlocked(symbol));
+    }
+  }
+
   // Returns whether anything was held.
   bool dropUnlocked(SymbolId symbol)
   {
@@ -535,6 +550,7 @@ class MultiModePositionTracker : public IPositionManager
       {
         auto& s = (*_netStates)[symbol];
         s.lots.clear();
+        s.coinFees = {};
         return std::exchange(s.cachedNetQty, 0) != 0;
       }
       case PositionAggregationMode::PER_SIDE:
@@ -676,7 +692,7 @@ class MultiModePositionTracker : public IPositionManager
     switch (_mode)
     {
       case PositionAggregationMode::NET:
-        updateNet(order.symbol, pc.signedQty, order.price);
+        updateNet(order, pc.signedQty);
         changed = (pc.signedQty != 0);
         break;
       case PositionAggregationMode::PER_SIDE:
@@ -696,19 +712,20 @@ class MultiModePositionTracker : public IPositionManager
     }
   }
 
-  void updateNet(SymbolId symbol, int64_t signedQty, Price price)
+  void updateNet(const Order& order, int64_t signedQty)
   {
-    auto& s = (*_netStates)[symbol];
+    auto& s = (*_netStates)[order.symbol];
     int64_t currentPos = s.cachedNetQty;
 
     bool isClosing = (currentPos > 0 && signedQty < 0) || (currentPos < 0 && signedQty > 0);
 
     if (isClosing)
     {
+      s.coinFees.onReduced(order.id);
       int64_t absSignedQty = std::abs(signedQty);
       int64_t absCurrentPos = std::abs(currentPos);
       int64_t qtyToClose = std::min(absSignedQty, absCurrentPos);
-      Price pnl = closeLots(s.lots, s.averageRest, Quantity::fromRaw(qtyToClose), price, currentPos > 0);
+      Price pnl = closeLots(s.lots, s.averageRest, Quantity::fromRaw(qtyToClose), order.price, currentPos > 0);
       s.realizedPnl = Price::fromRaw(s.realizedPnl.raw() + pnl.raw());
       s.cachedNetQty += signedQty;
 
@@ -716,12 +733,16 @@ class MultiModePositionTracker : public IPositionManager
       if (remaining > 0)
       {
         Quantity remQty = Quantity::fromRaw(signedQty > 0 ? remaining : -remaining);
-        addLot(s.lots, s.averageRest, remQty, price);
+        addLot(s.lots, s.averageRest, remQty, order.price);
       }
     }
     else
     {
-      addLot(s.lots, s.averageRest, Quantity::fromRaw(signedQty), price);
+      if (currentPos == 0)
+      {
+        s.coinFees.onOpenedFromFlat();
+      }
+      addLot(s.lots, s.averageRest, Quantity::fromRaw(signedQty), order.price);
       s.cachedNetQty += signedQty;
     }
   }

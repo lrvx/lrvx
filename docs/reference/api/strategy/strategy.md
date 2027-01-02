@@ -161,6 +161,7 @@ public:
   // Each symbol's registry entry, in symbols() order: as copied by the
   // constructor, with the venue tick and lot applied since
   std::vector<SymbolInfo> symbolInfos() const;
+  Quantity sizeStep(SymbolId symbol) const override;
 
   // The venue tick log of the registry the strategy was built from
   std::shared_ptr<const VenueTickLog> venueTickLog() const noexcept;
@@ -184,6 +185,9 @@ then. A venue that moves a market's tick while connected (Polymarket's `tick_siz
 followed the same way: the book is rebuilt on the new tick at the next event, empty, and the
 venue's next snapshot fills it. `symbolInfos()` reports the applied tick from the call that
 applied it, without waiting for an event.
+
+`sizeStep()` is the applied lot of one symbol, or the `lotSize` of its registry entry, and zero when
+neither is known. A live host asks for it to tell whether what is left of a position can be sold.
 
 ## Signal Emission
 
