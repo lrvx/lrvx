@@ -114,7 +114,7 @@ The build clones some dependencies, such as simdjson. The workflows set `GIT_HTT
 
 ### Compiler caches
 
-Every Linux job that compiles much keeps its own ccache in the GitHub Actions cache, under a key of its own. Only a run on `main` saves one; a pull request restores the newest cache of `main`. Before saving, a green run deletes the objects that it did not use. Without that step a cache only grows, and GitHub evicts the caches of other jobs when the repository passes its limit.
+Every Linux job that compiles much, and the nightly macOS one, keeps its own ccache in the GitHub Actions cache, under a key of its own. Only a run on `main` saves one; a pull request restores the newest cache of `main`. Before saving, a green run deletes the objects that it did not use. Without that step a cache only grows, and GitHub evicts the caches of other jobs when the repository passes its limit.
 
 Each run on `main` saves a new cache for every job, and nothing reads the one before it again. [`drop-old-caches.yml`](../../.github/workflows/drop-old-caches.yml) deletes those when a run on `main` ends, also when the next merge cancelled it. Otherwise three runs fill the limit of the repository, and the nightly jobs, whose caches are used once a day, start with none. `python3 scripts/ci_drop_old_caches.py lrvx/lrvx --dry-run` shows what it would delete now.
 

@@ -43,9 +43,8 @@ jobs:
     # LeakSanitizer and ThreadSanitizer stay off this job: ASan leak
     # detection is unsupported on Darwin (silently ignored) and TSan is
     # covered on Linux already, so only UBSan runs here.
-    # The cache rarely lives until the next night, so the build is a cold one.
-    # A cold build took 13 min on one machine and over 58 on another;
-    # the tests and the demo add 4.
+    # A cold build took 13 min on one machine and 77 on another. A change to
+    # common headers makes any night a cold one.
     timeout-minutes: 90
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -94,12 +93,15 @@ jobs:
     # still a CONFIG:Release build (the sanitizer flags above don't change
     # that), so it's just as exposed to a ccache hit serving an object
     # compiled -march=native on a differently-provisioned macOS runner.
+    # -gline-tables-only: all that a sanitizer report can show, in half the
+    # cache of -g. Two sets of caches have to fit in 10 GB while a run on main
+    # saves its own, or GitHub drops this one, which was used least recently.
     - name: Configure
       run: |
         LZ4_PREFIX=$(brew --prefix lz4)
         cmake -B build -G Ninja \
               -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_CXX_FLAGS="-fsanitize=undefined -fno-omit-frame-pointer -g" \
+              -DCMAKE_CXX_FLAGS="-fsanitize=undefined -fno-omit-frame-pointer -gline-tables-only" \
               -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=undefined" \
               -DCMAKE_C_COMPILER_LAUNCHER=ccache \
               -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -127,12 +129,18 @@ jobs:
     - name: Run tests with undefined-behavior sanitizer
       env:
         UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build
+      run: scripts/run-with-sanitizer-scan.sh ctest --output-on-failure --test-dir build -j"$(sysctl -n hw.ncpu)"
 
     - name: Run demo with undefined-behavior sanitizer
       env:
         UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
       run: scripts/run-with-sanitizer-scan.sh ./build/demo/lrvx_demo
+
+    # See Trim ccache in ci.yml's linux-gcc. Three hours, because this job can
+    # take longer than one.
+    - name: Trim ccache to what this run used
+      if: github.ref == 'refs/heads/main'
+      run: ccache --evict-older-than 10800s
 
     # Main only; see Save ccache in ci.yml's linux-gcc.
     - name: Save ccache
