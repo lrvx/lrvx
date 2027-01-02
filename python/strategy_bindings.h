@@ -2586,8 +2586,18 @@ class PyBacktestRunner
     // use at the same time, and nothing but the GIL keeps them apart.
     const bool holdGil =
         _runner->simulatedExecutorOverride() != nullptr || _fill.latency != nullptr;
+    auto* model = dynamic_cast<lrvx::LatencyFailure*>(_fill.latency.get());
+    if (model != nullptr)
+    {
+      model->forget();
+    }
     const lrvx::RunScope scope(_lease, holdGil);
-    return run(*_runner.get());
+    BacktestResult result = run(*_runner.get());
+    if (model != nullptr)
+    {
+      model->raise();
+    }
+    return result;
   }
 
   // A tape can carry option-quote and pool-state records, which no strategy
@@ -4110,7 +4120,7 @@ inline void bindStrategy(py::module_& m)
                          "or None");
                    }
                    fill.latency = latency.cast<std::shared_ptr<lrvx::LatencyModel>>();
-                   lrvx::requirePythonLatencyOverrides(fill.latency);
+                   lrvx::requirePythonLatencyOverrides(latency);
                  }
                  return std::make_unique<PyBacktestRunner>(reg, fee_rate, initial_capital,
                                                            std::move(fill), latency);
