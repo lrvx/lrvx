@@ -29,7 +29,10 @@ spells them in camelCase):
 
 It has no setter for the seed: the draw always uses the default one.
 
-When the base latency is above zero, the simulator emits `PENDING_CANCEL`
+A [latency model](backtest-with-latency.md) attached to the run delays cancels
+too: its `order_delay()` is added to the sampled ack latency.
+
+When the total is above zero, the simulator emits `PENDING_CANCEL`
 immediately and defers `CANCELED` until simulation time reaches the
 sampled ack deadline. In the meantime the order stays in the book
 and can still fill.
@@ -107,7 +110,8 @@ class CancelWatcher(lrvx.Strategy):
   `REPLACED`. See
   [What the replacement does](order-replace-flow.md#what-the-replacement-does).
 - For `cancelAllOrders(symbol)`, every matching order is enqueued
-  separately and receives an independently sampled ack delay. Orders
+  separately and receives an independently sampled ack delay. The
+  `order_delay()` of a latency model is drawn once for all of them. Orders
   held for the open of the next bar come first, then the resting ones,
   the conditional ones, those whose submit is not acknowledged yet, and
   those an outage holds, each group in the order of submission.

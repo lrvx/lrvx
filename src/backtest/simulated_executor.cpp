@@ -1132,7 +1132,7 @@ void SimulatedExecutor::sendHeld(size_t i)
   }
   if (!request.cancelAll)
   {
-    sendCancel(request.of, /*counted=*/true);
+    sendCancel(request.of);
     return;
   }
   std::vector<Target> together{request.of};
@@ -1143,7 +1143,7 @@ void SimulatedExecutor::sendHeld(size_t i)
   }
   std::erase_if(together, [&](const Target& of)
                 { return !isThere(of); });
-  sendCancelAll(together);
+  sendCancelAll(together, request.wayNs ? *request.wayNs : wayOfCancelAll(together, request.seq));
 }
 
 void SimulatedExecutor::sendSubmit(Order order, bool holdsId, const BufferedRequest* held)
@@ -1575,7 +1575,7 @@ void SimulatedExecutor::requestCancel(OrderId orderId)
   const Target of = namedNow(orderId);
   if (isNoneAhead() && !mustWait(BufferedAction::CANCEL, of, 0))
   {
-    sendCancel(of, /*counted=*/true);
+    sendCancel(of);
     return;
   }
   hold({.action = BufferedAction::CANCEL, .of = of});
@@ -1736,7 +1736,7 @@ bool SimulatedExecutor::takeEndedLeg(OrderId orderId)
   return std::erase(_endedLegs, orderId) > 0;
 }
 
-void SimulatedExecutor::sendCancel(const Target& of, bool counted)
+void SimulatedExecutor::sendCancel(const Target& of, std::optional<int64_t> wayOfAll)
 {
   if (isUnsent(of))
   {
@@ -1751,7 +1751,7 @@ void SimulatedExecutor::sendCancel(const Target& of, bool counted)
     live = &inFlight->order;
   }
   const PendingReplace* coming = of.comesWith != 0 ? findReplace(of.comesWith) : nullptr;
-  if (counted && _hasRateLimit &&
+  if (!wayOfAll && _hasRateLimit &&
       !_rateLimit.tryConsume(RateLimitPolicy::ActionKind::Cancel,
                              _clock.nowNs().raw()))
   {
@@ -1770,7 +1770,8 @@ void SimulatedExecutor::sendCancel(const Target& of, bool counted)
     return;
   }
 
-  const int64_t ackNs = sampleAck(_cancelAckDist);
+  const int64_t wayNs = wayOfAll ? *wayOfAll : sampleOrderLatency();
+  const int64_t ackNs = wayNs + sampleAck(_cancelAckDist);
   if (ackNs <= 0 && inFlight == nullptr && coming == nullptr)
   {
     finishOrder(*live, OrderEventStatus::CANCELED);
@@ -1862,7 +1863,8 @@ void SimulatedExecutor::requestCancelAll(SymbolId symbol)
   whileInHand(seq, [&]
               {
                 catchUp();
-                sendCancelAll(ready, takeUnsent(symbol, lastOrder));
+                const int64_t wayNs = wayOfCancelAll(ready, seq);
+                sendCancelAll(ready, wayNs, takeUnsent(symbol, lastOrder));
                 followVenue(/*marketEvent=*/false, _clock.nowNs().raw()); });
   if (_inTurn)
   {
@@ -1894,7 +1896,24 @@ std::vector<Order> SimulatedExecutor::takeUnsent(SymbolId symbol, uint64_t lastO
   return unsent;
 }
 
-void SimulatedExecutor::sendCancelAll(const std::vector<Target>& orders,
+int64_t SimulatedExecutor::wayOfCancelAll(const std::vector<Target>& orders, uint64_t seq)
+{
+  if (!_latency || orders.empty())
+  {
+    return 0;
+  }
+  const int64_t wayNs = sampleOrderLatency();
+  for (BufferedRequest& held : _outageBuffer)
+  {
+    if (held.seq == seq)
+    {
+      held.wayNs = wayNs;
+    }
+  }
+  return wayNs;
+}
+
+void SimulatedExecutor::sendCancelAll(const std::vector<Target>& orders, int64_t wayNs,
                                       std::vector<Order> cancelled)
 {
   struct Targets
@@ -1907,7 +1926,7 @@ void SimulatedExecutor::sendCancelAll(const std::vector<Target>& orders,
     size_t begin;
   };
   const Targets targets{_cancelTargets};
-  if (!_cancelAckDist.isInstant())
+  if (wayNs > 0 || !_cancelAckDist.isInstant())
   {
     std::ranges::copy(orders, std::back_inserter(_cancelTargets));
   }
@@ -1940,7 +1959,7 @@ void SimulatedExecutor::sendCancelAll(const std::vector<Target>& orders,
   {
     if (const Target of = _cancelTargets[i]; isThere(of))
     {
-      sendCancel(of, /*counted=*/false);
+      sendCancel(of, wayNs);
     }
   }
 }
@@ -2089,7 +2108,7 @@ void SimulatedExecutor::sendReplace(const Target& of, const Order& newOrder, uin
       isConditionalOrder(newOrder.type) && newOrder.type != live->type;
   replace.untriggered = untriggered;
   replace.bringsUntriggered = untriggered || becomesConditional;
-  const int64_t ackNs = sampleAck(_replaceAckDist);
+  const int64_t ackNs = sampleOrderLatency() + sampleAck(_replaceAckDist);
   // Inside a next-event window the change of an order in the book waits like a
   // submit does. One that waits on its trigger meets no price before that event.
   const bool waitsForEvent = _nextEventDepth > 0 && !untriggered;
