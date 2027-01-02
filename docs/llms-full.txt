@@ -10314,7 +10314,7 @@ Members:
 - `on_bar(self, symbol: typing.Any, open: typing.SupportsFloat | typing.SupportsIndex, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, close: typing.SupportsFloat | typing.SupportsIndex, volume: typing.SupportsFloat | typing.SupportsIndex = 0.0, buy_volume: typing.SupportsFloat | typing.SupportsIndex = 0.0, start_time_ns: typing.SupportsInt | typing.SupportsIndex = 0, end_time_ns: typing.SupportsInt | typing.SupportsIndex = 0, bar_type: typing.SupportsInt | typing.SupportsIndex = 0, bar_type_param: typing.SupportsInt | typing.SupportsIndex = 0, close_reason: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
 - `on_book_snapshot(self, symbol: typing.Any, bid_prices: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], bid_qtys: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], ask_prices: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], ask_qtys: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], ts_ns: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
 - `on_book_top(self, symbol: typing.Any, bid: tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex] | None, ask: tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex] | None, ts_ns: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
-- `on_order_event(self, order_id: typing.SupportsInt | typing.SupportsIndex, symbol: typing.Any, side: str, status: str, order_type: str = 'limit', fill_qty: typing.SupportsFloat | typing.SupportsIndex = 0.0, fill_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, ts_ns: typing.SupportsInt | typing.SupportsIndex = 0, reject_reason: str = '', is_maker: bool = False) -> None`
+- `on_order_event(self, order_id: typing.SupportsInt | typing.SupportsIndex, symbol: typing.Any, side: str, status: str, order_type: str = 'limit', fill_qty: typing.SupportsFloat | typing.SupportsIndex = 0.0, fill_price: typing.SupportsFloat | typing.SupportsIndex = 0.0, ts_ns: typing.SupportsInt | typing.SupportsIndex = 0, reject_reason: str = '', is_maker: bool = False, base_fee: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None`
 - `on_trade(self, symbol: typing.Any, price: typing.SupportsFloat | typing.SupportsIndex, qty: typing.SupportsFloat | typing.SupportsIndex, is_buy: bool, ts_ns: typing.SupportsInt | typing.SupportsIndex = 0) -> None`
 - `order_closed(self, order_id: typing.SupportsInt | typing.SupportsIndex) -> None`
 - `replace_strategy(self, index: typing.SupportsInt | typing.SupportsIndex, strategy: Strategy) -> None`
@@ -11686,7 +11686,7 @@ runner.stop()
 | `correct_position(strategy, symbol, position, avg_entry_price=0.0)` | Replace what a strategy holds with the position of the account |
 | `drain()` | Wait until the strategies have been handed everything published so far, the market data kept during a `replace_strategy` included |
 | `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. The strategies' orders reach the simulator through the runner's executor (`set_executor`), an `lrvx.Executor` of yours that passes them on. Returns a dict of counts |
-| `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
+| `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False, base_fee=0.0)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
 
 An executor or a recorder attached while the runner is started gets its `on_start` at once, and the one it replaces its `on_stop`. Attaching the one that is there already changes nothing.
 
@@ -11711,6 +11711,12 @@ order's running totals. The strategy that issued the order receives the event (a
 strategy's id shifted left 32 bits, plus a counter), and the second leg of an OCO goes to the
 strategy of its first leg. An id no attached strategy issued goes to every strategy subscribed to the symbol
 and counts in no position.
+
+A spot exchange may take its fee out of the coins bought: of 1 BTC bought the account gets 0.999.
+Pass that fee of the fill as `base_fee=0.001`, and the position changes by 0.999 while `on_fill` still
+says that 1 BTC was traded. A rebate in the coin is negative. The entry price and the realized PnL do
+not count the fee. Leave it out when the fee is paid in another currency; with a status that is not a
+fill it is a `ValueError`. `CcxtBroker` passes it by itself.
 
 `seed_position(strategy, symbol, position, avg_entry_price=0.0)` sets what a strategy holds before
 any fill is reported: after a restart the account may not be flat, and no `on_order_event` will tell

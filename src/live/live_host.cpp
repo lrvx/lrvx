@@ -239,6 +239,11 @@ void LiveHost::deliverTo(IStrategy& owner, const OrderEvent& event) const
   if (const auto positions = positionsOf(owner))
   {
     event.dispatchTo(*positions);
+    if (!event.baseFee.isZero())
+    {
+      positions->changeWithoutTrade(event.order.symbol, Quantity::fromRaw(-event.baseFee.raw()),
+                                    event.fillPrice);
+    }
   }
   owner.onOrderEvent(event);
 }

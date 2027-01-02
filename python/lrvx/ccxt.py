@@ -174,6 +174,13 @@ the ``clientOrderId``, or else by its symbol, side, quantity and limit price.
 When several may be it, or none is found within half a minute, ``on_error``
 says so.
 
+A spot exchange may keep its fee out of the coins bought. The position of the
+strategy does not count those: it is 0.999 after 1 BTC was bought for a fee of
+0.001 BTC, and ``event.fill_qty`` is 1.0. Where the order does not tell its fee,
+the broker asks for the trades of the order, and corrects the position when it
+knows, after ``on_fill``. Where nothing tells of it, the log has a warning. What
+is left of a position after a sale, and is less than one step, is 0.
+
 A fill that the exchange reports after the end of an order is
 ``PARTIALLY_FILLED``: it changes the position, the order stays ended.
 
@@ -276,6 +283,42 @@ def _ccxt_ts_ns(t: Any) -> int:
 
 def _trade_is_buy(t: Mapping[str, Any]) -> bool:
     return (t.get("side") or "").lower() == "buy"
+
+
+def _fees_of(told: Mapping[str, Any]) -> list:
+    """The fees of an order or a trade, or none if their currency is not told."""
+    fees = [fee for fee in told.get("fees") or [told.get("fee")]
+            if isinstance(fee, Mapping) and fee.get("cost") is not None]
+    return fees if all(fee.get("currency") for fee in fees) else []
+
+
+def _fee_in_coin(o: Mapping[str, Any], coin: set, filled: float, before: float,
+                 fee_before: Optional[float]) -> Optional[float]:
+    """How much of ``coin`` the exchange has kept of the ``filled`` of an order,
+    or None where ``o`` does not say. What it says may be of the last fill alone:
+    that is added to ``fee_before``, the fee of the ``before`` filled earlier."""
+    def in_coin(fees: list) -> float:
+        return sum(float(fee["cost"]) for fee in fees if fee["currency"] in coin)
+
+    trades = [t for t in o.get("trades") or () if isinstance(t, Mapping)]
+    info = o.get("info")
+    info = info if isinstance(info, Mapping) else {}
+    if trades and all(map(_fees_of, trades)):
+        size = sum(float(t.get("amount") or 0.0) for t in trades)
+        fee = sum(in_coin(_fees_of(t)) for t in trades)
+    elif not _fees_of(o) or "fee_usd_equiv" in info:
+        # Kraken streams what the fee is worth in dollars, whatever it is paid in.
+        return None
+    else:
+        fee = in_coin(_fees_of(o))
+        # An execution report, on Binance and its like: "n" is the fee and "l"
+        # the size of this one fill.
+        size = float(info["l"]) if "l" in info and "n" in info else filled
+    if math.isclose(size, filled, rel_tol=1e-9):
+        return fee
+    if fee_before is not None and math.isclose(size, filled - before, rel_tol=1e-6):
+        return fee_before + fee
+    return None
 
 
 def _precision_step(raw: Any, precision_mode: Optional[int] = None) -> Optional[float]:
@@ -775,6 +818,34 @@ class _OrderProgress:
     # fill of it may have been missed.
     end_unknown: bool = False
     condition: Optional[_Condition] = None
+    # Of a spot order: what the exchange has kept of the coin itself as its fee
+    # of the first ``fee_filled``, and how much of it the position counts. The
+    # first ``fee_from`` is in the position with no regard to its fee.
+    fee: float = 0.0
+    fee_filled: float = 0.0
+    fee_from: float = 0.0
+    fee_counted: float = 0.0
+
+    def count_fee(self) -> float:
+        """What the position does not count of the fee yet. It does from now on."""
+        new = self.fee_filled - self.fee_from
+        fee = self.fee * new / self.fee_filled if new > 0 else 0.0
+        # Rounded up, so that the position is never more than the account has.
+        fee = math.ceil(round(fee * 1e8, 4)) / 1e8
+        uncounted, self.fee_counted = round(fee - self.fee_counted, 8), fee
+        return uncounted
+
+    def fee_is_known(self) -> bool:
+        return max(self.fee_filled, self.fee_from) >= self.filled - 1e-12
+
+
+@dataclass
+class _CoinFees:
+    """The fees that were taken off a position in a spot symbol since it was
+    opened, and whether any of it has been closed."""
+
+    total: float = 0.0
+    reduced: bool = False
 
 
 @dataclass
@@ -922,6 +993,10 @@ _ORDERS_STREAM_BY_MARKET_TYPE = frozenset({"gate", "gateeu", "hitbtc", "htx", "x
 
 # How many orders the exchange is asked about at the same time.
 _ORDERS_ASKED_AT_ONCE = 5
+
+# Seconds before each question about the trades of an order, for its fee. The
+# orders stream may tell of it first, and a new trade is not listed at once.
+_FEE_ASKED_AFTER = (0.25, 1.0, 3.0, 10.0)
 
 # Seconds between the first two questions about a market order that close()
 # waits for. Each pause after it is twice as long.
@@ -1191,6 +1266,12 @@ class CcxtBroker:
     _signing_in: Any = field(default_factory=asyncio.Lock, init=False, repr=False)
     _asking_account: Any = field(default_factory=asyncio.Lock, init=False, repr=False)
     _warned_no_fetch_order: bool = field(default=False, init=False, repr=False)
+    # (number of the strategy, lrvx symbol) -> _CoinFees.
+    _coin_fees: dict = field(default_factory=dict, init=False, repr=False)
+    # ccxt order id -> the task that asks for the fee of the order.
+    _fee_questions: dict = field(default_factory=dict, init=False, repr=False)
+    # The ccxt symbols in which there is no use in asking.
+    _fee_not_asked: set = field(default_factory=set, init=False, repr=False)
     # The ccxt symbols whose other open orders have been asked for since run().
     _others_asked: set = field(default_factory=set, init=False, repr=False)
     # Order types whose placement did not call _track_order, already warned of.
@@ -1389,7 +1470,7 @@ class CcxtBroker:
         signal has started meanwhile."""
         run = self._run_now
         while self._run_now is run:
-            tasks = set(self._tasks)
+            tasks = {*self._tasks, *self._fee_questions.values()}
             for stream in self._orders_streams:
                 tasks.update((stream.task, *stream.questions, *stream.searches))
             if all(t.done() for t in tasks):
@@ -1687,6 +1768,8 @@ class CcxtBroker:
                 self._ensure_orders_stream(ccxt_sym, conditional=True)
         for placement in self._lost_placements():
             self._ensure_orders_stream(placement.symbol)
+        for ccxt_id, progress in self._fees_not_known():
+            self._ask_for_fee(ccxt_id, progress)
 
     def _forget_orders(self) -> None:
         """A new runner numbers the orders of its strategies anew."""
@@ -1694,7 +1777,7 @@ class CcxtBroker:
                       self._placements_by_client_id, self._ccxt_orders_by_sym,
                       self._order_progress, self._running_edits, self._placed_by,
                       self._strangers, self._kept_updates, self._order_requests,
-                      self._finished_orders):
+                      self._finished_orders, self._coin_fees):
             known.clear()
 
     # ── Stream loops ──────────────────────────────────────────────────
@@ -3640,6 +3723,7 @@ class CcxtBroker:
             waits = old.condition is not None and not old.condition.triggered
             self._order_progress[new_id] = replace(
                 old, filled=0.0, cost=0.0, end_unknown=False,
+                fee=0.0, fee_filled=0.0, fee_from=0.0, fee_counted=0.0,
                 condition=replace(old.condition) if waits else None)
             old.over = old.end_unknown = True
             self._keep_finished(ccxt_id, old)
@@ -3825,6 +3909,9 @@ class CcxtBroker:
             answers = await asyncio.gather(*(
                 self._ask(fetch, sym, ccxt_id, early=False) for sym, ccxt_id in orders))
             unsettled.update(sym for (sym, _), answer in zip(orders, answers) if answer is False)
+        await asyncio.gather(*(self._take_fee_from_trades(ccxt_id, progress)
+                               for ccxt_id, progress in self._fees_not_known()),
+                             return_exceptions=True)
         for requests in (self._pending_placements, self._running_edits):
             unsettled.update(request.symbol for request in requests.values())
         return unsettled
@@ -3854,6 +3941,8 @@ class CcxtBroker:
                                                 or not self._is_same(ccxt_sym, size, there)):
                     entry = sum(s * avg for s, avg in of_symbol) / there if there else 0.0
                     account[ccxt_sym] = (there, entry)
+                elif ccxt_sym not in unknown and self._held()[ccxt_sym] == size:
+                    self._fees_are_in_position(ccxt_sym)
             if not account:
                 return
             # What was filled before the account was asked is in its position,
@@ -3893,6 +3982,11 @@ class CcxtBroker:
             except Exception as e:
                 self._tell(ccxt_sym, e)
                 return
+            self._fees_are_in_position(ccxt_sym)
+            # What is left of the position is not left by the fees of before.
+            sym = int(self._ccxt_to_sym[ccxt_sym])
+            for key in [key for key in self._coin_fees if key[1] == sym]:
+                del self._coin_fees[key]
             what += (f". The position of the strategy is {_plain(there)} now, and there is no "
                      "on_fill for the difference")
         self._tell(ccxt_sym, RuntimeError(what))
@@ -3944,12 +4038,15 @@ class CcxtBroker:
         """What of ``size`` orders can trade: cut to the step of the exchange,
         and 0 if it takes no order as small."""
         least = ((self._market_of(ccxt_sym).get("limits") or {}).get("amount") or {}).get("min")
+        cut = self._cut_to_step(ccxt_sym, abs(size))
+        return math.copysign(cut, size) if cut >= (least or 0.0) else 0.0
+
+    def _cut_to_step(self, ccxt_sym: str, size: float) -> float:
         try:
-            cut = float(self.exchange.amount_to_precision(ccxt_sym, abs(size))) if size else 0.0
+            return float(self.exchange.amount_to_precision(ccxt_sym, size)) if size else 0.0
         except Exception as e:
             # ccxt refuses what is less than one step.
-            cut = 0.0 if _is_exchange_error(e) else abs(size)
-        return math.copysign(cut, size) if cut >= (least or 0.0) else 0.0
+            return 0.0 if _is_exchange_error(e) else size
 
     async def _price_of_entry(self, ccxt_sym: str) -> float:
         """The last price, or 0.0 when it is not known."""
@@ -4463,8 +4560,8 @@ class CcxtBroker:
         status = str(o.get("status") or "")
         events = []  # (status, fill_qty, fill_price, reject_reason)
 
-        filled = float(o.get("filled") or 0.0)
-        grew = filled - progress.filled
+        filled, before = float(o.get("filled") or 0.0), progress.filled
+        grew = filled - before
         condition = progress.condition
         if condition is not None and not condition.triggered and o.get("triggered"):
             condition.triggered = True
@@ -4503,7 +4600,12 @@ class CcxtBroker:
 
         ccxt_sym = progress.symbol or o.get("symbol")
         sym = self._ccxt_to_sym.get(ccxt_sym)
-        if not events or sym is None or self._runner is None:
+        if sym is None or self._runner is None:
+            return
+        self._learn_fee(progress, o, before)
+        if progress.filled == before:
+            self._correct_by_fee(progress)
+        if not events:
             return
         if progress.side not in ("buy", "sell"):
             if self.on_error:
@@ -4514,13 +4616,174 @@ class CcxtBroker:
         ts_ns = _ccxt_ts_ns(o)
         for event_status, qty, price, reason in events:
             try:
+                fee = self._fee_off_position(progress, qty) if qty else 0.0
                 self._runner.on_order_event(
                     progress.lrvx_id, int(sym), progress.side, event_status,
                     order_type=progress.order_type, fill_qty=qty, fill_price=price,
-                    ts_ns=ts_ns, reject_reason=reason)
+                    ts_ns=ts_ns, reject_reason=reason, **({"base_fee": fee} if fee else {}))
             except BaseException as e:
                 if self.on_error:
                     self.on_error(str(ccxt_sym), e)
+        if progress.filled != before:
+            self._ask_for_fee(ccxt_id, progress)
+
+    # ── Fees in the coin itself ───────────────────────────────────────
+
+    def _coins(self, ccxt_sym: Optional[str], side: str = "base") -> set:
+        """How the exchange may call the coin. Hyperliquid names the fee of
+        BTC/USDC in UBTC."""
+        market = self._market_of(ccxt_sym)
+        return {market.get(side), market.get(f"{side}Name")} - {None}
+
+    def _strategy_of(self, progress: _OrderProgress) -> Any:
+        """The strategy that holds the coins of a spot order."""
+        # An order id is (number of the strategy << 32) + n.
+        number = progress.lrvx_id >> 32
+        if 0 < number <= len(self._strategies) and self._is_spot(progress.symbol):
+            return self._strategies[number - 1]
+        return None
+
+    def _learn_fee(self, progress: _OrderProgress, o: Mapping[str, Any], before: float) -> None:
+        """Note what ``o`` says of the fee, when ``before`` of the order was
+        filled until now. The same may be told more than once."""
+        filled = progress.filled
+        if not filled or self._strategy_of(progress) is None:
+            return
+        if abs(float(o.get("filled") or 0.0) - filled) > 1e-12:
+            return
+        last_only = progress.fee if progress.fee_filled >= before - 1e-12 else None
+        try:
+            fee = _fee_in_coin(o, self._coins(progress.symbol), filled, before, last_only)
+        except (TypeError, ValueError):
+            return
+        known = abs(progress.fee) if progress.fee_filled >= filled - 1e-12 else -1.0
+        if fee is not None and known < abs(fee) < filled:
+            progress.fee, progress.fee_filled = fee, filled
+
+    def _fee_off_position(self, progress: _OrderProgress, fill: float) -> float:
+        """How much less than by ``fill`` the position is to change: by the
+        fee, and by what would be left of a closed position and is none."""
+        strategy = self._strategy_of(progress)
+        if strategy is None:
+            return 0.0
+        sym = int(self._ccxt_to_sym[progress.symbol])
+        key = (progress.lrvx_id >> 32, sym)
+        fees = self._coin_fees.setdefault(key, _CoinFees())
+        fee = progress.count_fee()
+        held = strategy.position(sym)
+        fill = round(fill if progress.side == "buy" else -fill, 8)
+        traded = round(held + fill, 8)
+        left = round(traded - fee, 8)
+        fees.total = round(fees.total + fee, 8)
+        fees.reduced = fees.reduced or held * fill < 0
+        # It is closed when the fills make it 0, with the fees or without them,
+        # and when what is left of it is less than one step.
+        if not traded or fees.total and (
+                not round(left + fees.total, 8)
+                or fees.reduced and not self._cut_to_step(progress.symbol, abs(left))):
+            left = 0.0
+        if not left:
+            del self._coin_fees[key]
+        return round(traded - left, 8)
+
+    def _correct_by_fee(self, progress: _OrderProgress) -> None:
+        """Let the position count a fee that was not known with the fill."""
+        try:
+            off = self._fee_off_position(progress, 0.0) if progress.filled else 0.0
+            if not off:
+                return
+            strategy, sym = self._strategy_of(progress), int(self._ccxt_to_sym[progress.symbol])
+            held = strategy.position(sym)
+            left = round(held - off, 8)
+            # 0.0 keeps the entry price. It stays below zero or above it, but
+            # for a fee of more than was held.
+            entry = 0.0 if held * left >= 0 else progress.cost / progress.filled
+            self._runner.correct_position(strategy, sym, left, entry)
+        except Exception as e:
+            self._tell(progress.symbol, e)
+
+    def _fees_are_in_position(self, ccxt_sym: str) -> None:
+        """The position of the symbol is the one of the account now."""
+        for progress in (*self._order_progress.values(), *self._finished_orders.values()):
+            if progress.symbol == ccxt_sym:
+                progress.fee_from, progress.fee_counted = progress.filled, 0.0
+
+    def _fee_is_asked(self, progress: _OrderProgress) -> bool:
+        """Whether the trades of the order may tell a fee that is not known. The
+        fee of a sale is paid out of what it brings."""
+        return (progress.side == "buy" and not progress.fee_is_known()
+                and progress.symbol not in self._fee_not_asked
+                and self._strategy_of(progress) is not None)
+
+    def _fees_not_known(self) -> list:
+        return [(ccxt_id, progress)
+                for ccxt_id, progress in (*self._order_progress.items(),
+                                          *self._finished_orders.items())
+                if self._fee_is_asked(progress)]
+
+    def _ask_for_fee(self, ccxt_id: str, progress: _OrderProgress) -> None:
+        # What is filled while there is no run() is asked about by the next one.
+        if (self._run_now is not None and ccxt_id not in self._fee_questions
+                and self._fee_is_asked(progress)):
+            question = self._fee_questions[ccxt_id] = asyncio.create_task(
+                self._find_fee(ccxt_id, progress), name=f"ccxt-fee-{ccxt_id}")
+            question.add_done_callback(lambda _: self._fee_questions.pop(ccxt_id, None))
+
+    async def _find_fee(self, ccxt_id: str, progress: _OrderProgress) -> None:
+        """Ask for the trades of the order until they tell its fee."""
+        why, asked_for, pauses = "", 0.0, []
+        while True:
+            if progress.filled > asked_for:
+                asked_for, pauses = progress.filled, list(_FEE_ASKED_AFTER)
+            if not pauses:
+                break
+            await asyncio.sleep(pauses.pop(0))
+            if not self._fee_is_asked(progress):
+                return
+            try:
+                why = await self._take_fee_from_trades(ccxt_id, progress)
+            except Exception as e:
+                why = f"{type(e).__name__}: {e}"
+            if not self._fee_is_asked(progress):
+                break
+        if why and not progress.fee_is_known():
+            logger.warning(
+                "ccxt broker: the fee of order %s in %s is not known (%s). If %s has taken it out "
+                "of the coins bought, the position of the strategy is more than the account has, "
+                "and an order to sell all of it is refused", ccxt_id, progress.symbol, why,
+                self.exchange_id)
+
+    async def _take_fee_from_trades(self, ccxt_id: str, progress: _OrderProgress) -> str:
+        """Ask for the trades of the order, and count the fee they tell of.
+        Returns why it is still not known, or ``""``."""
+        ccxt_sym, number = progress.symbol, self._name_of(ccxt_id)[0]
+        has = getattr(self.exchange, "has", None)
+        can = [name for key, name in (("fetchOrderTrades", "fetch_order_trades"),
+                                      ("fetchMyTrades", "fetch_my_trades"))
+               if hasattr(self.exchange, name)
+               and (not isinstance(has, Mapping) or has.get(key) is True)]
+        if not can:
+            self._fee_not_asked.add(ccxt_sym)
+            return f"neither its orders nor a list of trades on {self.exchange_id} tell of it"
+        async with self._asking:
+            if can[0] == "fetch_order_trades":
+                trades = await self.exchange.fetch_order_trades(number, ccxt_sym)
+            else:
+                trades = [t for t in await self.exchange.fetch_my_trades(ccxt_sym) or ()
+                          if str(t.get("order") or "") == number]
+        filled = progress.filled
+        if abs(sum(float(t.get("amount") or 0.0) for t in trades or ()) - filled) > 1e-9 * filled:
+            return "not all of its trades are listed"
+        self._learn_fee(progress, {"filled": filled, "trades": trades}, filled)
+        if not progress.fee_is_known():
+            self._fee_not_asked.add(ccxt_sym)
+            return "its trades do not tell of it"
+        if all(fee["currency"] in self._coins(ccxt_sym, "quote")
+               for t in trades for fee in _fees_of(t)):
+            # Then it is so for every order that buys in this symbol.
+            self._fee_not_asked.add(ccxt_sym)
+        self._correct_by_fee(progress)
+        return ""
 
     def _note_order_closed(self, o: Mapping[str, Any]) -> None:
         """Forget an order the exchange reports finished, and pass the news

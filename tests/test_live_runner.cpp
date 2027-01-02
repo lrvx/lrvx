@@ -826,6 +826,37 @@ TEST(Runner, AFillIsCountedBeforeItsStrategyHearsOfIt)
   EXPECT_EQ(asked, 2);
 }
 
+// The fee of a spot exchange in the coin bought.
+TEST(Runner, AFeeInTheCoinComesOffThePositionBeforeItsStrategyHearsOfTheFill)
+{
+  Runner runner;
+  HookedStrategy strategy(1);
+  std::vector<std::pair<Quantity, Quantity>> seen;
+  strategy.whenOrder = [&](const OrderEvent& event)
+  { seen.emplace_back(event.fillQty, strategy.position(kSymbol)); };
+  runner.addStrategy(strategy);
+  runner.start();
+  const auto fill = [&](uint32_t n, Side side, double size, double at, double fee)
+  {
+    OrderEvent event = fillOf(orderIdOf(1, n), kSymbol, side, size, at);
+    event.baseFee = quantity(fee);
+    runner.onOrderEvent(event);
+  };
+  fill(1, Side::BUY, 1.0, 100.0, 0.001);
+  fill(2, Side::BUY, 1.0, 100.0, -0.002);  // a rebate
+  fill(3, Side::SELL, 1.0, 110.0, 0.0);
+  fill(4, Side::SELL, 1.5, 110.0, 0.001);  // through zero
+  runner.stop();
+
+  EXPECT_EQ(seen, (std::vector<std::pair<Quantity, Quantity>>{{quantity(1.0), quantity(0.999)},
+                                                              {quantity(1.0), quantity(2.001)},
+                                                              {quantity(1.0), quantity(1.001)},
+                                                              {quantity(1.5), quantity(-0.5)}}));
+  const auto positions = runner.positionsOf(strategy);
+  EXPECT_EQ(positions->getAverageEntryPrice(kSymbol), price(110.0));
+  EXPECT_EQ(positions->getRealizedPnl(kSymbol), price(20.01));
+}
+
 class OcoExecutor : public CountingExecutor
 {
  public:
