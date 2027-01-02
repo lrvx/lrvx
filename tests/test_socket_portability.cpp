@@ -1,9 +1,11 @@
 // The socket layer, exercised rather than declared. A portability header
 // that nothing calls proves only that it compiles.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <future>
 #include <string>
 #include <thread>
 #include <vector>
@@ -16,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include "lrvx/net/socket.h"
+#include "lrvx/util/transport.h"
 
 using namespace lrvx::net;
 
@@ -217,6 +220,194 @@ TEST(Socket, PollSeesReadableAndTimesOut)
   closeSocket(accepted);
   closeSocket(client);
   closeSocket(server);
+}
+
+TEST(Socket, PollWriteWaitsUntilThePeerMakesRoom)
+{
+  Handle server = kInvalid;
+  const uint16_t port = listenLoopback(server);
+  Handle client = connectLoopback(port);
+  Handle accepted = acceptWithin(server, 2000);
+  ASSERT_TRUE(valid(accepted));
+  ASSERT_TRUE(suppressSigPipe(client));
+  ASSERT_TRUE(setNonBlocking(client, true));
+  // Something to read is there all the time, and is not what is waited for.
+  ASSERT_EQ(sendNoSignal(accepted, "x", 1), 1);
+  ASSERT_TRUE(pollRead(client, 2000).readable);
+
+  const auto room = pollWrite(client, 1000);
+  EXPECT_TRUE(room.writable);
+  ASSERT_FALSE(room.readable);
+  EXPECT_FALSE(room.timedOut);
+
+  // The kernel moves bytes to the peer after a refused send, so the buffers are
+  // full only when a wait after it finds no room either.
+  const std::string chunk(65536, 'x');
+  size_t sent = 0;
+  PollResult full;
+  while (!full.timedOut && sent < (size_t{1} << 30))
+  {
+    const long n = sendNoSignal(client, chunk.data(), chunk.size());
+    if (n > 0)
+    {
+      sent += static_cast<size_t>(n);
+      continue;
+    }
+    ASSERT_TRUE(wouldBlock(lastError()));
+    full = pollWrite(client, 50);
+  }
+  EXPECT_TRUE(full.timedOut);
+  EXPECT_FALSE(full.writable);
+
+  std::string got(65536, '\0');
+  size_t received = 0;
+  while (received < sent)
+  {
+    const long n = receive(accepted, got.data(), got.size());
+    ASSERT_GT(n, 0);
+    received += static_cast<size_t>(n);
+  }
+  EXPECT_TRUE(pollWrite(client, 1000).writable);
+
+  closeSocket(accepted);
+  closeSocket(client);
+  closeSocket(server);
+}
+
+// A server does this to a connection whose client says nothing more and reads
+// nothing: the thread that waits on it has to come back, and by the shutdown.
+// Windows also ends such a send() by itself, about a second later and sometimes
+// after more than two, so the limit there is shorter than that. Elsewhere the
+// thread comes back at once or never.
+namespace
+{
+
+struct WaitingConnection
+{
+  Handle client{kInvalid};
+  Handle accepted{kInvalid};
+  std::atomic<size_t> moved{0};
+  std::future<void> end;
+  std::thread thread;
+};
+
+// Runs `wait` on every connection, lets the threads block, shuts the
+// connections down and counts the threads that do not come back.
+template <typename Wait, typename BeforeShutdown>
+void expectShutdownFrees(Wait wait, BeforeShutdown beforeShutdown)
+{
+  constexpr size_t kConnections = 32;
+#if defined(_WIN32)
+  constexpr auto kLimit = std::chrono::milliseconds(500);
+#else
+  constexpr auto kLimit = std::chrono::seconds(10);
+#endif
+  Handle server = kInvalid;
+  const uint16_t port = listenLoopback(server);
+  std::vector<WaitingConnection> all(kConnections);
+  for (auto& c : all)
+  {
+    c.client = connectLoopback(port);
+    c.accepted = acceptWithin(server, 2000);
+    ASSERT_TRUE(valid(c.accepted));
+    ASSERT_TRUE(suppressSigPipe(c.accepted));
+  }
+  for (auto& c : all)
+  {
+    std::promise<void> ended;
+    c.end = ended.get_future();
+    c.thread = std::thread([&c, wait, ended = std::move(ended)]() mutable
+                           {
+                             wait(c);
+                             ended.set_value(); });
+  }
+
+  const auto movedByAll = [&all]
+  {
+    size_t sum = 0;
+    for (const auto& c : all)
+    {
+      sum += c.moved.load();
+    }
+    return sum;
+  };
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  size_t before = 0;
+  size_t now = movedByAll();
+  do
+  {
+    before = now;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    now = movedByAll();
+  } while (now != before && std::chrono::steady_clock::now() < deadline);
+  EXPECT_EQ(now, before) << "the threads never came to wait";
+
+  for (auto& c : all)
+  {
+    EXPECT_EQ(c.end.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
+    beforeShutdown(c);
+  }
+  for (auto& c : all)
+  {
+    shutdownBoth(c.accepted);
+  }
+  const auto freedBy = std::chrono::steady_clock::now() + kLimit;
+  size_t stillWaiting = 0;
+  for (auto& c : all)
+  {
+    stillWaiting += c.end.wait_until(freedBy) != std::future_status::ready;
+  }
+  EXPECT_EQ(stillWaiting, 0u) << "of " << kConnections;
+
+  for (auto& c : all)
+  {
+    closeSocket(c.client);  // frees the thread if the shutdown has not
+    c.thread.join();
+    closeSocket(c.accepted);
+  }
+  closeSocket(server);
+}
+
+void sendUntilRefused(WaitingConnection& c)
+{
+  const std::string chunk(65536, 'x');
+  for (long n = 0; (n = sendNoSignal(c.accepted, chunk.data(), chunk.size())) > 0;)
+  {
+    c.moved += static_cast<size_t>(n);
+  }
+}
+
+}  // namespace
+
+TEST(Socket, ShutdownFreesABlockedSend)
+{
+  expectShutdownFrees(sendUntilRefused, [](WaitingConnection&) {});
+}
+
+TEST(Socket, ShutdownFreesABlockedSendAlsoAfterThePeerClosedItsHalf)
+{
+  expectShutdownFrees(sendUntilRefused,
+                      [](WaitingConnection& c)
+                      {
+#if defined(_WIN32)
+                        ASSERT_EQ(::shutdown(c.client, SD_SEND), 0);
+#else
+                        ASSERT_EQ(::shutdown(c.client, SHUT_WR), 0);
+#endif
+                        char byte = 0;
+                        ASSERT_EQ(receive(c.accepted, &byte, 1), 0);  // the news has arrived
+                      });
+}
+
+TEST(Socket, ShutdownFreesABlockedReceive)
+{
+  expectShutdownFrees(
+      [](WaitingConnection& c)
+      {
+        char byte = 0;
+        EXPECT_LE(receive(c.accepted, &byte, 1), 0);
+      },
+      [](WaitingConnection&) {});
 }
 
 TEST(Socket, AddressParsingAcceptsWhatItShouldAndRefusesWhatItShouldNot)
@@ -503,5 +694,64 @@ TEST(Socket, ASignalDuringAWaitIsReportedAsInterruptedNotAsAnError)
   closeSocket(acc);
   closeSocket(cli);
   closeSocket(srv);
+}
+
+// A signal the process handles is not the peer's doing: the rest of the bytes
+// still goes out, and in order.
+TEST(Transport, AWriteGoesOnAfterASignal)
+{
+  struct sigaction sa
+  {
+  };
+  sa.sa_handler = &onSignal;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = 0;
+  struct sigaction prev
+  {
+  };
+  ASSERT_EQ(::sigaction(SIGUSR1, &sa, &prev), 0);
+
+  Handle server = kInvalid;
+  const uint16_t port = listenLoopback(server);
+  Handle client = connectLoopback(port);
+  Handle accepted = acceptWithin(server, 2000);
+  ASSERT_TRUE(valid(accepted));
+  ASSERT_TRUE(suppressSigPipe(accepted));
+  // As every gateway sets it. A send with a timeout is not restarted.
+  ASSERT_TRUE(setSendTimeout(accepted, 30'000));
+
+  // More than both sockets hold, so the writer waits until somebody reads.
+  std::vector<uint8_t> sent(size_t{32} << 20);
+  for (size_t i = 0; i < sent.size(); ++i)
+  {
+    sent[i] = static_cast<uint8_t>(i % 251);
+  }
+  std::promise<bool> result;
+  std::thread writer([&]
+                     {
+                       result.set_value(writeAll(accepted, sent.data(), sent.size()));
+                       shutdownBoth(accepted); });
+  std::future<bool> written = result.get_future();
+  for (int i = 0; i < 20; ++i)
+  {
+    EXPECT_EQ(written.wait_for(std::chrono::milliseconds(10)), std::future_status::timeout);
+    ::pthread_kill(writer.native_handle(), SIGUSR1);
+  }
+
+  std::vector<uint8_t> got;
+  std::vector<uint8_t> chunk(65536);
+  for (long n = 1; n > 0;)
+  {
+    n = receive(client, chunk.data(), chunk.size());
+    got.insert(got.end(), chunk.begin(), chunk.begin() + std::max(n, 0L));
+  }
+  EXPECT_TRUE(written.get());
+  EXPECT_TRUE(got == sent) << got.size() << " bytes of " << sent.size();
+
+  writer.join();
+  ::sigaction(SIGUSR1, &prev, nullptr);
+  closeSocket(accepted);
+  closeSocket(client);
+  closeSocket(server);
 }
 #endif

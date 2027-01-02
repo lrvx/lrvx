@@ -35,6 +35,8 @@ Everything after `tape_path` is keyword-only; `bucket_ns` is required.
 - Snapshots are keyed on the floor of each event timestamp onto the `bucket_ns` grid. Consecutive snapshots therefore advance by `bucket_ns`.
 - The snapshot emitted for bucket `B` captures the ladder state right before the first event of bucket `B + bucket_ns`. The state is exclusive of any event in the next bucket; the snapshot for the final bucket reflects every event seen.
 - Buckets with no book events are skipped.
+- `t_from` and `t_to` are half-open: an event at `t_from` is included, an event at `t_to` is not.
+- With `t_from`, the book of a symbol begins with its first snapshot in the range, and the iterator yields nothing for the symbol before that. A delta only says what changed, so the levels that did not change since the last snapshot would be missing. Start early enough to include a snapshot. Without `t_from`, a tape that has only deltas is rebuilt from them.
 - When `symbol_id` is not set and the tape carries multiple symbols, the iterator yields one snapshot per (bucket, symbol).
 - `levels` caps the number of levels surfaced per side; pass `0` to surface the full reconstructed ladder. Events deeper than `levels` are still applied — only the surfaced view is trimmed.
 - `reorder_window_ns` is forwarded to the internal `DataReader`. It is not needed for correctness here: the wrapper stable-sorts the event headers by `exchange_ts_ns` before applying them, so arrival-order inversions on unsorted captures are already handled. The knob is there because other ways of reading a tape do enforce the window.
@@ -52,6 +54,7 @@ Everything after `tape_path` is keyword-only; `ts_ns` is required.
 
 - Walks events with `exchange_ts_ns <= ts_ns` and returns the most recent state.
 - Returns `None` when the tape has no book events for the requested symbol up to `ts_ns`.
+- With `t_from`, the walk starts there and the book begins with the first snapshot at or after it, as in the iterator. Returns `None` when there is no snapshot between `t_from` and `ts_ns`.
 - Without a `symbol_id` filter on a multi-symbol tape, returns the snapshot for whichever symbol carried the most recent book event.
 
 ## Performance

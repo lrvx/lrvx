@@ -135,7 +135,9 @@ bookBus->subscribe(strategy.get());
 execBus->subscribe(strategy.get());
 
 // Add optional subscribers. The second parameter is `required` and
-// defaults to true — pass false to let a slow consumer drop events.
+// defaults to true. Pass false for a consumer the bus can go on without if
+// its handler throws. To let a slow one drop events as well, set
+// `dropBehindOptional` in the bus health config.
 tradeBus->subscribe(logger.get(), /*required=*/false);
 tradeBus->subscribe(metrics.get(), /*required=*/false);
 ```
@@ -273,7 +275,7 @@ stateDiagram-v2
 | `MARKET_POSITION_CHANGED` | Resting order crossed a categorical position boundary (backtest only) |
 | `REPLACE_SUBMITTED` | Replace request sent |
 | `REPLACE_ACCEPTED` | Replace acknowledged after ack latency |
-| `REPLACE_REJECTED` | Replace refused (original already filled or not replaceable) |
+| `REPLACE_REJECTED` | Replace refused (original already ended or not replaceable) |
 | `REJECTED_RATE_LIMIT` | Refused pre-submission by client-side rate-limit enforcement |
 | `PENDING_ONCHAIN` | Broadcast to the mempool, not yet confirmed (DEX) |
 | `REVERTED` | Chain rejected the transaction (DEX) |

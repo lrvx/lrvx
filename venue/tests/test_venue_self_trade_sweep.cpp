@@ -222,15 +222,18 @@ TYPED_TEST(SelfTradeSweep, AFillOrKillFillsExactlyWhenAnImmediateOrderWould)
     for (int i = 0; i < makers; ++i)
     {
       const double size = pick(1, 6);
-      NewOrder m = limit(static_cast<OrderId>(i + 1), Side::SELL, 100 + pick(0, 2), size,
-                         pick(0, 3) == 0 ? OWN : static_cast<uint64_t>(pick(1, 3)));
+      const double price = 100 + pick(0, 2);
+      const uint64_t account = pick(0, 3) == 0 ? OWN : static_cast<uint64_t>(pick(1, 3));
+      NewOrder m = limit(static_cast<OrderId>(i + 1), Side::SELL, price, size, account);
       if (size > 2 && pick(0, 2) == 0)
       {
         m.visibleQuantity = qty(pick(1, 2));
       }
       book.push_back(m);
     }
-    NewOrder taker = limit(99, Side::BUY, 100 + pick(0, 2), pick(1, 14), OWN);
+    const double reach = 100 + pick(0, 2);
+    const int wanted = pick(1, 14);
+    NewOrder taker = limit(99, Side::BUY, reach, wanted, OWN);
     taker.stp = kModes[pick(0, 3)];
     const MatchPolicy policy = kPolicies[pick(0, 1)];
 

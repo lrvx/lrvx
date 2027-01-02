@@ -12,9 +12,11 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <memory>
 #include <utility>
 #include <vector>
 
+#include "bindings_common.h"
 #include "lrvx/backtest/account.h"
 
 namespace py = pybind11;
@@ -36,16 +38,23 @@ inline void bindAccount(py::module_& m)
   // before are gone for the overloaded ones: `&Account::setEquity` no longer
   // names a single function.
   py::class_<lrvx::Account>(m, "Account")
-      .def(py::init<uint64_t, double>(),
+      .def(py::init([](uint64_t accountId, double equity)
+                    {
+                      requireFinite("Account", {{"equity", equity}});
+                      return std::make_unique<lrvx::Account>(accountId, equity); }),
            py::arg("account_id") = 0,
            py::arg("equity") = 0.0)
       .def("account_id", &lrvx::Account::accountId)
       .def("equity", [](const lrvx::Account& self)
            { return self.equity().toDouble(); })
       .def("set_equity", [](lrvx::Account& self, double equity)
-           { self.setEquity(equity); }, py::arg("equity"))
+           {
+             requireFinite("set_equity", {{"equity", equity}});
+             self.setEquity(equity); }, py::arg("equity"))
       .def("add_equity", [](lrvx::Account& self, double delta)
-           { self.addEquity(delta); }, py::arg("delta"))
+           {
+             requireFinite("add_equity", {{"delta", delta}});
+             self.addEquity(delta); }, py::arg("delta"))
       .def("margin_mode", &lrvx::Account::marginMode)
       .def("set_margin_mode", [](lrvx::Account& self, py::object mode)
            {
@@ -58,7 +67,12 @@ inline void bindAccount(py::module_& m)
                self.setMarginMode(mode.cast<lrvx::MarginMode>());
              } }, "Accepts a MarginMode enum or a string name (cross, isolated).", py::arg("mode"))
       .def("open_position", [](lrvx::Account& self, lrvx::SymbolId symbol, double quantity, double entryPrice, double isolatedEquity, double contractMultiplier, bool isLongOption)
-           { self.openPosition(symbol, quantity, entryPrice, isolatedEquity, contractMultiplier, isLongOption); }, py::arg("symbol"), py::arg("quantity"), py::arg("entry_price"), py::arg("isolated_equity") = 0.0, py::arg("contract_multiplier") = 1.0, py::arg("is_long_option") = false)
+           {
+             requireFinite("open_position", {{"quantity", quantity},
+                                             {"entry_price", entryPrice},
+                                             {"isolated_equity", isolatedEquity},
+                                             {"contract_multiplier", contractMultiplier}});
+             self.openPosition(symbol, quantity, entryPrice, isolatedEquity, contractMultiplier, isLongOption); }, py::arg("symbol"), py::arg("quantity"), py::arg("entry_price"), py::arg("isolated_equity") = 0.0, py::arg("contract_multiplier") = 1.0, py::arg("is_long_option") = false)
       .def("close_position", &lrvx::Account::closePosition, py::arg("symbol"))
       .def("position_count", &lrvx::Account::positionCount)
       .def("set_mark", [](lrvx::Account& self, lrvx::SymbolId symbol, double price, int64_t tsNs)
@@ -76,9 +90,13 @@ inline void bindAccount(py::module_& m)
       .def("margin_unrealised_pnl", [](const lrvx::Account& self)
            { return self.marginUnrealisedPnl().toDouble(); })
       .def("cross_headroom", [](const lrvx::Account& self, double tierFraction)
-           { return self.crossHeadroom(tierFraction).toDouble(); }, py::arg("tier_fraction"))
+           {
+             requireFinite("cross_headroom", {{"tier_fraction", tierFraction}});
+             return self.crossHeadroom(tierFraction).toDouble(); }, py::arg("tier_fraction"))
       .def("record_fill", [](lrvx::Account& self, int64_t tsNs, double notional, lrvx::SymbolId symbol)
-           { self.recordFill(tsNs, notional, symbol); }, py::arg("ts_ns"), py::arg("notional"), py::arg("symbol") = lrvx::SymbolId{0})
+           {
+             requireFinite("record_fill", {{"notional", notional}});
+             self.recordFill(tsNs, notional, symbol); }, py::arg("ts_ns"), py::arg("notional"), py::arg("symbol") = lrvx::SymbolId{0})
       .def("rolling_notional_by_symbol_30d", [](const lrvx::Account& self)
            {
              std::vector<std::pair<lrvx::SymbolId, double>> out;
@@ -91,7 +109,9 @@ inline void bindAccount(py::module_& m)
            { return self.rollingNotional30d().toDouble(); })
       .def("reset_rolling", &lrvx::Account::resetRolling)
       .def("reset", [](lrvx::Account& self, double equity)
-           { self.reset(equity); }, py::arg("equity"),
+           {
+             requireFinite("reset", {{"equity", equity}});
+             self.reset(equity); }, py::arg("equity"),
            "Clear every open position and mark, reset the 30-day rolling "
            "notional window, and set equity to `equity`. Use this to reuse "
            "one Account across repeated backtest or RL-training episodes "

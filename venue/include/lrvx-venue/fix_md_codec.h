@@ -37,7 +37,9 @@
 #include "lrvx-venue/decimal_wire.h"
 #include "lrvx-venue/fix_codec.h"
 #include "lrvx-venue/md_encoder.h"
+#include "lrvx-venue/symbol_scales.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -210,19 +212,19 @@ class FixMdCodec
     b += SOH;
   }
 
-  static void addPrice(std::string& b, int tag, Price p)
+  static void addPrice(std::string& b, int tag, Price p, int64_t scale)
   {
     b += std::to_string(tag);
     b += '=';
-    decwire::append(b, p.raw());
+    decwire::append(b, p.raw(), scale);
     b += SOH;
   }
 
-  static void addQty(std::string& b, int tag, Quantity q)
+  static void addQty(std::string& b, int tag, Quantity q, int64_t scale)
   {
     b += std::to_string(tag);
     b += '=';
-    decwire::append(b, q.raw());
+    decwire::append(b, q.raw(), scale);
     b += SOH;
   }
 
@@ -265,7 +267,10 @@ class FixMdEncoder final : public MdEncoder
   // Lead byte of a FIX stream: '8', the first byte of BeginString "8=FIX.4.4".
   static constexpr uint8_t kLeadByte = static_cast<uint8_t>('8');
 
-  explicit FixMdEncoder(FixMdConfig cfg = {}) : cfg_(std::move(cfg)) {}
+  explicit FixMdEncoder(SymbolScales scales, FixMdConfig cfg = {})
+      : scales_(std::move(scales)), cfg_(std::move(cfg))
+  {
+  }
 
   const char* name() const noexcept override { return "FIX"; }
 
@@ -363,14 +368,15 @@ class FixMdEncoder final : public MdEncoder
   // reading an idle book.
   void snapshot(SymbolId symbol, const MdSnapshot& snap, std::vector<uint8_t>& out) override
   {
-    const Sub* s = find(symbol);
+    const auto once = once_.extract(symbol);
+    const Sub* s = once.empty() ? find(symbol) : &once.mapped();
     if (s == nullptr)
     {
       return;
     }
     if (snap.hasStatus)
     {
-      securityStatus(snap.status, out);
+      securityStatus(snap.status, *s, out);
     }
     if (snap.hasDerivatives)
     {
@@ -388,6 +394,7 @@ class FixMdEncoder final : public MdEncoder
     FixMdCodec::add(b, 262, s->reqId);
     FixMdCodec::add(b, 55, std::to_string(symbol));
     FixMdCodec::add(b, 268, std::to_string(entries));
+    const SymbolScale scale = scales_.of(symbol);
     for (const MdMessage& m : snap.orders)
     {
       if (m.symbol != symbol)
@@ -400,8 +407,8 @@ class FixMdEncoder final : public MdEncoder
         continue;
       }
       FixMdCodec::add(b, 269, std::string(1, et));
-      FixMdCodec::addPrice(b, 270, m.price);
-      FixMdCodec::addQty(b, 271, m.qty);
+      FixMdCodec::addPrice(b, 270, m.price, scale.price);
+      FixMdCodec::addQty(b, 271, m.qty, scale.qty);
       FixMdCodec::addTime(b, 273, m.engineTsNs);
       FixMdCodec::add(b, 278, std::to_string(m.id));
     }
@@ -419,7 +426,7 @@ class FixMdEncoder final : public MdEncoder
     }
     if (m.type == MdType::TradingStatus)
     {
-      securityStatus(m, out);
+      securityStatus(m, *s, out);
       return;
     }
     if (m.type == MdType::DerivativesUpdate)
@@ -439,11 +446,12 @@ class FixMdEncoder final : public MdEncoder
     // exactly what a consumer measuring it needs.
     FixMdCodec::addTime(b, 60, m.engineTsNs);
     FixMdCodec::add(b, 268, "1");
+    const SymbolScale scale = scales_.of(m.symbol);
     FixMdCodec::add(b, 279, std::string(1, updateAction(m)));
     FixMdCodec::add(b, 269, std::string(1, et));
     FixMdCodec::add(b, 55, std::to_string(m.symbol));
-    FixMdCodec::addPrice(b, 270, m.price);
-    FixMdCodec::addQty(b, 271, m.qty);
+    FixMdCodec::addPrice(b, 270, m.price, scale.price);
+    FixMdCodec::addQty(b, 271, m.qty, scale.qty);
     FixMdCodec::addTime(b, 273, m.engineTsNs);
     FixMdCodec::add(b, 278, std::to_string(m.id));
     emit(out, b);
@@ -469,6 +477,7 @@ class FixMdEncoder final : public MdEncoder
       reqId = s->reqId;
     }
     subs_.erase(symbol);  // a rejected request leaves no subscription behind
+    once_.erase(symbol);
     std::string b = header("Y");
     FixMdCodec::add(b, 262, reqId);
     FixMdCodec::add(b, 281, reason == MdRejectReason::UnknownSymbol ? "0" : "4");
@@ -605,9 +614,15 @@ class FixMdEncoder final : public MdEncoder
     std::vector<SymbolId> symbols;
     for (const auto& [tag, val] : f)
     {
-      if (tag == 55)
+      if (tag != 55)
       {
-        symbols.push_back(static_cast<SymbolId>(std::strtoul(val.c_str(), nullptr, 10)));
+        continue;
+      }
+      const auto symbol = static_cast<SymbolId>(std::strtoul(val.c_str(), nullptr, 10));
+      // A symbol named twice in one request is asked for once.
+      if (std::find(symbols.begin(), symbols.end(), symbol) == symbols.end())
+      {
+        symbols.push_back(symbol);
       }
     }
     if (symbols.empty())
@@ -624,7 +639,9 @@ class FixMdEncoder final : public MdEncoder
         out.push_back(MdRequest{MdRequestKind::Unsubscribe, s, 0, false});
         continue;
       }
-      subs_[s] = want;
+      // A book on its own goes out under its own name and sides, and leaves the
+      // subscription the symbol may have as it is.
+      (subType == "0" ? once_ : subs_)[s] = want;
       // FIX market data has no seq-based resend: a re-request is answered with
       // a fresh full refresh, so every subscribe starts from the snapshot.
       out.push_back(MdRequest{MdRequestKind::Subscribe, s, 0, subType == "0"});
@@ -662,14 +679,10 @@ class FixMdEncoder final : public MdEncoder
   // auction phase. Not gated on a subscription's MDEntryType filter -- a
   // subscriber that asked for trades only still has to know the instrument
   // stopped trading.
-  void securityStatus(const MdMessage& m, std::vector<uint8_t>& out)
+  void securityStatus(const MdMessage& m, const Sub& s, std::vector<uint8_t>& out)
   {
-    const Sub* s = find(m.symbol);
     std::string b = header("f", m.sendTsNs);
-    if (s != nullptr)
-    {
-      FixMdCodec::add(b, 324, s->reqId);  // SecurityStatusReqID: the request this answers
-    }
+    FixMdCodec::add(b, 324, s.reqId);  // SecurityStatusReqID: the request this answers
     FixMdCodec::add(b, 55, std::to_string(m.symbol));
     FixMdCodec::add(b, 326, statusValue(m.status));
     FixMdCodec::addTime(b, 60, m.engineTsNs);
@@ -687,18 +700,19 @@ class FixMdEncoder final : public MdEncoder
     FixMdCodec::add(b, 262, s.reqId);
     FixMdCodec::addTime(b, 60, m.engineTsNs);
     FixMdCodec::add(b, 268, "2");
+    const SymbolScale scale = scales_.of(m.symbol);
     FixMdCodec::add(b, 279, std::string(1, FixMdCodec::kChange));
     FixMdCodec::add(b, 269, std::string(1, FixMdCodec::kSettlement));
     FixMdCodec::add(b, 55, std::to_string(m.symbol));
-    FixMdCodec::addPrice(b, 270, m.price);
+    FixMdCodec::addPrice(b, 270, m.price, scale.price);
     FixMdCodec::addTime(b, 273, m.engineTsNs);
     FixMdCodec::add(b, 279, std::string(1, FixMdCodec::kChange));
     FixMdCodec::add(b, 269, std::string(1, FixMdCodec::kOpenInterest));
     FixMdCodec::add(b, 55, std::to_string(m.symbol));
-    FixMdCodec::addQty(b, 271, m.qty);
+    FixMdCodec::addQty(b, 271, m.qty, scale.qty);
     FixMdCodec::addTime(b, 273, m.engineTsNs);
-    // The rate prints through the same exact-decimal path prices use: it is a
-    // raw fixed-point value at the shared scale, never a double.
+    // The rate prints through the same exact-decimal path prices use. It is a
+    // ratio and not a price: 1e8 on every instrument.
     std::string rate;
     decwire::append(rate, m.fundingRateRaw);
     FixMdCodec::add(b, FixMdCodec::kTagFundingRate, rate);
@@ -770,8 +784,10 @@ class FixMdEncoder final : public MdEncoder
     out.insert(out.end(), msg.begin(), msg.end());
   }
 
+  const SymbolScales scales_;
   FixMdConfig cfg_;
   std::unordered_map<SymbolId, Sub> subs_;
+  std::unordered_map<SymbolId, Sub> once_;  // requests for one book, until it is sent
   std::string lastReqId_;
   uint64_t outSeq_{1};
   uint32_t heartBtInt_{30};

@@ -12,6 +12,7 @@ The strategy here is long 1 and has a sell stop for it. The buy is the order
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import dataclasses
 import os
@@ -1517,6 +1518,28 @@ def test_the_stop_takes_over_an_order_that_was_taken_for_somebody_elses(tell, ca
     play(script, "gate", has={"fetchOrder": False})
 
 
+def test_a_cancel_that_waited_for_the_order_of_the_stop_is_answered_before_the_broker_closes():
+    async def script(s, x):
+        stop = await long_with(s, x, ORDERS["stop_limit"])
+        x.waiting[STOP][1] = "fired"
+        unnamed = x.says(STOP)
+        Story(x).fill(0.4, 95.0)
+        x.tell(STOP, unnamed)
+        await s.quiet()
+        await s.act(lambda st: st.cancel_order(stop))
+        x.hold = {"cancel"}
+        x.tell(STOP, x.says(STOP))
+        await s.quiet()
+        closing = asyncio.create_task(s.broker.close())
+        await s.quiet()
+        assert cancels(x) == [(SENT, {})] and not closing.done()
+        x.release("cancel")
+        await closing
+        assert s.news()[-1] == (stop, "CANCELED")
+
+    play(script, "gate", has={"fetchOrder": False})
+
+
 def test_the_word_about_the_stop_lets_the_updates_of_its_order_go():
     async def script(s, x):
         stop = await long_with(s, x)
@@ -2140,7 +2163,7 @@ def test_a_broker_that_was_stopped_waits_for_nothing(exchange_id, how):
         if how == "cancel run":
             s.run.cancel()
         else:
-            await getattr(s.broker, how)()
+            asyncio.ensure_future(getattr(s.broker, how)())  # close() waits for the answer
         await s.quiet()
         x.release("create")
         await s.end(how)

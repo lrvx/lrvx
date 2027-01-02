@@ -81,6 +81,9 @@ inline void bindBareExecutor(py::module_& m)
               const std::string& tif, bool reduce_only,
               int64_t expires_at_ns, uint64_t account_id, double trigger)
           {
+            requireFinite("submit_order", {{"price", price},
+                                           {"quantity", qty},
+                                           {"trigger", trigger}});
             Order order;
             order.id = id;
             order.side = parseSide(side);
@@ -139,7 +142,10 @@ inline void bindBareExecutor(py::module_& m)
           "on_trade",
           [](lrvx::SimulatedExecutor& self, uint32_t symbol, double price,
              bool is_buy)
-          { self.onTrade(symbol, Price::fromDouble(price), is_buy); },
+          {
+            requireFinite("on_trade", {{"price", price}});
+            self.onTrade(symbol, Price::fromDouble(price), is_buy);
+          },
           "Feed a trade tick for order matching.",
           py::arg("symbol"), py::arg("price"), py::arg("is_buy"))
       .def(
@@ -147,6 +153,7 @@ inline void bindBareExecutor(py::module_& m)
           [](lrvx::SimulatedExecutor& self, uint32_t symbol, double price,
              double quantity, bool is_buy)
           {
+            requireFinite("on_trade_qty", {{"price", price}, {"quantity", quantity}});
             self.onTrade(symbol, Price::fromDouble(price),
                          Quantity::fromDouble(quantity), is_buy);
           },
@@ -156,7 +163,10 @@ inline void bindBareExecutor(py::module_& m)
       .def(
           "on_bar",
           [](lrvx::SimulatedExecutor& self, uint32_t symbol, double close_price)
-          { self.onBar(symbol, Price::fromDouble(close_price)); },
+          {
+            requireFinite("on_bar", {{"close_price", close_price}});
+            self.onBar(symbol, Price::fromDouble(close_price));
+          },
           "Feed a bar close for order matching.",
           py::arg("symbol"), py::arg("close_price"))
       .def(

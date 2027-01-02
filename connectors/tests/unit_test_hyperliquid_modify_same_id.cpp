@@ -25,6 +25,7 @@
 #include <lrvx/execution/order.h>
 #include <lrvx/execution/order_price_rule.h>
 #include <lrvx/execution/order_tracker.h>
+#include <lrvx/strategy/own_orders.h>
 
 #include <gtest/gtest.h>
 
@@ -280,11 +281,45 @@ TEST(HyperliquidModifySameId, ALateFillOfTheOldOrderIsNotAFillOfTheNewOne)
     EXPECT_EQ(late.fillQty, qty(size));
     EXPECT_EQ(late.fillPrice, price("60000.0"));
     EXPECT_EQ(late.order.price, Price::fromDouble(60000.0));
+    EXPECT_TRUE(late.isOfEarlierOrder);
     expectLive(h, 59000.0, "1500");
 
     h.feed(fillOf(cloid, kNewOid, kTid2, "0.1", "59000.0"));
     EXPECT_EQ(h.eventsFor(1).back().order.filledQuantity, qty("0.1"));
+    EXPECT_FALSE(h.eventsFor(1).back().isOfEarlierOrder);
     expectLive(h, 59000.0, "1500", "0.1");
+
+    OwnOrders heard;
+    for (const OrderEvent& ev : h.eventsFor(1))
+    {
+      heard.note(ev);
+    }
+    EXPECT_EQ(heard.get(1)->filled, qty("0.1"));
+  }
+}
+
+// The answer to the submit can come after the one to the modify, and tell of a
+// fill at once.
+TEST(HyperliquidModifySameId, AFillInALateAnswerToTheSubmitIsOfTheOldOrder)
+{
+  for (const OrderId newId : {1, 2})
+  {
+    SCOPED_TRACE("new id " + std::to_string(newId));
+    Harness h(noQueries());
+    h.exchangeTransport->hold = true;
+    h.exchangeTransport->holdType = "order";
+    h.exchangeTransport->queue("order", orderAnswer({filled(kOldOid, "0.2")}));
+    h.executor->submitOrder(h.limit(1));
+    h.executor->replaceOrder(1, h.limit(newId, 59000.0));
+    ASSERT_TRUE(h.waitStatus(1, S::REPLACED));
+
+    h.exchangeTransport->deliver("order");
+
+    const OrderEvent late = h.eventsFor(1).back();
+    EXPECT_EQ(late.status, S::PARTIALLY_FILLED);
+    EXPECT_EQ(late.fillQty, qty("0.2"));
+    EXPECT_EQ(late.isOfEarlierOrder, newId == 1);
+    EXPECT_EQ(h.tracker.get(newId)->filled, Quantity{});
   }
 }
 

@@ -130,7 +130,7 @@ void configureThroughTheControlPlane(const std::string& base)
   shard->setOwnThreads(false);
   shard->start();
 
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   ControlApi api(reg, [&shard](const InboundCommand& c)
                  { shard->submit(c); });
 
@@ -164,7 +164,7 @@ void walRebuildsTheRegistry()
     cleanFiles(base);
     configureThroughTheControlPlane(base);
 
-    InstrumentRegistry recovered;
+    InstrumentRegistry recovered{SymbolScales{}};
     auto shard = std::make_unique<Shard>(cfg(), base, MatchingBook{}, Journal::Sync::Off);
     shard->setOwnThreads(false);
     shard->setRegistry(&recovered);
@@ -192,7 +192,7 @@ void walRebuildsTheRegistry()
 // below is missing from.
 TEST(VenueRegistryRuntimeWiring, ApplyKnowsTheConfigurationRecords)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   EXPECT_TRUE(reg.apply(InboundCommand{ListInstrument{SYM, {}, px(0.01), {}, px(50.0), px(150.0)}}));
   EXPECT_TRUE(reg.apply(InboundCommand{SetBands{SYM, {}, px(90.0), px(110.0)}}));
   EXPECT_TRUE(reg.apply(InboundCommand{SetTriggerRef{SYM, TriggerRef::Mark}}));
@@ -243,7 +243,7 @@ TEST(VenueRegistryRuntimeWiring, WalRebuildsTheEngineOnRestart)
 // a configuration command" by the registry that replays the same stream.
 TEST(VenueRegistryRuntimeWiring, ApplyKnowsAccountRiskLimits)
 {
-  InstrumentRegistry reg;
+  InstrumentRegistry reg{SymbolScales{}};
   ASSERT_TRUE(reg.apply(InboundCommand{ListInstrument{SYM, {}, px(0.01), {}, px(50.0), px(150.0)}}));
   EXPECT_TRUE(reg.apply(InboundCommand{accountCap(1, 1.0)}))
       << "the registry refuses a configuration record its own siblings are accepted on, so a "
@@ -282,7 +282,7 @@ TEST(VenueRegistryRuntimeWiring, CheckpointRecoveryRebuildsTheRegistryFromTheSna
     shard->stop();
   }
 
-  InstrumentRegistry recovered;
+  InstrumentRegistry recovered{SymbolScales{}};
   auto shard = std::make_unique<SequencedShard<>>(cfg(), base, MatchingBook{}, Journal::Sync::Off);
   shard->setOwnThreads(false);
   shard->setRegistry(&recovered);
@@ -319,7 +319,7 @@ TEST(VenueRegistryRuntimeWiring, ALiveCommandReachesTheRegistryWithoutARestart)
   const std::string base = tmpPath("venue_registry_live", ".bin");
   cleanFiles(base);
 
-  InstrumentRegistry live;
+  InstrumentRegistry live{SymbolScales{}};
   auto shard = std::make_unique<SequencedShard<>>(cfg(), base, MatchingBook{}, Journal::Sync::Off);
   shard->setOwnThreads(false);
   shard->setRegistry(&live);

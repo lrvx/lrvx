@@ -391,6 +391,27 @@ TEST(VenuePublications, HaltAndCancelAllSweepsEveryAccountInIdOrder)
 }
 
 // ---- the index a snapshot clone is handed --------------------------------
+// Tracking an id again is how an amended order comes back. Under the same
+// account nothing changes; under another the id has the new owner.
+TEST(VenuePublications, AnIdTrackedAgainBelongsToTheAccountItWasLastTrackedFor)
+{
+  const EventSink sink = [](const OutboundEvent&) {};
+  engine::Publications orders(sink, SYM);
+  orders.trackResting(10, 7);
+  orders.trackResting(10, 7);
+  EXPECT_EQ(orders.ownerOf(10), 7u);
+  EXPECT_EQ(orders.accountOrderCount(7), 1u);
+  EXPECT_EQ(orders.restingOrderCount(), 1u);
+
+  orders.trackResting(10, 8);
+  EXPECT_EQ(orders.ownerOf(10), 8u);
+  EXPECT_EQ(orders.cancelOrderFor(8), std::vector<OrderId>{10});
+  EXPECT_EQ(orders.restingOrderCount(), 1u);
+
+  EXPECT_TRUE(orders.forget(10));
+  EXPECT_EQ(orders.accountOrderCount(8), 0u);
+  EXPECT_EQ(orders.restingOrderCount(), 0u);
+}
 
 // A checkpoint clones the engine on the consumer thread and serializes the
 // clone in the background (MatchingEngine::cloneForSnapshot), and the clone

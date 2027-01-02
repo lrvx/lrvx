@@ -85,9 +85,16 @@ pool.quote("2000000 USDC").out         # 1199.298504904092913028 WETH
 with_ticks.quote("2000000 USDC").out   # 1103.723231793456950185 WETH
 ```
 
-`tape_from_evm_logs` turns the v2 swap logs of a block range into a tape. The replay starts
-from the reserves of the pool you pass, and `from_evm_pool` reads the latest block. For a
-past range, read the pool one block before the range:
+`tape_from_evm_logs` turns the swap logs of a block range into a tape. It supports
+`UniswapV2` and `UniswapV3` pools and asks for the `Swap` event of the pool you pass; another
+pool raises `ValueError`. A pool from `from_evm_pool` keeps its address, for any other pass
+`address`. Logs with `removed: true`, from a block that was rolled back, are skipped.
+
+A v3 pool from `from_evm_pool` has no ticks, as above, so a long v3 tape can move away from
+the real pool.
+
+The replay starts from the state of the pool you pass, and `from_evm_pool` reads the latest
+block. For a past range, read the pool one block before the range:
 
 ```python
 def rpc_at(block):

@@ -30,8 +30,10 @@
  * The AccountStream OUTLIVES connections: the outbound sequence number and the
  * bounded resend log persist across a disconnect, so an event that fires while
  * the account is offline is logged and served on reconnect (session-layer
- * recovery). Delivery starts at the account's first attach (an account that
- * never connected has no encoder and its events are not logged).
+ * recovery). It starts when a gateway announces the account (expect(), called
+ * from the gateway's own setters), or at the first attach for an account nobody
+ * announced: an event that fires before the client has logged on is numbered
+ * and kept like any other.
  *
  * The resend log stores (seq, OutboundEvent, first-send timestamp), NOT
  * encoded frames: frames are (re)encoded per the session's protocol at send
@@ -61,6 +63,7 @@
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace lrvx::venue
@@ -101,7 +104,13 @@ struct DeliveryConfig
 {
   size_t queueCapacity{256};       // per-connection outbound frames before slow-consumer disconnect
   size_t resendLogCapacity{1024};  // per-account retained events for ResendRequest
+  // Frames of resends and snapshots that may wait for one connection, beside
+  // queueCapacity: they were asked for, and a whole resend log is longer than
+  // the queue. Never refuses a reply when no earlier one is still waiting.
+  size_t replayCapacity{8192};
 };
+
+using Frames = std::vector<std::vector<uint8_t>>;
 
 // Per-connection outbound writer: a bounded queue drained by a dedicated
 // thread. Producers (matching thread, session reader thread) never block on
@@ -112,11 +121,28 @@ class SessionWriter
   using WriteFn = std::function<bool(const uint8_t*, size_t)>;
   using CloseFn = std::function<void()>;
 
-  SessionWriter(WriteFn write, CloseFn close, size_t capacity, GatewayCounters* counters = nullptr)
-      : write_(std::move(write)), close_(std::move(close)), capacity_(capacity), counters_(counters)
+  SessionWriter(WriteFn write, CloseFn close, const DeliveryConfig& cfg,
+                GatewayCounters* counters = nullptr)
+      : write_(std::move(write)),
+        close_(std::move(close)),
+        capacity_(cfg.queueCapacity),
+        replayCapacity_(cfg.replayCapacity),
+        counters_(counters)
   {
-    thread_ = makeThread("venue.session.writer", [this]
-                         { run(); });
+    thread_ = makeThread(
+        "venue.session.writer",
+        [this]
+        {
+          run();
+          std::lock_guard<std::mutex> lk(m_);
+          finished();
+        },
+        [this]
+        {
+          std::lock_guard<std::mutex> lk(m_);
+          shutDown();
+          finished();
+        });
   }
   ~SessionWriter() { stop(); }
 
@@ -129,35 +155,33 @@ class SessionWriter
   // slow-consumer counter exactly once.
   bool enqueue(std::vector<uint8_t> frame)
   {
-    CloseFn closeNow;
-    {
-      std::lock_guard<std::mutex> lk(m_);
-      if (dead_ || stopping_)
-      {
-        return false;
-      }
-      if (q_.size() >= capacity_)
-      {
-        dead_ = true;
-        closeNow = close_;  // invoke outside the lock
-        if (counters_ != nullptr)
-        {
-          counters_->slowConsumerDisconnects.fetch_add(1, std::memory_order_relaxed);
-        }
-      }
-      else
-      {
-        q_.push_back(std::move(frame));
-      }
-    }
-    if (closeNow)
-    {
-      closeNow();
-      cv_.notify_one();
-      return false;
-    }
-    cv_.notify_one();
-    return true;
+    return push([&]
+                {
+                  if (q_.size() - replayQueued_ >= capacity_)
+                  {
+                    return false;
+                  }
+                  q_.push_back({std::move(frame), false});
+                  return true; });
+  }
+
+  // The frames of one resend or snapshot, queued together and counted apart
+  // from the live ones. A client that keeps asking and never reads runs into
+  // replayCapacity instead.
+  bool enqueueReplay(Frames frames)
+  {
+    return push([&]
+                {
+                  if (replayQueued_ != 0 && replayQueued_ + frames.size() > replayCapacity_)
+                  {
+                    return false;
+                  }
+                  for (auto& f : frames)
+                  {
+                    q_.push_back({std::move(f), true});
+                  }
+                  replayQueued_ += frames.size();
+                  return true; });
   }
 
   bool dead() const
@@ -168,42 +192,95 @@ class SessionWriter
 
   // Force-kill: mark dead and shut the connection down (used to displace an
   // older connection of the same account). The connection's own reader thread
-  // still owns detach() + stop().
+  // still owns detach() + stop(), and may be through with both: then this does
+  // nothing, the descriptor can already be another client's. For the same
+  // reason the callback runs under the lock.
   void kill()
   {
-    CloseFn c;
     {
       std::lock_guard<std::mutex> lk(m_);
-      if (dead_)
+      if (dead_ || !close_)
       {
         return;
       }
-      dead_ = true;
-      c = close_;
+      shutDown();
     }
     cv_.notify_one();
-    if (c)
-    {
-      c();
-    }
   }
 
-  // Drain what is queued (best effort unless dead), then join the writer
-  // thread. Called by the owning connection on teardown; idempotent.
-  void stop()
+  // Give what is queued up to `drain` to leave, then join the writer thread. A
+  // peer that is not reading has its connection shut down at that point, so
+  // the caller is never held longer. Called by the owning connection on
+  // teardown; idempotent. Neither callback is called once this has returned.
+  void stop(std::chrono::milliseconds drain = std::chrono::seconds(1))
   {
     {
-      std::lock_guard<std::mutex> lk(m_);
+      std::unique_lock<std::mutex> lk(m_);
       stopping_ = true;
+      cv_.notify_one();
+      if (!finishedCv_.wait_for(lk, drain, [this]
+                                { return finished_; }))
+      {
+        shutDown();
+      }
     }
-    cv_.notify_one();
     if (thread_.joinable())
     {
       thread_.join();
     }
+    std::lock_guard<std::mutex> lk(m_);
+    close_ = {};
   }
 
  private:
+  struct Queued
+  {
+    std::vector<uint8_t> frame;
+    bool replay;
+  };
+
+  // m_ held.
+  void shutDown()
+  {
+    dead_ = true;
+    if (close_)
+    {
+      close_();
+    }
+  }
+
+  // The writer thread's last word. m_ held.
+  void finished()
+  {
+    finished_ = true;
+    finishedCv_.notify_all();
+  }
+
+  // `add` queues under the lock, or returns false when there is no room.
+  template <class Add>
+  bool push(Add&& add)
+  {
+    bool queued = false;
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      if (dead_ || stopping_)
+      {
+        return false;
+      }
+      queued = add();
+      if (!queued)
+      {
+        if (counters_ != nullptr)
+        {
+          counters_->slowConsumerDisconnects.fetch_add(1, std::memory_order_relaxed);
+        }
+        shutDown();
+      }
+    }
+    cv_.notify_one();
+    return queued;
+  }
+
   void run()
   {
     std::unique_lock<std::mutex> lk(m_);
@@ -224,21 +301,19 @@ class SessionWriter
         }
         continue;
       }
-      std::vector<uint8_t> f = std::move(q_.front());
+      const Queued f = std::move(q_.front());
       q_.pop_front();
+      if (f.replay)
+      {
+        --replayQueued_;
+      }
       lk.unlock();
-      const bool ok = write_(f.data(), f.size());
+      const bool ok = write_(f.frame.data(), f.frame.size());
       lk.lock();
       if (!ok)
       {
-        dead_ = true;
         q_.clear();
-        CloseFn c = close_;
-        lk.unlock();
-        if (c)
-        {
-          c();  // peer gone mid-write: make sure the reader unblocks too
-        }
+        shutDown();  // peer gone mid-write: make sure the reader unblocks too
         return;
       }
     }
@@ -247,12 +322,16 @@ class SessionWriter
   WriteFn write_;
   CloseFn close_;
   size_t capacity_;
+  size_t replayCapacity_;
   GatewayCounters* counters_;
   mutable std::mutex m_;
   std::condition_variable cv_;
-  std::deque<std::vector<uint8_t>> q_;
+  std::condition_variable finishedCv_;
+  std::deque<Queued> q_;
+  size_t replayQueued_{0};  // how many of q_ are replay
   bool dead_{false};
   bool stopping_{false};
+  bool finished_{false};
   std::thread thread_;
 };
 
@@ -286,50 +365,78 @@ class SessionRegistry
     int64_t tsNs;
     OutboundEvent event;
     std::string text;
+    bool sent;  // handed to a connection, live or as a resend
   };
-  // Observed on the producer thread for every event routed to the account
-  // while this connection is attached (terminal-event pruning hooks).
-  using EventObserver = std::function<void(const OutboundEvent&)>;
 
   explicit SessionRegistry(DeliveryConfig cfg = {}, GatewayCounters* counters = nullptr)
       : cfg_(cfg), counters_(counters)
   {
   }
 
+  // Say, before anybody has connected, which accounts are served and how their
+  // events are encoded. An event is numbered and kept only for a stream that
+  // knows its encoder; without this, everything that happens to an account
+  // between a restart and its first connection is lost without a trace, a fill
+  // included. The gateways call it from their setters.
+  //
+  // `accounts` as for attach(): the first is the identity, the others are read
+  // from its stream, and stay so while the connection that speaks for them is
+  // away. An encoder already in place is kept.
+  void expect(const std::vector<uint64_t>& accounts, const Encoder& encoder,
+              const RejectEncoder& rejectEncoder = {})
+  {
+    if (accounts.empty() || (accounts.size() == 1 && accounts.front() == 0))
+    {
+      return;
+    }
+    const uint64_t identity = accounts.front();
+    std::lock_guard<std::mutex> lk(m_);
+    for (const uint64_t a : accounts)
+    {
+      if (a == 0 || a == identity)
+      {
+        continue;
+      }
+      declared_[a] = identity;
+      if (!connected(a))
+      {
+        alias_.emplace(a, identity);
+      }
+    }
+    AccountStream& s = *ownStream(identity);
+    std::lock_guard<std::mutex> slk(s.m);
+    if (!s.encoder)
+    {
+      s.encoder = encoder;
+    }
+    if (!s.rejectEncoder)
+    {
+      s.rejectEncoder = rejectEncoder;
+    }
+  }
+
   // Bind a live connection to `account`. A concurrent older connection for the
   // same account is displaced (its socket is shut down; its own reader loop
   // detaches it). The returned writer is owned by the caller (the connection
   // thread), which must detach() and stop() it on teardown.
+  //
+  // Null when the reports of `account` go to a stream that carries other
+  // accounts as well: a connected session of another identity speaks for it, or
+  // it is itself the identity of a session of several. This connection would
+  // get somebody else's. The caller closes it.
   std::shared_ptr<SessionWriter> attach(uint64_t account, Encoder encoder,
                                         SessionWriter::WriteFn write, SessionWriter::CloseFn close,
-                                        EventObserver observer = {},
-                                        RejectEncoder rejectEncoder = {})
+                                        RejectEncoder rejectEncoder = {}, bool held = false)
   {
-    auto stream = streamOf(account, /*create*/ true);
-    auto writer =
-        std::make_shared<SessionWriter>(std::move(write), std::move(close), cfg_.queueCapacity,
-                                        counters_);
-    std::shared_ptr<SessionWriter> displaced;
-    {
-      std::lock_guard<std::mutex> lk(stream->m);
-      displaced = std::move(stream->writer);
-      stream->writer = writer;
-      stream->encoder = std::move(encoder);
-      stream->rejectEncoder = std::move(rejectEncoder);
-      stream->observer = std::move(observer);
-    }
-    if (displaced)
-    {
-      // One live connection per account: shut the older one down. Its reader
-      // thread unblocks, detaches (a no-op now) and joins its own writer.
-      displaced->kill();
-    }
-    return writer;
+    return attach(std::vector<uint64_t>{account}, std::move(encoder), std::move(write),
+                  std::move(close), std::move(rejectEncoder), held);
   }
 
   // Bind a connection that speaks for SEVERAL accounts -- the ordinary shape
   // of a client bridge carrying many customers down one socket. They share ONE
-  // stream, keyed by the first account; the rest are aliases onto it.
+  // stream, keyed by the first account; the rest are aliases onto it. An
+  // account of the set that has a connection of its own loses it. Null as
+  // above, when the stream carries an account that is not in the set.
   //
   // One stream, not one per account sharing a writer, for two reasons. Each
   // stream stamps its own sequence number, so N streams on one socket would
@@ -337,63 +444,112 @@ class SessionRegistry
   // against. And an event that names two of the session's accounts -- a trade
   // between two of the bridge's own customers -- would be encoded and
   // delivered once per account, so the client would see it twice.
+  //
+  // `held`: events are numbered and kept but not sent until logOn(), for a
+  // protocol whose first message has to be the answer to a Logon.
   std::shared_ptr<SessionWriter> attach(const std::vector<uint64_t>& accounts, Encoder encoder,
                                         SessionWriter::WriteFn write, SessionWriter::CloseFn close,
-                                        EventObserver observer = {},
-                                        RejectEncoder rejectEncoder = {})
+                                        RejectEncoder rejectEncoder = {}, bool held = false)
   {
     const uint64_t identity = accounts.empty() ? 0 : accounts.front();
+    auto writer =
+        std::make_shared<SessionWriter>(std::move(write), std::move(close), cfg_, counters_);
+    std::vector<std::shared_ptr<SessionWriter>> displaced;
     {
       std::lock_guard<std::mutex> lk(m_);
-      for (size_t i = 1; i < accounts.size(); ++i)
+      const auto spokenFor = alias_.find(identity);
+      if ((spokenFor != alias_.end() && connected(spokenFor->second)) ||
+          !leaveOnly(identity, accounts))
       {
-        if (accounts[i] != 0 && accounts[i] != identity)
+        return nullptr;
+      }
+      alias_.erase(identity);
+      Binding b{ownStream(identity), identity, {}};
+      for (const uint64_t a : accounts)
+      {
+        if (a == 0 || a == identity)
         {
-          alias_[accounts[i]] = identity;
+          continue;
         }
+        if (auto own = streams_.find(a); own != streams_.end())
+        {
+          std::lock_guard<std::mutex> slk(own->second->m);
+          displaced.push_back(release(*own->second));
+        }
+        alias_[a] = identity;
+        b.extras.push_back(a);
+      }
+      {
+        AccountStream& s = *b.stream;
+        std::lock_guard<std::mutex> slk(s.m);
+        displaced.push_back(release(s));
+        s.writer = writer;
+        s.encoder = std::move(encoder);
+        s.rejectEncoder = std::move(rejectEncoder);
+        s.held = held;
+      }
+      bound_.emplace(writer.get(), std::move(b));
+    }
+    // One live connection per account: shut the older ones down. The reader
+    // thread of each unblocks, detaches (a no-op now) and joins its own writer.
+    for (const auto& d : displaced)
+    {
+      if (d)
+      {
+        d->kill();
       }
     }
-    return attach(identity, std::move(encoder), std::move(write), std::move(close),
-                  std::move(observer), std::move(rejectEncoder));
+    return writer;
   }
 
-  // Unbind `writer` from `account`. After detach returns, no further events or
-  // observer calls reach this writer (synchronized on the stream mutex); the
-  // seq counter and resend log stay for the next attach.
-  void detach(uint64_t account, const std::shared_ptr<SessionWriter>& writer)
+  // Unbind `writer`, whatever account it was attached for. After detach
+  // returns, no further events reach this connection (synchronized on the
+  // stream mutex); the seq counter and resend log stay for the next attach.
+  void detach(uint64_t /*account*/, const std::shared_ptr<SessionWriter>& writer)
   {
-    auto stream = streamOf(account, /*create*/ false);
-    if (!stream)
+    detach(writer);
+  }
+  void detach(const std::vector<uint64_t>& /*accounts*/,
+              const std::shared_ptr<SessionWriter>& writer)
+  {
+    detach(writer);
+  }
+
+  void detach(const std::shared_ptr<SessionWriter>& writer)
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    const auto it = bound_.find(writer.get());
+    if (it == bound_.end())
     {
       return;
     }
-    std::lock_guard<std::mutex> lk(stream->m);
-    if (stream->writer == writer)
+    const Binding b = std::move(it->second);
+    bound_.erase(it);
     {
-      stream->writer.reset();
-      stream->observer = {};
-    }
-  }
-
-  // Unbind a multi-account session. The aliases go first: an account this
-  // session borrowed must be free to attach a stream of its own afterwards,
-  // and one left pointing at a dead session's stream would send its events to
-  // nobody.
-  void detach(const std::vector<uint64_t>& accounts, const std::shared_ptr<SessionWriter>& writer)
-  {
-    const uint64_t identity = accounts.empty() ? 0 : accounts.front();
-    {
-      std::lock_guard<std::mutex> lk(m_);
-      for (size_t i = 1; i < accounts.size(); ++i)
+      std::lock_guard<std::mutex> slk(b.stream->m);
+      if (b.stream->writer == writer)
       {
-        auto it = alias_.find(accounts[i]);
-        if (it != alias_.end() && it->second == identity)
-        {
-          alias_.erase(it);
-        }
+        release(*b.stream);
+      }
+      else if (b.stream->writer)
+      {
+        return;  // displaced: the accounts belong to the newer connection
       }
     }
-    detach(identity, writer);
+    // The borrowed accounts stay with the stream: what happens to them is kept
+    // there until the session is back, unless one of them opens a session of its
+    // own. An account announced for another session goes back to that one.
+    for (const uint64_t a : b.extras)
+    {
+      if (const auto al = alias_.find(a); al != alias_.end() && al->second == b.identity)
+      {
+        restoreAlias(a);
+      }
+    }
+    if (!alias_.contains(b.identity))  // or a session that speaks for it displaced this one
+    {
+      restoreAlias(b.identity);
+    }
   }
 
   // Route one outbound event to the account(s) it belongs to. Called from the
@@ -403,22 +559,25 @@ class SessionRegistry
     uint64_t targets[2] = {0, 0};
     int n = 0;
     accountsOf(e, targets, n);
+    std::shared_ptr<AccountStream> first;
     for (int i = 0; i < n; ++i)
     {
       if (targets[i] == 0)
       {
         continue;  // unrouteable (unbound/trusted-transport account)
       }
+      auto stream = streamOf(targets[i]);
       // A self-trade and a trade between two accounts of ONE session are the
       // same thing seen from the socket: one report stream, so one copy. The
       // comparison is on the stream rather than the account id, because a
       // session that speaks for several accounts has one of the first and
       // several of the second.
-      if (i == 1 && streamOf(targets[1], /*create*/ false) == streamOf(targets[0], false))
+      if (!stream || stream == first)
       {
         continue;
       }
-      deliver(targets[i], e);
+      deliver(*stream, e);
+      first = std::move(stream);
     }
   }
 
@@ -426,7 +585,10 @@ class SessionRegistry
   // is what the reason cannot say on its own -- see RejectEncoder.
   void send(uint64_t account, const OutboundEvent& e, std::string_view text = {})
   {
-    deliver(account, e, text);
+    if (const auto stream = streamOf(account))
+    {
+      deliver(*stream, e, text);
+    }
   }
 
   // The accounts an outbound event belongs to, written into `out` (n is 0, 1
@@ -439,6 +601,9 @@ class SessionRegistry
   // from it as events gained accounts.
   static void accountsOf(const OutboundEvent& e, uint64_t out[2], int& n)
   {
+    // TradingStatusChanged, DerivativesUpdated: nobody's in particular.
+    static_assert(std::variant_size_v<OutboundEvent> == 17,
+                  "a new event: say here whose it is, or its owner never hears of it");
     n = 0;
     if (const auto* a = std::get_if<OrderAccepted>(&e))
     {
@@ -499,12 +664,16 @@ class SessionRegistry
     {
       out[n++] = b->account;
     }
+    else if (const auto* p = std::get_if<PositionAdjusted>(&e))
+    {
+      out[n++] = p->account;
+    }
   }
 
   enum class ResendResult : uint8_t
   {
-    Served,     // frames (possibly zero: fromSeq > lastSeq) queued to the live writer
-    TooOld,     // fromSeq trimmed out of the log -> client needs a snapshot
+    Served,     // frames (possibly zero: fromSeq == lastSeq + 1) queued to the live writer
+    TooOld,     // fromSeq is not of this log -> client needs a snapshot
     NoSession,  // account unknown or no live connection
   };
 
@@ -512,120 +681,183 @@ class SessionRegistry
   // account's live writer, re-encoded with their ORIGINAL seqs through the
   // session's encoder. SBE encoding is deterministic, so the replayed frames
   // are byte-identical to the original transmissions.
+  //
+  // TooOld covers both ends: an event trimmed out of the log, and a number
+  // above the next one, which only an earlier run of the venue can have given.
   ResendResult resendFrom(uint64_t account, uint64_t fromSeq)
   {
-    auto stream = streamOf(account, /*create*/ false);
+    auto stream = streamOf(account);
     if (!stream)
     {
       return ResendResult::NoSession;
     }
     std::lock_guard<std::mutex> lk(stream->m);
-    if (!stream->writer || !stream->encoder)
+    AccountStream& s = *stream;
+    if (!live(s) || !s.encoder)
     {
       return ResendResult::NoSession;
     }
-    if (!stream->log.empty() && fromSeq < stream->log.front().seq)
+    if (fromSeq > s.lastSeq + 1 ||
+        (fromSeq <= s.lastSeq && (s.log.empty() || fromSeq < s.log.front().seq)))
     {
       return ResendResult::TooOld;
     }
-    if (stream->log.empty() && fromSeq <= stream->lastSeq)
+    countResend();
+    Frames frames;
+    for (const Logged& logged : s.log)
     {
-      return ResendResult::TooOld;  // everything requested was already trimmed
-    }
-    // Counted by the decision, before the first frame is queued: the writer
-    // thread delivers as it goes and a requester can have read the whole
-    // replay before a count taken after the loop was visible.
-    if (counters_ != nullptr)
-    {
-      counters_->resendServed.fetch_add(1, std::memory_order_relaxed);
-    }
-    for (const auto& logged : stream->log)
-    {
-      if (logged.seq >= fromSeq)
+      std::vector<uint8_t> frame;
+      if (logged.seq >= fromSeq &&
+          encodeInto(s, logged.event, logged.text, logged.seq, logged.tsNs, frame))
       {
-        std::vector<uint8_t> frame;
-        if (encodeInto(*stream, logged.event, logged.text, logged.seq, logged.tsNs, frame))
-        {
-          stream->writer->enqueue(std::move(frame));
-        }
+        frames.push_back(std::move(frame));
       }
+    }
+    if (!frames.empty() && s.writer->enqueueReplay(std::move(frames)))
+    {
+      markSent(s, fromSeq, s.lastSeq);
     }
     return ResendResult::Served;
   }
 
   // Copy of the retained log entries with fromSeq <= seq <= toSeq (toSeq 0 =
-  // no upper bound). Seqs absent from the slice inside that range were either
-  // trimmed or never logged (admin messages sent via sendSequencedRaw) -- a
-  // FIX resend covers them with SequenceReset-GapFill.
+  // no upper bound).
   std::vector<Logged> logSlice(uint64_t account, uint64_t fromSeq, uint64_t toSeq = 0)
   {
-    std::vector<Logged> out;
-    auto stream = streamOf(account, /*create*/ false);
+    auto stream = streamOf(account);
     if (!stream)
     {
-      return out;
+      return {};
     }
     std::lock_guard<std::mutex> lk(stream->m);
-    for (const auto& logged : stream->log)
-    {
-      if (logged.seq >= fromSeq && (toSeq == 0 || logged.seq <= toSeq))
-      {
-        out.push_back(logged);
-      }
-    }
-    return out;
+    return slice(*stream, fromSeq, toSeq == 0 ? stream->lastSeq : toSeq);
   }
+
+  // ---- for a protocol that numbers its session-layer messages (FIX) ----
+  // These act for one connection, not for an account: once another connection
+  // has taken the account over they return false and touch nothing, so a
+  // displaced one cannot write into the socket of its successor.
+
+  using SequencedBuild = std::function<std::vector<uint8_t>(uint64_t seq, int64_t tsNs)>;
 
   // Allocate the next outbound seq and enqueue the frame `build` produces for
   // it, atomically with respect to routed events (same stream mutex, so the
   // wire order matches the seq order). For session-layer messages that consume
   // a seq but are NOT replayable from the event log -- FIX admin traffic
-  // (Logon/Heartbeat/TestRequest/ResendRequest/Logout); a later resend covers
-  // their seqs with GapFill. Returns false when the account has no live writer
-  // or `build` declined.
-  using SequencedBuild = std::function<bool(uint64_t seq, int64_t tsNs, std::vector<uint8_t>&)>;
-  bool sendSequencedRaw(uint64_t account, const SequencedBuild& build)
+  // (Heartbeat/TestRequest/ResendRequest/Logout); a later resend covers their
+  // seqs with GapFill.
+  bool sendSequencedRaw(const std::shared_ptr<SessionWriter>& writer, const SequencedBuild& build)
   {
-    auto stream = streamOf(account, /*create*/ false);
-    if (!stream)
-    {
-      return false;
-    }
-    std::lock_guard<std::mutex> lk(stream->m);
-    if (!stream->writer)
-    {
-      return false;
-    }
-    std::vector<uint8_t> frame;
-    const uint64_t seq = stream->lastSeq + 1;
-    if (!build(seq, wallClockNs(), frame))
-    {
-      return false;
-    }
-    stream->lastSeq = seq;
-    return stream->writer->enqueue(std::move(frame));
+    return withStream(writer, [&](AccountStream& s)
+                      {
+                        ++s.lastSeq;
+                        return s.writer->enqueue(build(s.lastSeq, wallClockNs())); });
   }
 
-  // Reset the account's outbound stream to seq 1 (FIX Logon with
-  // ResetSeqNumFlag 141=Y): the seq counter restarts and the resend log is
-  // dropped -- nothing from the previous sequence space may replay into the
-  // new one.
-  void resetStream(uint64_t account)
+  // The answer to an accepted Logon, and the end of the hold attach() put on
+  // the connection. Normally it takes the next number; events numbered before
+  // it show up at the client as a gap, which it asks to be resent.
+  //
+  // `restart`: the numbers begin at 1 (ResetSeqNumFlag 141=Y, or a client new
+  // to this run). Events already sent belong to the old numbers and are
+  // dropped. The ones no client has been sent follow the answer as new
+  // messages, 2, 3, ...; if some of those are gone, number 2 stays unused, so
+  // the client sees a gap instead of nothing.
+  bool logOn(const std::shared_ptr<SessionWriter>& writer, bool restart,
+             const SequencedBuild& build)
   {
-    auto stream = streamOf(account, /*create*/ false);
+    return withStream(writer, [&](AccountStream& s)
+                      {
+                        const int64_t now = wallClockNs();
+                        const uint64_t seq = restart ? 1 : s.lastSeq + 1;
+                        s.lastSeq = seq;
+                        if (restart)
+                        {
+                          std::erase_if(s.log, [](const Logged& l)
+                                        { return l.sent; });
+                          if (s.lostUnsent)
+                          {
+                            ++s.lastSeq;
+                          }
+                          for (Logged& l : s.log)
+                          {
+                            l.seq = ++s.lastSeq;
+                            l.tsNs = now;
+                          }
+                        }
+                        Frames frames;
+                        frames.push_back(build(seq, now));
+                        if (sendHeld(s, std::move(frames), seq))
+                        {
+                          s.lostUnsent = false;
+                        }
+                        return true; });
+  }
+
+  // The logged events a resend covers -> the frames that answer it. `to` is the
+  // last number asked for; numbers up to it that are not among the events were
+  // trimmed or never logged, and a FIX resend covers them with
+  // SequenceReset-GapFill.
+  using ReplayBuild = std::function<Frames(const std::vector<Logged>& events, uint64_t to)>;
+
+  // Resend fromSeq..toSeq (0 = everything so far). `build` runs outside the
+  // stream lock: encoding a whole log takes milliseconds and the thread that
+  // publishes reports would wait for it. Events that fire meanwhile are held
+  // and go out in one piece with the resend, behind it. False when there is
+  // nothing in the range, or the connection has been given up: its requests
+  // that had already arrived are still read, and must not cost a resend each.
+  bool replay(const std::shared_ptr<SessionWriter>& writer, uint64_t fromSeq, uint64_t toSeq,
+              const ReplayBuild& build)
+  {
+    std::vector<Logged> events;
+    uint64_t last = 0;
+    if (!withStream(writer, [&](AccountStream& s)
+                    {
+                      if (!live(s))
+                      {
+                        return false;
+                      }
+                      last = s.lastSeq;
+                      toSeq = toSeq == 0 ? last : std::min(toSeq, last);
+                      if (fromSeq > toSeq)
+                      {
+                        return false;
+                      }
+                      events = slice(s, fromSeq, toSeq);
+                      s.held = true;
+                      return true; }))
+    {
+      return false;
+    }
+    countResend();
+    Frames frames = build(events, toSeq);
+    return withStream(writer, [&](AccountStream& s)
+                      {
+                        if (!sendHeld(s, std::move(frames), last))
+                        {
+                          return false;
+                        }
+                        markSent(s, fromSeq, toSeq);
+                        return true; });
+  }
+
+  // Whether the account has a connection that can still be written to. Ask
+  // before building a long reply.
+  bool live(uint64_t account)
+  {
+    auto stream = streamOf(account);
     if (!stream)
     {
-      return;
+      return false;
     }
     std::lock_guard<std::mutex> lk(stream->m);
-    stream->lastSeq = 0;
-    stream->log.clear();
+    return live(*stream);
   }
 
   // Last assigned outbound seq for the account (0 if none).
   uint64_t lastSeq(uint64_t account)
   {
-    auto stream = streamOf(account, /*create*/ false);
+    auto stream = streamOf(account);
     if (!stream)
     {
       return 0;
@@ -634,11 +866,11 @@ class SessionRegistry
     return stream->lastSeq;
   }
 
-  // Queue a pre-framed session-layer message (snapshot reply, SnapshotRequired)
-  // to the account's live writer. Not sequenced, not logged.
+  // Queue a pre-framed session-layer message (SnapshotRequired) to the
+  // account's live writer. Not sequenced, not logged.
   bool enqueueRaw(uint64_t account, std::vector<uint8_t> frame)
   {
-    auto stream = streamOf(account, /*create*/ false);
+    auto stream = streamOf(account);
     if (!stream)
     {
       return false;
@@ -647,19 +879,50 @@ class SessionRegistry
     return stream->writer && stream->writer->enqueue(std::move(frame));
   }
 
-  // A protocol layer served a resend itself (the FIX 35=2 path replays via
-  // enqueueRaw, not resendFrom): account it on the shared counter.
-  void noteResendServed()
+  // The same for the frames of one long reply (a snapshot), which counts
+  // against replayCapacity like a resend.
+  bool enqueueReplay(uint64_t account, Frames frames)
   {
-    if (counters_ != nullptr)
+    auto stream = streamOf(account);
+    if (!stream)
     {
-      counters_->resendServed.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    }
+    std::lock_guard<std::mutex> lk(stream->m);
+    return stream->writer && stream->writer->enqueueReplay(std::move(frames));
+  }
+
+  // Connections attached and not yet detached, displaced ones included.
+  size_t connections()
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    return bound_.size();
+  }
+
+  // The numbers of every stream, present and future, begin above `base`. For a
+  // run that cannot continue the numbers of the previous one: a client that
+  // asks to go on from an old number is then told so (TooOld), where numbers
+  // that began at 1 again would sooner or later reach the old one and pass off
+  // an unrelated event as the next. A FIX session is not affected, its numbers
+  // begin at 1 with the Logon.
+  //
+  // Events numbered since the start move along. A stream with a connection
+  // keeps its numbers.
+  void startAfter(uint64_t base)
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    base_ = base;
+    // order: every stream is moved on its own, none looks at another
+    for (const auto& entry : streams_)
+    {
+      std::lock_guard<std::mutex> slk(entry.second->m);
+      moveStart(*entry.second, base);
     }
   }
 
   // ---- outbound-seq persistence (FIX session sidecar) ----
-  // The outbound side of a FIX session (per-account lastSeq) survives a venue
-  // restart via the checkpoint sidecar (see FixSessionSidecar in
+  // The outbound side of a FIX session (per-account lastSeq) survives a clean
+  // stop of the venue in the session sidecar (see FixSessionSidecar in
   // fix_session.h). Only the COUNTER is persisted -- the resend log is not:
   // a post-restart resend that reaches into the pre-restart range is answered
   // with SequenceReset-GapFill (the honest signal for history the venue no
@@ -695,9 +958,10 @@ class SessionRegistry
     }
   }
 
-  // Restore per-account outbound seq counters into a fresh registry (called
-  // before any session attaches). Returns bytes consumed, or 0 on a malformed
-  // blob (nothing partially applied before the error is detected).
+  // Restore per-account outbound seq counters (called before any session
+  // attaches; events numbered since the start move behind the restored number).
+  // Returns bytes consumed, or 0 on a malformed blob (nothing partially applied
+  // before the error is detected).
   size_t restoreSeqs(const uint8_t* p, size_t n)
   {
     uint32_t count = 0;
@@ -718,9 +982,69 @@ class SessionRegistry
       uint64_t lastSeq = 0;
       std::memcpy(&account, b, sizeof account);
       std::memcpy(&lastSeq, b + 8, sizeof lastSeq);
-      auto stream = streamOf(account, /*create*/ true);
-      std::lock_guard<std::mutex> lk(stream->m);
-      stream->lastSeq = lastSeq;
+      std::lock_guard<std::mutex> lk(m_);
+      AccountStream& s = *ownStream(account);
+      std::lock_guard<std::mutex> slk(s.m);
+      moveStart(s, lastSeq);
+    }
+    return need;
+  }
+
+  // What the counters do not say, for the same file: where the numbers of
+  // streams without an entry begin (startAfter), and whose events no client has
+  // been sent -- the log is not kept, so the next run owes them a gap.
+  // Blob: [u64 base][u32 count]{u64 account}..., in account order.
+  void serializeStarts(std::vector<uint8_t>& out)
+  {
+    std::vector<uint64_t> unsent;
+    uint64_t base = 0;
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      base = base_;
+      // order: sorted below, before a byte is written
+      for (const auto& [account, stream] : streams_)
+      {
+        std::lock_guard<std::mutex> slk(stream->m);
+        if (stream->lostUnsent || std::ranges::any_of(stream->log, [](const Logged& l)
+                                                      { return !l.sent; }))
+        {
+          unsent.push_back(account);
+        }
+      }
+    }
+    std::sort(unsent.begin(), unsent.end());
+    const uint32_t count = static_cast<uint32_t>(unsent.size());
+    appendBytes(out, &base, sizeof base);
+    appendBytes(out, &count, sizeof count);
+    appendBytes(out, unsent.data(), unsent.size() * sizeof(uint64_t));
+  }
+
+  // Before restoreSeqs(): this one moves every stream. Returns as it does.
+  size_t restoreStarts(const uint8_t* p, size_t n)
+  {
+    uint64_t base = 0;
+    uint32_t count = 0;
+    constexpr size_t kHead = sizeof base + sizeof count;
+    if (n < kHead)
+    {
+      return 0;
+    }
+    std::memcpy(&base, p, sizeof base);
+    std::memcpy(&count, p + sizeof base, sizeof count);
+    const size_t need = kHead + static_cast<size_t>(count) * sizeof(uint64_t);
+    if (n < need)
+    {
+      return 0;
+    }
+    startAfter(base);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+      uint64_t account = 0;
+      std::memcpy(&account, p + kHead + i * sizeof account, sizeof account);
+      std::lock_guard<std::mutex> lk(m_);
+      AccountStream& s = *ownStream(account);
+      std::lock_guard<std::mutex> slk(s.m);
+      s.lostUnsent = true;
     }
     return need;
   }
@@ -735,33 +1059,189 @@ class SessionRegistry
   struct AccountStream
   {
     std::mutex m;
+    uint64_t start{0};  // the number this run began after
     uint64_t lastSeq{0};
-    std::deque<Logged> log;       // seq-ascending, events (not frames): re-encoded on resend
-    Encoder encoder;              // sticky across disconnects: offline events keep being logged
-    RejectEncoder rejectEncoder;  // optional: only a protocol with a text field wants one
-    EventObserver observer;
+    std::deque<Logged> log;                 // seq-ascending, events (not frames): re-encoded on resend
+    Encoder encoder;                        // sticky across disconnects: offline events keep being logged
+    RejectEncoder rejectEncoder;            // optional: only a protocol with a text field wants one
     std::shared_ptr<SessionWriter> writer;  // null while the account is offline
+    bool held{false};                       // number and keep events, send none
+    bool lostUnsent{false};                 // an event left the log before any client was sent it
   };
 
-  std::shared_ptr<AccountStream> streamOf(uint64_t account, bool create)
+  struct Binding
+  {
+    std::shared_ptr<AccountStream> stream;
+    uint64_t identity;
+    std::vector<uint64_t> extras;  // the other accounts the connection speaks for
+  };
+
+  // Lock order: m_, then the mutex of a stream. Never two streams at once.
+
+  std::shared_ptr<AccountStream> streamOf(uint64_t account)
   {
     std::lock_guard<std::mutex> lk(m_);
     if (auto a = alias_.find(account); a != alias_.end())
     {
       account = a->second;  // an account another session speaks for
     }
-    auto it = streams_.find(account);
-    if (it != streams_.end())
+    const auto it = streams_.find(account);
+    return it != streams_.end() ? it->second : nullptr;
+  }
+
+  // The stream of `account` itself, not of a session that speaks for it.
+  // m_ held.
+  const std::shared_ptr<AccountStream>& ownStream(uint64_t account)
+  {
+    auto& s = streams_[account];
+    if (!s)
     {
-      return it->second;
+      s = std::make_shared<AccountStream>();
+      s->start = base_;
+      s->lastSeq = base_;
     }
-    if (!create)
-    {
-      return nullptr;
-    }
-    auto s = std::make_shared<AccountStream>();
-    streams_.emplace(account, s);
     return s;
+  }
+
+  // Whether `account` has a connection of its own. m_ held.
+  bool connected(uint64_t account)
+  {
+    const auto it = streams_.find(account);
+    if (it == streams_.end())
+    {
+      return false;
+    }
+    std::lock_guard<std::mutex> lk(it->second->m);
+    return it->second->writer != nullptr;
+  }
+
+  // m_ held.
+  void restoreAlias(uint64_t account)
+  {
+    if (const auto d = declared_.find(account); d != declared_.end())
+    {
+      alias_[account] = d->second;
+    }
+  }
+
+  // Before a connection for `accounts` takes the stream of `identity`: no other
+  // account may be read from it. False when one is, because a connection speaks
+  // for it now or because it is announced. m_ held.
+  bool leaveOnly(uint64_t identity, const std::vector<uint64_t>& accounts)
+  {
+    const auto foreign = [&](const auto& entry)
+    {
+      return entry.second == identity &&
+             std::find(accounts.begin(), accounts.end(), entry.first) == accounts.end();
+    };
+    // order: whether there is one at all, not which
+    if (std::any_of(declared_.begin(), declared_.end(), foreign) ||
+        (connected(identity) && std::any_of(alias_.begin(), alias_.end(), foreign)))
+    {
+      return false;
+    }
+    // order: each entry is judged on its own
+    std::erase_if(alias_, foreign);
+    return true;
+  }
+
+  // s.m held.
+  static bool live(const AccountStream& s) { return s.writer && !s.writer->dead(); }
+
+  // Takes the connection off the stream. s.m held.
+  static std::shared_ptr<SessionWriter> release(AccountStream& s)
+  {
+    s.held = false;
+    return std::move(s.writer);
+  }
+
+  // Runs `f` on the stream `writer` is attached to, under its lock. False when
+  // another connection has taken the stream over.
+  template <class F>
+  bool withStream(const std::shared_ptr<SessionWriter>& writer, F&& f)
+  {
+    std::shared_ptr<AccountStream> stream;
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      const auto it = bound_.find(writer.get());
+      if (it == bound_.end())
+      {
+        return false;
+      }
+      stream = it->second.stream;
+    }
+    std::lock_guard<std::mutex> lk(stream->m);
+    return stream->writer == writer && f(*stream);
+  }
+
+  // Ends a hold: `frames`, then the events above `after` that have not been
+  // sent, in one piece. s.m held.
+  static bool sendHeld(AccountStream& s, Frames frames, uint64_t after)
+  {
+    for (const Logged& l : s.log)
+    {
+      std::vector<uint8_t> frame;
+      if (l.seq > after && !l.sent && encodeInto(s, l.event, l.text, l.seq, l.tsNs, frame))
+      {
+        frames.push_back(std::move(frame));
+      }
+    }
+    s.held = false;
+    if (!s.writer->enqueueReplay(std::move(frames)))
+    {
+      return false;
+    }
+    markSent(s, after + 1, s.lastSeq);
+    return true;
+  }
+
+  // s.m held.
+  static void markSent(AccountStream& s, uint64_t from, uint64_t to)
+  {
+    for (Logged& l : s.log)
+    {
+      l.sent = l.sent || (l.seq >= from && l.seq <= to);
+    }
+  }
+
+  static std::vector<Logged> slice(const AccountStream& s, uint64_t from, uint64_t to)
+  {
+    std::vector<Logged> out;
+    for (const Logged& l : s.log)
+    {
+      if (l.seq >= from && l.seq <= to)
+      {
+        out.push_back(l);
+      }
+    }
+    return out;
+  }
+
+  // s.m held.
+  static void moveStart(AccountStream& s, uint64_t start)
+  {
+    if (s.writer)
+    {
+      return;
+    }
+    const uint64_t by = start - s.start;  // may wrap, and back
+    s.start = start;
+    s.lastSeq += by;
+    for (Logged& l : s.log)
+    {
+      l.seq += by;
+    }
+  }
+
+  // Before the first frame of the resend is queued: the writer thread delivers
+  // as it goes, and a requester can have read the whole replay before a count
+  // taken afterwards was visible.
+  void countResend()
+  {
+    if (counters_ != nullptr)
+    {
+      counters_->resendServed.fetch_add(1, std::memory_order_relaxed);
+    }
   }
 
   // One place that decides which encoder an event goes through, so live
@@ -776,38 +1256,27 @@ class SessionRegistry
     return stream.encoder && stream.encoder(e, seq, tsNs, frame);
   }
 
-  void deliver(uint64_t account, const OutboundEvent& e, std::string_view text = {})
+  void deliver(AccountStream& s, const OutboundEvent& e, std::string_view text = {})
   {
-    auto stream = streamOf(account, /*create*/ false);
-    if (!stream)
+    std::lock_guard<std::mutex> lk(s.m);
+    if (!s.encoder)
     {
-      return;  // account never attached: no protocol to serialize with
-    }
-    std::lock_guard<std::mutex> lk(stream->m);
-    if (stream->observer)
-    {
-      stream->observer(e);
-    }
-    if (!stream->encoder)
-    {
-      return;
+      return;  // never announced nor attached: no protocol to serialize with
     }
     std::vector<uint8_t> frame;
-    const uint64_t seq = stream->lastSeq + 1;
+    const uint64_t seq = s.lastSeq + 1;
     const int64_t tsNs = wallClockNs();
-    if (!encodeInto(*stream, e, text, seq, tsNs, frame))
+    if (!encodeInto(s, e, text, seq, tsNs, frame))
     {
       return;  // no wire form for this event on this protocol
     }
-    stream->lastSeq = seq;
-    stream->log.push_back(Logged{seq, tsNs, e, std::string(text)});
-    while (stream->log.size() > cfg_.resendLogCapacity)
+    s.lastSeq = seq;
+    const bool sent = s.writer && !s.held && s.writer->enqueue(std::move(frame));
+    s.log.push_back(Logged{seq, tsNs, e, std::string(text), sent});
+    while (s.log.size() > cfg_.resendLogCapacity)
     {
-      stream->log.pop_front();
-    }
-    if (stream->writer)
-    {
-      stream->writer->enqueue(std::move(frame));
+      s.lostUnsent = s.lostUnsent || !s.log.front().sent;
+      s.log.pop_front();
     }
   }
 
@@ -818,6 +1287,11 @@ class SessionRegistry
   // account -> the identity whose stream carries it, for the extra accounts of
   // a session that speaks for many. Empty for every single-account session.
   std::unordered_map<uint64_t, uint64_t> alias_;
+  // The same as announced by expect(): what alias_ goes back to when a
+  // connection that had it otherwise is gone.
+  std::unordered_map<uint64_t, uint64_t> declared_;
+  std::unordered_map<const SessionWriter*, Binding> bound_;
+  uint64_t base_{0};  // see startAfter
 };
 
 }  // namespace lrvx::venue

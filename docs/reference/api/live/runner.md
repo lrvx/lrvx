@@ -73,6 +73,7 @@ void run(const SymbolRegistry& registry, SymbolId btc)
 | `signals()` | The [`SignalPath`](signal_path.md): gates, executor, observers, trace recorder. |
 | `setMarketDataRecorder(recorder)` | Attaches an `IMarketDataRecorder`, or detaches it with `nullptr`. |
 | `seedPosition(strategy, symbol, position, avgEntry)` | The position the account already has when the host starts. Throws `std::invalid_argument` for a strategy that is not attached or already holds something of the symbol. |
+| `correctPosition(strategy, symbol, position, avgEntry)` | The position of the account takes the place of the one the strategy holds, after a time in which fills were not reported. The realized PnL stays. With an `avgEntry` of zero, a position of the same side keeps its entry. Throws `std::invalid_argument` for a strategy that is not attached. |
 | `positionsOf(strategy)` | The strategy's own position tracker, `nullptr` for a strategy that is not attached. |
 | `orderClosed(orderId)` | The order is no longer at the venue: a later Modify of it is refused. |
 
@@ -97,6 +98,29 @@ An exception from a strategy's `start()` leaves the host running, with that stra
 Report what the venue says about an order with `onOrderEvent()` (`reportOrderEvent()` of `LiveEngine`). An order id is `(subscriber id << 32) + n`, so the event goes to the strategy that issued the order. That strategy's position counts the fill before the strategy hears of it. The second leg of an OCO belongs to the strategy of the first leg, also when its fill arrives after the strategy cancelled the pair. An order that no attached strategy issued, such as one placed by hand, is heard by every strategy and counted by no position.
 
 A reported status alone does not take the order off the host's record. Call `orderClosed()` for that.
+
+### Refused orders
+
+An order that a gate refuses, or that the executor has no call for, never reaches the venue. The strategy that sent it hears so in `onOrderEvent()`, as it would of a refusal by the venue:
+
+| Refused | `status` | The order in the event |
+|---------|----------|------------------------|
+| A new order | `REJECTED` | `order`, as it was sent. For an OCO, its first leg. |
+| A Modify of an order on record | `REPLACE_REJECTED` | `order` as it still works, `newOrder` as it would have become. |
+
+`rejectReason` is the token of what refused it: `kill_switch`, `order_validator`, `risk_manager` or `unsupported_by_executor`. No event follows a refused cancel, a refused liquidity signal or a Modify of an order that is not on record; those go to the [refusal handler](signal_path.md#refusals) only.
+
+The event never comes inside the emit. It comes after the callback that sent the order has returned:
+
+| | `Runner` | `LiveEngine` |
+|---|---|---|
+| Sent from a callback | Before the call that feeds the event, such as `onTrade()`, returns | On the strategy's order-event thread |
+| Sent from outside a callback | With the next event of any kind | The same, at once |
+| Sent from the event of another refused order | With the next event of any kind | With the next event of any kind |
+| Sent from the strategy's `start()` | Before `start()` of the host returns | The same |
+| Sent from the strategy's `stop()` | Once every strategy has stopped, while the executor still runs | The same |
+
+So a strategy that sends every refused order again is refused once for each event, and does not loop.
 
 ### Market data recorder
 

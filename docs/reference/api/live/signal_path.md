@@ -55,3 +55,5 @@ struct SignalRefusal
 ```
 
 A signal that a gate drops, or a Modify of an unknown order, goes to the refusal handler, on the thread that emitted. `token` is one of `kill_switch`, `order_validator`, `risk_manager` and `unknown_order`; `reason` is a sentence for a log. Without a handler the reason is logged as a warning.
+
+The strategy that sent the order is told as well, by an [order event](runner.md#refused-orders).

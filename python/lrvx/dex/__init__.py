@@ -121,6 +121,7 @@ class Pool:
     """A two-token AMM pool. token0/token1 match the curve's indices 0/1."""
 
     venue = "amm"
+    address: Optional[str] = None  # on chain, when the pool was read from there
 
     def __init__(self, token0: Token, token1: Token, curve: AmmCurve):
         self.token0 = token0

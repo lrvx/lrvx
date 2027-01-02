@@ -63,6 +63,7 @@ public:
   // Results
   BacktestResult result() const;
   BacktestResult extractResult();  // Move results out (clears internal state)
+  void noteLastPrice(SymbolId symbol, Price price);  // Price that values an open position
 
   // ISignalHandler
   void onSignal(const Signal& signal) override;
@@ -181,6 +182,12 @@ become: id, symbol, side and type of the order, the new quantity, and the new pr
 gate recognises it by an order id it was asked about before. A refused `Modify` leaves the order as it
 is, and its `SignalDrop` names the symbol and side of the order. A `Modify` of an id that is not at work
 goes to the executor, which answers it.
+
+The strategy is told of a refusal by an order event: `REJECTED` for a new order, `REPLACE_REJECTED` for a
+`Modify`. Its `rejectReason` is the token of the gate (`kill_switch`, `order_validator: <what the validator
+said>`, `risk_manager`) or `unsupported_by_executor`. The event comes after the callback that sent the order has
+returned, at the time of the market event in progress; execution listeners hear it too, and no position, fill or PnL
+changes. An order refused in answer to such an event is told with the next market event, or at the end of the run.
 
 What is left to work is the simulator's own count. With a custom executor it is the whole quantity the
 order was last given, because the runner hears of none of its fills.

@@ -26,6 +26,7 @@
 #include <lrvx/execution/order.h>
 #include <lrvx/execution/order_price_rule.h>
 #include <lrvx/execution/order_tracker.h>
+#include <lrvx/strategy/own_orders.h>
 
 #include <gtest/gtest.h>
 
@@ -531,10 +532,18 @@ TEST(HyperliquidOrderKnownWhenSent, TheIdOfALiveOrderIsRefusedUnsentAndTheOrderI
         {
           return h.countFor(1, OrderEventStatus::REJECTED) == refused;
         }));
-    EXPECT_FALSE(h.eventsFor(1).back().rejectReason.empty());
+    EXPECT_EQ(h.eventsFor(1).back().rejectReason, kRejectDuplicateOrderId);
     EXPECT_EQ(h.exchangeTransport->allActions().size(), sent);
     expectUntouched(h, cloid);
   }
+
+  // A strategy takes none of the refusals for the end of the live order.
+  OwnOrders orders;
+  for (const OrderEvent& ev : h.eventsFor(1))
+  {
+    orders.note(ev);
+  }
+  EXPECT_EQ(orders.getStatus(1), OrderEventStatus::SUBMITTED);
 
   // It can still be cancelled under its own oid.
   h.executor->cancelOrder(1);
@@ -550,6 +559,7 @@ TEST(HyperliquidOrderKnownWhenSent, TheIdOfAnOrderStillUnansweredIsRefusedUnsent
   const std::string cloid = h.rest(h.limit(1));
   h.executor->submitOrder(h.limit(1, 58000.0, 0.1));
   ASSERT_TRUE(h.waitStatus(1, OrderEventStatus::REJECTED));
+  EXPECT_EQ(h.eventsFor(1).back().rejectReason, kRejectDuplicateOrderId);
   EXPECT_EQ(h.exchangeTransport->allActions().size(), 1u);
 
   h.exchangeTransport->deliver();

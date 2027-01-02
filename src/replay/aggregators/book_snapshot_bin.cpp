@@ -130,6 +130,12 @@ void BookSnapshotBinAggregator::onEvent(const ReplayEvent& ev)
   }
 
   const uint32_t sym = ev.book_header.symbol_id;
+  // An entry in _states is a book that has begun. After a start time only a
+  // snapshot begins one.
+  if (_needs_snapshot && ev.type != EventType::BookSnapshot && !_states.contains(sym))
+  {
+    return;
+  }
   const int64_t bucket = bucketStart(ev.timestamp_ns, _bucket_ns);
   SymState& st = _states[sym];
 

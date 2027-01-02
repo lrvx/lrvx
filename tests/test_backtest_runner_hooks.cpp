@@ -183,13 +183,13 @@ class CountingPnL : public IPnLTracker
   void onOrderFilled(const Order& /*order*/) override { ++fills; }
 };
 
-// Of what TwoStepStrategy sent, only the exit reached the executor, which
-// refused it: there is no position to reduce.
-void expectOnlyTheExitWasSent(const TwoStepStrategy& strategy, const OrderEventLog& orders,
-                              const BacktestResult& result)
+// Of what TwoStepStrategy sent, a gate refused the entry and the executor the
+// exit: there is no position to reduce.
+void expectBothAreRefused(const TwoStepStrategy& strategy, const OrderEventLog& orders,
+                          const BacktestResult& result)
 {
   EXPECT_NE(strategy.entry, 0u);
-  EXPECT_TRUE(orders.of(strategy.entry).empty());
+  EXPECT_EQ(orders.of(strategy.entry), std::vector{OrderEventStatus::REJECTED});
   EXPECT_EQ(orders.of(kExitId), std::vector{OrderEventStatus::REJECTED});
   EXPECT_TRUE(result.fills().empty());
 }
@@ -250,7 +250,7 @@ TEST(BacktestRunnerHooks, RiskManagerRejectsEntryAndDropsToZeroTrades)
   const BacktestResult result = runner.runTape(tape);
 
   EXPECT_EQ(rm.calls.load(), 1) << "the entry, and not the reduce-only exit";
-  expectOnlyTheExitWasSent(strat, orders, result);
+  expectBothAreRefused(strat, orders, result);
   std::filesystem::remove_all(tape);
 }
 
@@ -273,7 +273,7 @@ TEST(BacktestRunnerHooks, OrderValidatorRejectionDropsTheOrder)
   const BacktestResult result = runner.runTape(tape);
 
   EXPECT_EQ(ov.calls.load(), 1) << "the entry, and not the reduce-only exit";
-  expectOnlyTheExitWasSent(strat, orders, result);
+  expectBothAreRefused(strat, orders, result);
   std::filesystem::remove_all(tape);
 }
 
@@ -295,7 +295,7 @@ TEST(BacktestRunnerHooks, KillSwitchHaltsNewEntries)
   const BacktestResult result = runner.runTape(tape);
 
   EXPECT_EQ(ks.checks.load(), 1) << "the entry, and not the reduce-only exit";
-  expectOnlyTheExitWasSent(strat, orders, result);
+  expectBothAreRefused(strat, orders, result);
   std::filesystem::remove_all(tape);
 }
 
@@ -351,7 +351,7 @@ TEST(BacktestRunnerHooks, AReduceOnlyOrderAndACancelPassEveryGateUnasked)
   EXPECT_EQ(strat.taken, 3u);
   ASSERT_NE(closing, 0u) << "there was a position to close";
   EXPECT_EQ(orders.of(resting).back(), OrderEventStatus::CANCELED);
-  EXPECT_TRUE(orders.of(refused).empty());
+  EXPECT_EQ(orders.of(refused), std::vector{OrderEventStatus::REJECTED});
   ASSERT_EQ(result.fills().size(), 2u);
   EXPECT_EQ(result.fills()[1].orderId, closing);
   std::filesystem::remove_all(tape);

@@ -116,7 +116,7 @@ void test_fix_parse()
 {
   std::printf("test_fix_parse\n");
   const std::string d = fixJoin({{35, "D"}, {11, "7"}, {55, "1"}, {54, "1"}, {40, "2"}, {38, "5"}, {44, "100"}, {59, "3"}, {1, "3"}});
-  auto cd = FixCodec::decode(d);
+  auto cd = FixCodec::decode(SymbolScales{}, d);
   CHECK(cd && std::get_if<NewOrder>(&*cd));
   const auto& n = std::get<NewOrder>(*cd);
   CHECK(n.id == 7 && n.symbol == 1 && n.side == Side::BUY);
@@ -124,11 +124,11 @@ void test_fix_parse()
   CHECK(n.quantity == qty(5) && n.price == px(100) && n.accountId == 3);
 
   const std::string fcancel = fixJoin({{35, "F"}, {41, "7"}, {55, "1"}, {1, "3"}});
-  auto cc = FixCodec::decode(fcancel);
+  auto cc = FixCodec::decode(SymbolScales{}, fcancel);
   CHECK(cc && std::get_if<CancelOrder>(&*cc) && std::get<CancelOrder>(*cc).id == 7);
 
   const std::string g = fixJoin({{35, "G"}, {41, "7"}, {55, "1"}, {44, "101"}, {38, "3"}, {1, "3"}});
-  auto cg = FixCodec::decode(g);
+  auto cg = FixCodec::decode(SymbolScales{}, g);
   CHECK(cg && std::get_if<ModifyOrder>(&*cg));
   CHECK(std::get<ModifyOrder>(*cg).newPrice == px(101) && std::get<ModifyOrder>(*cg).newQty == qty(3));
 
@@ -143,39 +143,39 @@ void test_fix_parse()
   char cs[8];
   std::snprintf(cs, sizeof cs, "%03u", sum % 256);
   const std::string good = body + "10=" + cs + FixCodec::SOH;
-  CHECK(FixCodec::decode(good).has_value());  // valid checksum -> accepted
+  CHECK(FixCodec::decode(SymbolScales{}, good).has_value());  // valid checksum -> accepted
   const std::string bad = body + "10=999" + FixCodec::SOH;
-  CHECK(!FixCodec::decode(bad).has_value() || std::string("999") == cs);  // wrong checksum -> rejected
+  CHECK(!FixCodec::decode(SymbolScales{}, bad).has_value() || std::string("999") == cs);  // wrong checksum -> rejected
 
   // reduce-only via ExecInst=E (DoNotIncrease) must survive -- a derivatives
   // reduce-only order that lost the flag would open a position.
   const std::string ro = fixJoin({{35, "D"}, {11, "9"}, {55, "1"}, {54, "1"}, {38, "5"}, {44, "100"}, {18, "E"}});
-  auto cro = FixCodec::decode(ro);
+  auto cro = FixCodec::decode(SymbolScales{}, ro);
   CHECK(cro && std::get_if<NewOrder>(&*cro) && std::get<NewOrder>(*cro).reduceOnly);
   // Without ExecInst=E, reduceOnly stays false.
-  auto cno = FixCodec::decode(fixJoin({{35, "D"}, {11, "9"}, {55, "1"}, {54, "1"}, {38, "5"}, {44, "100"}}));
+  auto cno = FixCodec::decode(SymbolScales{}, fixJoin({{35, "D"}, {11, "9"}, {55, "1"}, {54, "1"}, {38, "5"}, {44, "100"}}));
   CHECK(cno && !std::get<NewOrder>(*cno).reduceOnly);
 
   // Strictness: no guessed defaults, decimals straight to fixed-point.
-  CHECK(!FixCodec::decode(fixJoin({{35, "D"}, {11, "1"}, {55, "1"}, {38, "5"}, {44, "100"}})));  // no Side
-  CHECK(!FixCodec::decode(
-      fixJoin({{35, "D"}, {11, "1"}, {55, "1"}, {54, "9"}, {38, "5"}, {44, "100"}})));  // bad Side
-  CHECK(!FixCodec::decode(
-      fixJoin({{35, "D"}, {11, "1"}, {55, "1"}, {54, "1"}, {40, "7"}, {38, "5"}, {44, "100"}})));  // bad OrdType
-  CHECK(!FixCodec::decode(
-      fixJoin({{35, "D"}, {11, "1"}, {55, "1"}, {54, "1"}, {44, "100"}})));  // no OrderQty
-  CHECK(!FixCodec::decode(
-      fixJoin({{35, "D"}, {11, "1"}, {55, "1"}, {54, "1"}, {38, "5"}, {44, "1e2"}})));  // exponent price
-  CHECK(!FixCodec::decode(fixJoin(
-      {{35, "D"}, {11, "1"}, {55, "1"}, {54, "1"}, {38, "5"}, {44, "100.123456789"}})));  // too precise
-  CHECK(!FixCodec::decode(fixJoin({{35, "F"}, {55, "1"}})));                              // cancel without OrigClOrdID
+  CHECK(!FixCodec::decode(SymbolScales{}, fixJoin({{35, "D"}, {11, "1"}, {55, "1"}, {38, "5"}, {44, "100"}})));  // no Side
+  CHECK(!FixCodec::decode(SymbolScales{},
+                          fixJoin({{35, "D"}, {11, "1"}, {55, "1"}, {54, "9"}, {38, "5"}, {44, "100"}})));  // bad Side
+  CHECK(!FixCodec::decode(SymbolScales{},
+                          fixJoin({{35, "D"}, {11, "1"}, {55, "1"}, {54, "1"}, {40, "7"}, {38, "5"}, {44, "100"}})));  // bad OrdType
+  CHECK(!FixCodec::decode(SymbolScales{},
+                          fixJoin({{35, "D"}, {11, "1"}, {55, "1"}, {54, "1"}, {44, "100"}})));  // no OrderQty
+  CHECK(!FixCodec::decode(SymbolScales{},
+                          fixJoin({{35, "D"}, {11, "1"}, {55, "1"}, {54, "1"}, {38, "5"}, {44, "1e2"}})));  // exponent price
+  CHECK(!FixCodec::decode(SymbolScales{}, fixJoin(
+                                              {{35, "D"}, {11, "1"}, {55, "1"}, {54, "1"}, {38, "5"}, {44, "100.123456789"}})));  // too precise
+  CHECK(!FixCodec::decode(SymbolScales{}, fixJoin({{35, "F"}, {55, "1"}})));                                                      // cancel without OrigClOrdID
 
   // Fixed-point survives exactly through decode and back out (no double).
-  auto fxd = FixCodec::decode(
-      fixJoin({{35, "D"}, {11, "1"}, {55, "1"}, {54, "1"}, {40, "2"}, {38, "5"}, {44, "100.25"}}));
+  auto fxd = FixCodec::decode(SymbolScales{},
+                              fixJoin({{35, "D"}, {11, "1"}, {55, "1"}, {54, "1"}, {40, "2"}, {38, "5"}, {44, "100.25"}}));
   CHECK(fxd && std::get<NewOrder>(*fxd).price == px(100.25));
-  const std::string er = FixCodec::encode(
-      OutboundEvent{OrderAccepted{1, SYM, Side::BUY, px(100.25), qty(5), true}});
+  const std::string er = FixCodec::encode(SymbolScales{},
+                                          OutboundEvent{OrderAccepted{1, SYM, Side::BUY, px(100.25), qty(5), true}});
   CHECK(er.find("44=100.25\x01") != std::string::npos);  // exact, not 100.250000
 }
 
@@ -232,7 +232,7 @@ void test_fix_execreport()
 {
   std::printf("test_fix_execreport\n");
   OrderAccepted a{7, SYM, Side::BUY, px(100), qty(5), true};
-  const std::string er = FixCodec::encode(OutboundEvent{a});
+  const std::string er = FixCodec::encode(SymbolScales{}, OutboundEvent{a});
   CHECK(er.rfind("8=FIX.4.4", 0) == 0);  // starts with BeginString
   CHECK(er.find("\x01"
                 "35=8\x01") != std::string::npos);  // ExecutionReport
@@ -249,7 +249,7 @@ void test_fix_execreport()
   x.lastQty = qty(3);
   x.leavesQty = qty(2);
   x.lastPx = px(100.5);
-  const std::string fr = FixCodec::encode(OutboundEvent{x});
+  const std::string fr = FixCodec::encode(SymbolScales{}, OutboundEvent{x});
   CHECK(fr.find("\x01"
                 "150=F\x01") != std::string::npos);  // ExecType Trade
   CHECK(fr.find("\x01"
@@ -266,7 +266,7 @@ void test_fix_execreport()
 void test_fix_session()
 {
   std::printf("test_fix_session\n");
-  FixSession fs("VENUE", "CLIENT");
+  FixSession fs(SymbolScales{}, "VENUE", "CLIENT");
   const int64_t wallNs = 1'700'000'000'123'000'000;  // 2023-11-14 22:13:20.123 UTC
 
   const std::string m1 = fs.encode(
@@ -322,8 +322,8 @@ void test_fix_session()
 void test_rest_json()
 {
   std::printf("test_rest_json\n");
-  auto cd = RestJson::decode(
-      R"({"action":"new","id":7,"symbol":1,"side":"buy","ordType":"limit","qty":5,"price":100.25,"tif":"ioc","postOnly":true})");
+  auto cd = RestJson::decode(SymbolScales{},
+                             R"({"action":"new","id":7,"symbol":1,"side":"buy","ordType":"limit","qty":5,"price":100.25,"tif":"ioc","postOnly":true})");
   CHECK(cd && std::get_if<NewOrder>(&*cd));
   const auto& n = std::get<NewOrder>(*cd);
   CHECK(n.id == 7 && n.symbol == 1 && n.side == Side::BUY && n.type == OrderType::LIMIT);
@@ -331,44 +331,44 @@ void test_rest_json()
   CHECK(!n.reduceOnly);  // not requested -> false
 
   // reduceOnly must be honored for derivatives (else the order would open).
-  auto crd = RestJson::decode(
-      R"({"action":"new","id":8,"symbol":1,"side":"sell","ordType":"limit","qty":5,"price":100,"reduceOnly":true})");
+  auto crd = RestJson::decode(SymbolScales{},
+                              R"({"action":"new","id":8,"symbol":1,"side":"sell","ordType":"limit","qty":5,"price":100,"reduceOnly":true})");
   CHECK(crd && std::get<NewOrder>(*crd).reduceOnly);
 
   // self-trade-prevention mode carried over REST.
-  auto cst = RestJson::decode(
-      R"({"action":"new","id":9,"symbol":1,"side":"buy","ordType":"limit","qty":5,"price":100,"stp":"cancelOldest"})");
+  auto cst = RestJson::decode(SymbolScales{},
+                              R"({"action":"new","id":9,"symbol":1,"side":"buy","ordType":"limit","qty":5,"price":100,"stp":"cancelOldest"})");
   CHECK(cst && std::get<NewOrder>(*cst).stp == STPMode::CancelOldest);
 
-  auto cc = RestJson::decode(R"({"action":"cancel","id":7,"symbol":1,"account":3})");
+  auto cc = RestJson::decode(SymbolScales{}, R"({"action":"cancel","id":7,"symbol":1,"account":3})");
   CHECK(cc && std::get_if<CancelOrder>(&*cc) && std::get<CancelOrder>(*cc).id == 7);
 
-  auto cm = RestJson::decode(R"({"action":"modify","id":7,"symbol":1,"price":101,"qty":3})");
+  auto cm = RestJson::decode(SymbolScales{}, R"({"action":"modify","id":7,"symbol":1,"price":101,"qty":3})");
   CHECK(cm && std::get_if<ModifyOrder>(&*cm) && std::get<ModifyOrder>(*cm).newQty == qty(3));
 
   // Strictness: no guessed defaults, no open schema.
-  CHECK(!RestJson::decode(
-      R"({"action":"new","id":1,"symbol":1,"ordType":"limit","qty":5,"price":100})"));  // no side
-  CHECK(!RestJson::decode(
-      R"({"action":"new","id":1,"symbol":1,"side":"hold","qty":5,"price":100})"));  // bad side
-  CHECK(!RestJson::decode(
-      R"({"action":"new","id":1,"symbol":1,"side":"buy","ordType":"limit","price":100})"));  // no qty
-  CHECK(!RestJson::decode(
-      R"({"action":"new","id":1,"symbol":1,"side":"buy","ordType":"vwap","qty":5})"));  // bad type
-  CHECK(!RestJson::decode(
-      R"({"action":"new","id":1,"id":2,"symbol":1,"side":"buy","qty":5})"));  // duplicate key
-  CHECK(!RestJson::decode(
-      R"({"action":"new","id":1,"symbol":1,"side":"buy","qty":5,"foo":1})"));  // unknown key
-  CHECK(!RestJson::decode(R"({"action":"cancel","id":7})"));                   // no symbol
-  CHECK(!RestJson::decode(R"({"action":"nuke","id":7,"symbol":1})"));          // bad action
-  CHECK(!RestJson::decode(
-      R"({"action":"new","id":1,"symbol":1,"side":"buy","qty":5,"price":1e3})"));  // exponent
-  CHECK(!RestJson::decode(
-      R"({"action":"new","id":1,"symbol":1,"side":"buy","qty":5,"price":0.123456789})"));  // precision
+  CHECK(!RestJson::decode(SymbolScales{},
+                          R"({"action":"new","id":1,"symbol":1,"ordType":"limit","qty":5,"price":100})"));  // no side
+  CHECK(!RestJson::decode(SymbolScales{},
+                          R"({"action":"new","id":1,"symbol":1,"side":"hold","qty":5,"price":100})"));  // bad side
+  CHECK(!RestJson::decode(SymbolScales{},
+                          R"({"action":"new","id":1,"symbol":1,"side":"buy","ordType":"limit","price":100})"));  // no qty
+  CHECK(!RestJson::decode(SymbolScales{},
+                          R"({"action":"new","id":1,"symbol":1,"side":"buy","ordType":"vwap","qty":5})"));  // bad type
+  CHECK(!RestJson::decode(SymbolScales{},
+                          R"({"action":"new","id":1,"id":2,"symbol":1,"side":"buy","qty":5})"));  // duplicate key
+  CHECK(!RestJson::decode(SymbolScales{},
+                          R"({"action":"new","id":1,"symbol":1,"side":"buy","qty":5,"foo":1})"));  // unknown key
+  CHECK(!RestJson::decode(SymbolScales{}, R"({"action":"cancel","id":7})"));                       // no symbol
+  CHECK(!RestJson::decode(SymbolScales{}, R"({"action":"nuke","id":7,"symbol":1})"));              // bad action
+  CHECK(!RestJson::decode(SymbolScales{},
+                          R"({"action":"new","id":1,"symbol":1,"side":"buy","qty":5,"price":1e3})"));  // exponent
+  CHECK(!RestJson::decode(SymbolScales{},
+                          R"({"action":"new","id":1,"symbol":1,"side":"buy","qty":5,"price":0.123456789})"));  // precision
 
   // Fixed-point survives the round trip exactly (no double in the path).
-  auto rt = RestJson::decode(
-      R"({"action":"new","id":1,"symbol":1,"side":"buy","qty":0.00000001,"price":100.25})");
+  auto rt = RestJson::decode(SymbolScales{},
+                             R"({"action":"new","id":1,"symbol":1,"side":"buy","qty":0.00000001,"price":100.25})");
   CHECK(rt && std::get<NewOrder>(*rt).quantity.raw() == 1);
   CHECK(rt && std::get<NewOrder>(*rt).price == px(100.25));
 
@@ -384,24 +384,24 @@ void test_rest_json()
     a.side = Side::BUY;
     a.price = px(100.25);
     a.leavesQty = qty(3);
-    const std::string j = RestJson::encode(OutboundEvent{a});
+    const std::string j = RestJson::encode(SymbolScales{}, OutboundEvent{a});
     CHECK(j.find("\"id\":5000") != std::string::npos);
     CHECK(j.find("\"clOrdId\":77") != std::string::npos);
 
     OrderAccepted anon = a;
     anon.clientOrderId = 0;
-    const std::string ja = RestJson::encode(OutboundEvent{anon});
+    const std::string ja = RestJson::encode(SymbolScales{}, OutboundEvent{anon});
     CHECK(ja.find("clOrdId") == std::string::npos);  // none given, none claimed
   }
 
   // end-to-end: JSON orders -> engine -> JSON events
   std::vector<std::string> out;
   MatchingEngine<MatchingBook> eng(cfg(), [&](const OutboundEvent& e)
-                                   { out.push_back(RestJson::encode(e)); });
-  eng.submit(*RestJson::decode(
-      R"({"action":"new","id":1,"symbol":1,"side":"sell","ordType":"limit","qty":5,"price":100})"));
-  eng.submit(*RestJson::decode(
-      R"({"action":"new","id":2,"symbol":1,"side":"buy","ordType":"limit","qty":3,"price":100,"account":2})"));
+                                   { out.push_back(RestJson::encode(SymbolScales{}, e)); });
+  eng.submit(*RestJson::decode(SymbolScales{},
+                               R"({"action":"new","id":1,"symbol":1,"side":"sell","ordType":"limit","qty":5,"price":100})"));
+  eng.submit(*RestJson::decode(SymbolScales{},
+                               R"({"action":"new","id":2,"symbol":1,"side":"buy","ordType":"limit","qty":3,"price":100,"account":2})"));
   bool sawTrade = false;
   for (const auto& j : out)
   {

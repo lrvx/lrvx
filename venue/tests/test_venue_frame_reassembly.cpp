@@ -80,12 +80,12 @@ struct FixVenue
   SessionRegistry registry;
   std::mutex m;
   MatchingEngine<MatchingBook> eng;
-  FixSessionHost fixHost;
+  FixSessionHost fixHost{SymbolScales{}};
 
   FixVenue()
       : eng(cfg(), [this](const OutboundEvent& e)
             { registry.route(e); }),
-        fixHost(fixCfg())
+        fixHost(SymbolScales{}, fixCfg())
   {
   }
 
@@ -101,7 +101,7 @@ struct FixVenue
   {
     return [fc](const OutboundEvent& e, uint64_t seq, int64_t tsNs, std::vector<uint8_t>& out)
     {
-      const std::string msg = FixCodec::encode(e, seq, fc.senderCompId, fc.targetCompId,
+      const std::string msg = FixCodec::encode(SymbolScales{}, e, seq, fc.senderCompId, fc.targetCompId,
                                                FixSession::sendingTime(tsNs));
       if (msg.empty())
       {
@@ -116,7 +116,7 @@ struct FixVenue
   {
     auto gw = std::make_unique<TcpGateway>(
         [](const uint8_t* p, size_t n)
-        { return FixCodec::decode(std::string(reinterpret_cast<const char*>(p), n)); },
+        { return FixCodec::decode(SymbolScales{}, std::string(reinterpret_cast<const char*>(p), n)); },
         account);
     gw->setDelivery(&registry, encoder(fixHost.config()));
     gw->setFixSession(&fixHost);

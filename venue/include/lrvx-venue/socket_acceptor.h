@@ -52,7 +52,6 @@ class SocketAcceptor
   {
     onConn_ = std::move(onConn);
     const net::Handle fd = net::openSocket(net::Kind::Tcp);
-    listenFd_.store(fd);
     if (!net::valid(fd))
     {
       return -1;
@@ -60,14 +59,16 @@ class SocketAcceptor
     net::setReuseAddr(fd, true);
     const std::string ip = (bindIp == nullptr || bindIp[0] == '\0') ? std::string{"127.0.0.1"}
                                                                     : std::string{bindIp};
-    if (!net::bindTo(fd, ip, port))
+    // Non-blocking: a connection reset between the wait and the accept must
+    // not leave the accept thread waiting for the next one.
+    if (!net::bindTo(fd, ip, port) || !net::setNonBlocking(fd, true))
     {
       net::closeSocket(fd);
-      listenFd_.store(net::kInvalid);
       return -1;
     }
     port_ = net::boundPort(fd);
     net::listenOn(fd, 16);
+    listenFd_ = fd;
     running_.store(true);
     acceptThread_ = makeThread("venue.acceptor", [this]
                                { acceptLoop(); });
@@ -80,18 +81,18 @@ class SocketAcceptor
     {
       return;
     }
-    // Take the descriptor out atomically: the accept thread reads it in its
-    // accept call, so it must not observe a torn or dangling value.
-    const net::Handle fd = listenFd_.exchange(net::kInvalid);
-    if (net::valid(fd))
-    {
-      net::shutdownBoth(fd);
-      net::closeSocket(fd);
-    }
+    // The accept thread ends before its descriptor is closed. Closing a
+    // listener does not reliably wake a thread that is entering accept() on
+    // it: on macOS both can then wait forever. Shutting it down wakes the
+    // thread at once on Linux; elsewhere the thread sees running_ within
+    // kAcceptWaitMs.
+    net::shutdownBoth(listenFd_);
     if (acceptThread_.joinable())
     {
       acceptThread_.join();
     }
+    net::closeSocket(listenFd_);
+    listenFd_ = net::kInvalid;
     // Shut every live connection down BEFORE joining: a connection thread
     // blocked in read()/SSL_read() on a silent peer would otherwise hold the
     // join forever (one black-holed client used to hang stop() indefinitely).
@@ -126,19 +127,23 @@ class SocketAcceptor
   bool running() const noexcept { return running_.load(); }
 
  private:
+  static constexpr int kAcceptWaitMs = 20;
+
   void acceptLoop()
   {
     while (running_.load())
     {
-      const net::Handle fd = net::acceptOne(listenFd_.load());
-      if (!net::valid(fd))
+      if (net::pollRead(listenFd_, kAcceptWaitMs).timedOut)
       {
-        if (!running_.load())
-        {
-          break;
-        }
         continue;
       }
+      const net::Handle fd = net::acceptOne(listenFd_);
+      if (!net::valid(fd))
+      {
+        continue;
+      }
+      // macOS and Windows hand the listener's mode on to the connection.
+      net::setNonBlocking(fd, false);
       net::setNoDelay(fd, true);
       suppressSigpipe(fd);
       std::lock_guard<std::mutex> lk(connsMutex_);
@@ -171,7 +176,7 @@ class SocketAcceptor
   }
 
   OnConn onConn_;
-  std::atomic<net::Handle> listenFd_{net::kInvalid};
+  net::Handle listenFd_{net::kInvalid};  // set before the accept thread starts, closed after it ends
   int port_{0};
   std::atomic<bool> running_{false};
   std::thread acceptThread_;

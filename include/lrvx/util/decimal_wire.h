@@ -36,54 +36,72 @@ namespace lrvx::decwire
 static_assert(Price::Scale == Quantity::Scale, "shared fixed-point scale");
 
 inline constexpr int64_t kScale = Price::Scale;
-inline constexpr int kFracDigits = []
+
+// What a scale has to be: any other one has no exact decimal.
+inline constexpr bool powerOfTen(int64_t v)
+{
+  while (v > 1 && v % 10 == 0)
+  {
+    v /= 10;
+  }
+  return v == 1;
+}
+
+// Digits after the point that a power-of-ten scale carries.
+inline constexpr int fracDigitsOf(int64_t scale)
 {
   int d = 0;
-  for (int64_t s = kScale; s > 1; s /= 10)
+  for (; scale > 1; scale /= 10)
   {
     ++d;
   }
   return d;
-}();
+}
 
-// Unsigned decimal string -> fixed-point raw at kScale. Returns false on an
-// empty string, a sign, an exponent, more fractional digits than the scale
-// carries, trailing non-digits, or overflow.
-inline bool parse(std::string_view t, int64_t& out)
+inline constexpr int kFracDigits = fracDigitsOf(kScale);
+inline constexpr int kMaxFracDigits = std::numeric_limits<int64_t>::digits10;
+
+// Unsigned decimal string -> fixed-point raw at `scale`, a power of ten.
+// Returns false on an empty string, a sign, an exponent, digits the scale
+// cannot carry (zeros past it lose nothing and are read), trailing non-digits,
+// or overflow.
+inline bool parse(std::string_view t, int64_t& out, int64_t scale)
 {
+  constexpr uint64_t kMax = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+  const uint64_t unit = static_cast<uint64_t>(scale);
   size_t i = 0;
   uint64_t ip = 0;
-  size_t intDigits = 0;
   while (i < t.size() && t[i] >= '0' && t[i] <= '9')
   {
-    ip = ip * 10 + static_cast<uint64_t>(t[i] - '0');
-    if (ip > static_cast<uint64_t>(std::numeric_limits<int64_t>::max() / kScale))
+    const uint64_t digit = static_cast<uint64_t>(t[i] - '0');
+    if (ip > (kMax - digit) / 10)
     {
       return false;
     }
+    ip = ip * 10 + digit;
     ++i;
-    ++intDigits;
   }
-  if (intDigits == 0)
+  if (i == 0 || ip > kMax / unit)
   {
     return false;
   }
   uint64_t frac = 0;
-  int fracDigits = 0;
   if (i < t.size() && t[i] == '.')
   {
-    ++i;
+    const size_t first = ++i;
+    uint64_t place = unit;
     while (i < t.size() && t[i] >= '0' && t[i] <= '9')
     {
-      if (fracDigits == kFracDigits)
+      const uint64_t digit = static_cast<uint64_t>(t[i] - '0');
+      if (place == 1 && digit != 0)
       {
         return false;  // more precision than the fixed-point carries
       }
-      frac = frac * 10 + static_cast<uint64_t>(t[i] - '0');
-      ++fracDigits;
+      place = place > 1 ? place / 10 : 1;
+      frac += digit * place;
       ++i;
     }
-    if (fracDigits == 0)
+    if (i == first)
     {
       return false;
     }
@@ -92,19 +110,16 @@ inline bool parse(std::string_view t, int64_t& out)
   {
     return false;  // sign, exponent, or other trailing characters
   }
-  while (fracDigits < kFracDigits)
-  {
-    frac *= 10;
-    ++fracDigits;
-  }
-  const uint64_t scaled = ip * static_cast<uint64_t>(kScale);
-  if (scaled > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - frac)
+  const uint64_t scaled = ip * unit;
+  if (scaled > kMax - frac)
   {
     return false;
   }
   out = static_cast<int64_t>(scaled + frac);
   return true;
 }
+
+inline bool parse(std::string_view t, int64_t& out) { return parse(t, out, kScale); }
 
 inline void appendU64(std::string& o, uint64_t v)
 {
@@ -113,8 +128,9 @@ inline void appendU64(std::string& o, uint64_t v)
   o.append(buf, static_cast<size_t>(r.ptr - buf));
 }
 
-// Append raw/kScale as an exact minimal decimal (trailing zeros trimmed).
-inline void append(std::string& o, int64_t raw)
+// Append raw/scale as an exact minimal decimal (trailing zeros trimmed).
+// `scale` is a power of ten.
+inline void append(std::string& o, int64_t raw, int64_t scale)
 {
   uint64_t u;
   if (raw < 0)
@@ -126,17 +142,19 @@ inline void append(std::string& o, int64_t raw)
   {
     u = static_cast<uint64_t>(raw);
   }
-  appendU64(o, u / static_cast<uint64_t>(kScale));
-  uint64_t frac = u % static_cast<uint64_t>(kScale);
+  const uint64_t unit = static_cast<uint64_t>(scale);
+  appendU64(o, u / unit);
+  uint64_t frac = u % unit;
   if (frac != 0)
   {
-    char digits[kFracDigits];
-    for (int d = kFracDigits - 1; d >= 0; --d)
+    char digits[kMaxFracDigits];
+    const int width = fracDigitsOf(scale);
+    for (int d = width - 1; d >= 0; --d)
     {
       digits[d] = static_cast<char>('0' + frac % 10);
       frac /= 10;
     }
-    int len = kFracDigits;
+    int len = width;
     while (len > 0 && digits[len - 1] == '0')
     {
       --len;
@@ -145,5 +163,7 @@ inline void append(std::string& o, int64_t raw)
     o.append(digits, static_cast<size_t>(len));
   }
 }
+
+inline void append(std::string& o, int64_t raw) { append(o, raw, kScale); }
 
 }  // namespace lrvx::decwire

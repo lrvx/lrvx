@@ -160,10 +160,9 @@ A decremented order keeps its place in the queue, and its owner gets an
 `OrderModified` with `priorityKept` set, what is left of the order in
 `leavesQty` and what it now shows in `displayLeaves`.
 
-STP interacts with `FOK`: an all-or-none order cannot count liquidity it would
-never be allowed to trade with, so the precheck excludes same-scope resting
-size -- and, in every mode but `CancelOldest`, whatever the sweep would reach
-only after meeting it (see
+STP interacts with `FOK`: an all-or-none order cannot fill from orders it is
+never allowed to trade with, and in every mode but `CancelOldest` it is refused
+if the sweep would meet one (see
 [below](#fill-or-kill-and-the-depth-that-cannot-fill-it)).
 
 A mass quote carries the mode too, and both of its legs inherit it -- so a
@@ -221,8 +220,8 @@ reads the pair again: the hold has returned its quantity to the book.
 
 ### Live risk limits
 
-The band, the fat-finger caps, the per-account order cap, the position cap and
-the margin requirement are changed with the sequenced `SetRiskLimits` command
+The band, the fat-finger caps, the per-account order cap, the limit on the peaks
+of an iceberg, the position cap and the margin requirement are changed with the sequenced `SetRiskLimits` command
 (control-plane verb `setRiskLimits`). A field mask says which limits the record
 carries, so raising one cannot zero another by omission.
 
@@ -444,12 +443,24 @@ profile does not allow.
 `NewOrder` carries the full venue vocabulary:
 
 - **Types**: `LIMIT`, `MARKET`, `STOP_MARKET`, `STOP_LIMIT`, `TAKE_PROFIT*`,
-  `TRAILING_STOP`.
+  `TRAILING_STOP`. A stop-limit or a take-profit-limit that fires and rests is the
+  order it would be if it were sent at that moment: last look, post-only,
+  reduce-only and the iceberg peak included.
 - **TIF**: `GTC`, `IOC`, `FOK`, `GTD` (with `expiryNs`), `POST_ONLY`.
 - **Iceberg.** `visibleQuantity` shows a peak and hides the rest; the hidden
-  reserve is real liquidity for matching and stays out of the public feed.
+  reserve is real liquidity for matching and stays out of the public feed. 0, or
+  a peak as large as the order, shows it whole. Each peak trades on its own, so
+  an order that takes an iceberg whole prints a trade for every peak. The peak
+  is therefore held to `minQty` and `lotSize` like an order, and an iceberg may
+  have at most `maxIcebergPeaks` of them (100 unless configured, 0 = no limit).
+  One that breaks this is refused with `InvalidQuantity`. With no limit, a size
+  of 10 shown 0.00000001 at a time prints a billion trades inside one command.
 - **Peg.** `PegRef::{Bid,Ask,Mid}` plus a signed offset; repriced at each
-  submit boundary, tick-aligned, clamped so it never crosses. The clamp steps
+  submit boundary, tick-aligned, clamped so it never crosses. The price comes
+  from the market without the order itself, and an order already at that price
+  is left alone and keeps its place in the queue. A peg with an open last-look
+  hold is not repriced: the command that resolves its last hold brings it to
+  its price. The clamp steps
   back by one tick, so an instrument that declares **no tick**
   (`tickSize == 0`) cannot carry a peg at all: it is refused at admission with
   `PegRequiresTick`. Taking it instead would put the order ON the opposite
@@ -458,6 +469,17 @@ profile does not allow.
   bid == ask and nobody could trade out of it. The reason is its own rather
   than `TickSizeViolation`: no price the client could send would help, because
   what is missing belongs to the instrument.
+  The price band can leave a peg no price at all: with a top of 101 and a buy
+  resting at 101 or above, every price a pegged sell may have is at or through
+  that buy. The resting peg is canceled with `BookRefused` before any other peg
+  is priced, and a new one is refused with `InvalidPrice`. If the order in the
+  way is a peg itself, the resting one is kept: the other gives way first, and
+  both are then priced. Two cases leave no room for that. A peg with an open
+  last-look hold does not give way. In a band of one price nobody can, so the
+  pegs of one side only are kept: the side that is at that price or through it
+  already, or else the side of the peg with the lowest id, leaving aside pegs
+  with an open hold. In an auction, where the book may cross, the peg stands at
+  the edge of the band instead.
 - **OCO.** `ocoGroup`; a fill on one leg cancels its siblings. The cancels
   come as soon as the order that traded has finished matching, ahead of any stop
   the new price sets off, so a price that runs through two stops of one group
@@ -467,7 +489,8 @@ profile does not allow.
   refused at admission, refused by the matcher, canceled as an unfilled
   residual, expired, pulled -- leaves the group with it, so a later reuse of its
   order id is never cancelled in its name. The same goes for the deadline of a
-  GTD order.
+  GTD order. A leg that ends while a part of it is in a last-look hold leaves
+  when the hold is resolved, because an accept is still a fill of the group.
 - **Reduce-only.** Perp orders that may only reduce a position, re-capped on
   submit, trigger, modify -- and re-measured at fill time against the position
   as it is then (see [Risk](risk.md)). The cap counts what the account already
@@ -540,54 +563,56 @@ reserved, and keep its slot in `maxOpenOrders` while cancel answers
 
 ### Fill-or-kill and the depth that cannot fill it
 
-A `FOK` either fills in full or never exists. Some of the depth visible in the
-book cannot fill one, and the plan below subtracts it before answering:
+A `FOK` either fills in full or never exists. Before anything prints, the
+matcher sweeps the order on paper: `PaperSide` stands in for the side of the
+book the order would take from, and the sweep that runs over it is the one that
+runs over the book. If the order comes out filled, the book is swept. If not, it
+is refused with `FillOrKillUnfulfillable` and nothing has changed.
 
-- same-STP-scope makers, which the sweep cancels or decrements instead of
-  trading;
-- depth behind the first such maker, unless the mode is `CancelOldest`: the
-  order is canceled there, or reduced by what that maker holds, so nothing
-  further on can complete it. Behind it is also the hidden reserve of the
-  icebergs queued ahead of it, which goes to the tail of the level each time a
-  peak is taken, and under pro-rata the whole level it rests on, because
-  self-trades are settled before the level is split;
-- last-look makers, which are non-firm (see the last-look section below);
-- depth a fill-time risk limit will not let trade. This one is measured maker
-  by maker in sweep order, because each prospective print moves the position
-  the next maker is measured against: two reduce-only sells of 10 against a
-  long of 10 look like depth 20 to the book and are worth 10 at the fill.
+So a `FOK` fills exactly when the same order sent `IOC` would fill in full, with
+the same trades. Depth that shows in the book and still does not fill one:
 
-#### The decision is made once
+- an order of the same STP scope. The sweep cancels or trims it instead of
+  trading, and in every mode but `CancelOldest` it ends or trims the `FOK` as
+  well, so meeting one is a refusal. What stands behind it is out of reach: the
+  next peaks of the icebergs queued ahead of it, which come up from the tail of
+  the level, and under pro-rata the whole level it rests on, because self-trades
+  are settled before the level is split;
+- a last-look order, which is not firm: one anywhere in the crossing range
+  refuses the `FOK` (see the last-look section below), though an `IOC` might
+  never reach it;
+- what a fill-time risk limit does not let trade. Each print on paper moves the
+  position the next order is measured against: two reduce-only sells of 10
+  against a long of 10 look like depth 20 to the book and are worth 10 at the
+  fill;
+- an open last-look hold. A sweep that pulls an order gives its holds back
+  first, and the order goes to the tail of its level; on paper it is gone the
+  first time it is met.
 
-A `FOK` walks its crossing range before it prints anything and writes down the
-size of every bite the sweep will take. If those bites do not add up to the
-whole order, it is refused and nothing prints. If they do, the sweep spends
-that plan and does not ask the risk limits again.
+#### The limits are asked once
 
-Asking again mid-sweep looks safer and is not. The second answer describes a
-position the earlier prints have already moved, and if it disagrees there is
-nothing to do about it: a venue does not un-print a trade that is already on
-the public feed, journaled and settled. The order would print its first half
-and kill the second, which is the outcome all-or-none exists to rule out.
-Deciding once, before anything is printed, removes that gap instead of
-narrowing it. The same goes for a position moved by something outside the
-sweep -- a liquidation, a funding settlement, a close on another instrument.
+The answers the risk limits give on paper are kept, and the sweep of the book
+spends them in the same order instead of asking again.
 
-The plan walks only as far as the order's own quantity. Depth past that point
-is depth the sweep never reaches, and counting simulated position moves that
-will not happen is how an order that fills perfectly well gets refused. Under
-pro-rata it walks to the end of the level that covers the order, since every
-order of that level takes a part of it.
+Asking again mid-sweep looks safer and is not. If the second answer disagreed
+there would be nothing to do about it: a venue does not un-print a trade that is
+already on the public feed, journaled and settled. The order would print its
+first half and kill the second, which is the outcome all-or-none exists to rule
+out. The same goes for a position moved by something outside the sweep, such as
+a liquidation or a close on another instrument.
 
-The other way to close the gap was to refuse any `FOK` whose crossing range
-holds a risk-limited maker at all. On a randomised perp workload (200,000
-commands, three seeds) that rule would have refused 21.8% to 22.6% of the
-all-or-none orders that fill in full today -- better than one in five honest
-orders, to remove an outcome the plan removes for nothing.
+The paper sweep ends where the order does. Depth past that point is never
+reached, and what is copied from the book is only what the order takes.
+An order that no fill-time limit and no self-trade prevention applies to is not
+swept on paper at all: the total of its crossing range answers for it.
 
-Both matching policies run that plan and both carry the same safety net behind
-it: whatever it concluded, a `FOK` residual is killed with
-`FillOrKillResidual` rather than left resting as a GTC.
+Refusing any `FOK` whose crossing range holds a risk-limited order would be
+simpler, and `fillOrKillRiskConstrained()` counts what that would cost: the
+orders that met a limit, filled or not.
+
+Both matching policies carry the same safety net behind the paper sweep:
+whatever it concluded, a `FOK` residual is killed with `FillOrKillResidual`
+rather than left resting as a GTC.
 
 ## The engine
 
@@ -608,9 +633,9 @@ venue.submit(InboundCommand{order}, tsNs);
 ```
 
 Every state-mutating input is an `InboundCommand`: `NewOrder`, `CancelOrder`,
-`ModifyOrder`, `MassCancel`, `Quote`, `QuoteLadder`, `LastLookDecision`,
-`SetMark`, `ApplyFunding`, `AdminCmd`, `TimeTick` (idle time sweep). That is
-what makes deterministic replay possible; see
+`ModifyOrder`, `MassCancel`, `ReleaseSession`, `Quote`, `QuoteLadder`,
+`LastLookDecision`, `SetMark`, `ApplyFunding`, `AdminCmd`, `TimeTick` (idle time
+sweep). That is what makes deterministic replay possible; see
 [Runtime and recovery](runtime.md).
 
 ### Where the code lives
@@ -684,9 +709,10 @@ sink.
 | `engine::Integrity` | `engine/integrity.h` | the two refusals that must never happen -- a snapshot record in live traffic, a trade that could not settle -- counted and reported | the two published counters as delegates |
 | `ClOrdIdWindow` | `engine/clordid_window.h` | the per-account clientOrderId dedup index in two rotating generations, and the verdict on a resend | `clOrdIdDuplicate`, one line; the reject the verdict causes |
 | `OrderNames` | `engine/order_names.h` | the live orders an amend has renamed, and which order an account means by such a name | `orderNamed` and `nameTaken`: the venue's own number and the dedup window |
+| `OrderSessions` | `engine/order_sessions.h` | the live orders tied to the connection that placed them, and which orders a connection has left | `cancelSession`: the holds, the book, the stops, the events |
 | `StpState` | `engine/stp.h` | self-trade-prevention modes of resting orders, the scope two accounts are compared in, the verdict on a self-matching auction pair | `runAuction` executing that verdict: decrement or cancel |
 | `ExpiryBook` | `engine/expiry.h` | GTD deadlines, and which orders are due at a given sequencer time | `expireOrders`: the book, the stop book, the holds, the events |
-| `PegBook` | `engine/pegs.h` | peg specs, the order a reprice pass walks them in, the target price for a given market | `repeg`: cancel, re-price, re-reserve, re-add, report |
+| `PegBook` | `engine/pegs.h` | peg specs, the order a reprice pass walks them in, the target price for a given market | `repeg`: pass over an order that is held or already at its price; otherwise cancel, re-price, re-reserve, re-add, report |
 | `MmpState` | `engine/mmp.h` | per-account fill windows, the breach list, the re-arm after a pull | `mmpEnforce`: `cancelAllForAccount` and `MmpTriggered` |
 | `sortedKeysOf` | `engine/sorted_keys.h` | the canonical key traversal every hash and snapshot section uses | -- |
 
@@ -740,13 +766,16 @@ So the four checkpoint functions are calls and little else. `stateHash` and
 `writeSnapshot` are a list in file order -- `clearing_.hashFunding`,
 `credit_.hashAdmission`, `stp_.hashInto`, `pegs_.hashInto`,
 `lastLook_.hashInto`, `mmp_.hashInto`, `clOrdIds_.hashInto`, and their
-`write*` twins. `names_.hashInto` is the one without a twin: a snapshot marks
-the renamed orders in their own records. `applySnapshotRecord` is a branch per record that hands it to
+`write*` twins (the pegs are written after the holds, because a pegged order
+may be held whole and have no order record). `names_.hashInto` is the one
+without a twin: a snapshot marks the renamed orders in their own records.
+`applySnapshotRecord` is a branch per record that hands it to
 whoever keeps that state (`applyComponentRestore` holds the ones that need
 nothing from the engine but a single check). `cloneForSnapshot` is one copy
 per component. Two facts a component cannot answer arrive as arguments rather
-than as a dependency: the maker-tracking flag a hold carries comes in as a
-callable (`lastLook_.hashInto(h, tracked)`), and the matcher's firm-group
+than as a dependency: what the engine knows of each order in a hold (whether it
+is tracked, whether an amend renamed it, its deadline, its OCO group) comes in
+as a callable (`lastLook_.hashInto(h, legOf)`), and the matcher's firm-group
 table is read through by `engine::StpState`, which is already the component
 that reads it for a matching decision.
 
@@ -798,6 +827,7 @@ limits during volatility without a restart:
 | Fat finger | `maxOrderQty`, `maxOrderNotional` | `setFatFinger` |
 | LULD volatility band | `luldBps`, `luldHaltNs` | `setLuldBps` |
 | Max resting orders per account | `maxOpenOrders` | `setMaxOpenOrders` |
+| Max peaks of an iceberg | `maxIcebergPeaks` | `setMaxIcebergPeaks` |
 | Max position (perp) | `maxPositionQty` | `setPositionLimit` |
 | Margin requirement | `initialMarginBps`, `maintenanceMarginBps` | `setMarginBps` |
 | Halt | `halted` | `setHalted` |
@@ -815,6 +845,16 @@ It is also held to `maxOrderQty` and `maxOrderNotional` when it is sent
 can be sent again at a size that fits, one refused as it fires protects
 nothing. The notional is taken at the limit price, so a stop that fires a market
 order has none.
+
+`maxIcebergPeaks` is asked of new orders, of both sides of a quote, of a
+conditional order when it is sent, and of an amend that adds size or changes the
+price. The peaks are counted from the size left, so a partly filled iceberg has
+fewer, and making an order smaller is never refused for them. Lowering the limit
+leaves alone the icebergs that already rest and the stops that already wait.
+They keep their peaks through a restart too. To be rid of one, cancel it.
+Whether an order is an iceberg is judged by the size it was sent with: a
+reduce-only one that the position cuts below its peak is shown whole, and still
+shows no more than the peak if an amend makes it larger.
 
 `maxOpenOrders` counts resting orders. A stop that is waiting is not one of
 them. When it fires it trades first, and only what is left has to fit under the
@@ -853,7 +893,8 @@ resumes trading.
   `LastLookDecision`. See the full lifecycle below.
 - **MMP.** `setMmp(account, qtyLimit, windowNs)`: if an account is filled
   faster than its limit inside the window, everything it has working is
-  pulled, waiting stops included, and `MmpTriggered` fires.
+  pulled, waiting stops included, and `MmpTriggered` fires. Pegged orders that
+  followed a pulled price move after it, in the same command.
 - **Mass quote.** `Quote` replaces both sides of a two-sided quote, by id: the
   engine cancels `bidId` and `askId` and re-posts them at the new prices, so a
   maker keeps one pair of ids and reuses it. It is checked before anything is
@@ -866,15 +907,16 @@ resumes trading.
   | the instrument is halted, closed or delisted; the account may not send such an order; a price off tick, outside the band or outside the volatility band; a size off lot or outside its limits; an id that is not free | the whole quote is refused, the old one stays |
   | a post-only leg would cross; the position, the collateral or the external risk owner does not cover a leg; the account is at its open-order cap | that leg is refused, the old quote is gone and the other leg rests |
 
-  The first row is a fault of the quote itself, on either leg. The second
-  depends on the moment, and refusing the whole quote for it would leave a maker
-  with prices it no longer wants: one at its position limit goes on moving the
-  side that reduces it, and one whose post-only leg met the market does not keep
-  its old prices in it. A price outside the volatility band also pauses the
-  instrument, as it does on a single order. Both legs inherit the
-  quote's `stp`, `lastLook`, `postOnly`, `reduceOnly`, `tif`,
-  `visibleQuantity` and `expiryNs`, so a quote has every control a single
-  order has. `postOnly` is the one a quote needs most: a maker repricing into a
+  The first row is a fault of the quote itself, on either leg. A reduce-only leg
+  is cut to what is left to close, so when it is larger than that, its own size
+  is not checked and the rest of it is. The second row depends on the moment,
+  and refusing the whole quote for it would leave a maker with prices it no
+  longer wants: one at its position limit goes on moving the side that reduces
+  it, and one whose post-only leg met the market does not keep its old prices in
+  it. A price outside the volatility band also pauses the instrument, as it does
+  on a single order. Both legs inherit the quote's `stp`, `lastLook`,
+  `postOnly`, `reduceOnly`, `tif`, `visibleQuantity` and `expiryNs`, so a quote
+  has every control a single order has. `postOnly` is the one a quote needs most: a maker repricing into a
   market that has already moved crosses the book with its near leg and pays to
   take the liquidity it meant to provide. Without these fields a maker had to
   choose between the primitive built for two-sided quoting and the controls
@@ -970,6 +1012,9 @@ with `LastLookDecision{heldId, accept}`.
     the matching residual reason. The restored taker rests **passively** -- it
     does not re-aggress, so the book may be transiently crossed against the
     rejecting maker until new flow arrives.
+  - Either order comes back as it was sent: last look, post-only and reduce-only
+    still apply, and an iceberg shows its peak and no more, with the rest of what
+    came back behind it.
   - A hold refused while its taker is still matching gives the quantity back to
     that sweep. Self-trade prevention does this when the sweep meets a resting
     order of its own that has an open hold with it. The quantity trades on, and
@@ -980,6 +1025,13 @@ with `LastLookDecision{heldId, accept}`.
     of the refused hold is canceled too, with a second `OrderCanceled`
     (`MarketResidual` for a market order, `ImmediateOrCancelResidual` for any
     other). An accepted hold still trades.
+  - A book with no room for the quantity a refused hold returns ends the order,
+    maker or taker: `OrderCanceled` with `BookRefused`, whose `leavesQty` is what
+    rested, hidden quantity included, plus what came back. The order's other
+    holds stay open. An accept still trades, and decides the order's OCO group
+    like any other fill. The quantity of a refusal is canceled as well, even if
+    the book has room again by then. A maker's part is reported as
+    `BookRefused`, a taker's as `ImmediateOrCancelResidual`.
   - `FillRejected{heldId, takerId, makerId, price, qty, clientOrderId,
     cumQty}` reports what did not happen; `clientOrderId` is the taker's own,
     same rule as `FillHeld`, and `cumQty` is what the taker has traded so far.
@@ -987,25 +1039,28 @@ with `LastLookDecision{heldId, accept}`.
     hold was open; the reject itself settles no trade and adds nothing.
 - **Reports while a hold is open.** A held quantity has not traded and is still
   outstanding, on both sides. Every report about an order with an open hold
-  says so: `leavesQty` of `OrderExecuted`, and of the `OrderModified` that
-  answers an amend, includes what is held, `cumQty` does not, and `complete`
-  stays false until nothing of the order rests or is held.
-  `snapshotAccount` counts a resting order the same way. `displayLeaves` is what
-  the book shows, without the held quantity.
+  says so: `leavesQty` of `OrderAccepted`, `OrderExecuted` and `OrderModified`
+  includes what is held, `cumQty` does not, and `complete` stays false until
+  nothing of the order rests or is held.
+  `snapshotAccount` counts the same way, and it lists an order whose whole size is
+  held: that order is off the book but still open, an IOC or market taker
+  included (a market order has price zero there). `displayQty` and
+  `displayLeaves` are what the book shows, without the held quantity.
 - **Timeout on a quiet symbol.** Hold expiry runs on every submit AND on
   `tick(nowNs)` (idempotent sweep). Under `SequencedShard`, pass
   `idleSweepIntervalNs > 0` to arm the idle sweeper: while holds are open it
   injects a `TimeTick` command through the sequenced stream (journaled, so
   replay reproduces the timeout at the same point).
 - **Cancel-while-held.** Every path that removes or reshapes an order --
-  `CancelOrder`, `ModifyOrder`, `Quote` replace, GTD expiry, OCO, peg reprice,
+  `CancelOrder`, `ModifyOrder`, `Quote` replace, GTD expiry, OCO,
   `MassCancel`/MMP/liquidation (account scope), `HaltAndCancelAll` (all) --
   deterministically resolves (rejects) the affected holds FIRST. An accept
   after the cancel is impossible (`UnknownOrder`), and reservations release
   exactly once: the held slice stays reserved until its hold resolves, then
-  either settles (accept) or is released/re-rests (reject).
+  either settles (accept) or is released/re-rests (reject). A peg reprice
+  resolves nothing: the order waits for its holds instead.
 - **FOK vs last look.** Last-look liquidity is non-firm: it never counts
-  toward the FOK all-or-none precheck, and a FOK whose crossing range contains
+  toward filling a FOK, and a FOK whose crossing range contains
   ANY last-look maker is rejected `FillOrKillUnfulfillable` outright -- the
   sweep is strict price-time, so a last-look maker inside the range could be
   hit before the FOK completes, and a partial execution followed by a hold
@@ -1123,7 +1178,7 @@ canceled with `MarketResidual`: it does not stay for continuous trading.
 
 Until the uncross the order rests on the book at the edge of the price band
 (`maxPrice` for a buy, `minPrice` for a sell). That is the price `OrderAccepted`
-reports, the price a buy is funded at, and the worst the order can trade at.
+reports, the price the order is funded at, and the worst it can trade at.
 Pegged orders and the last-look reference price look past it to the best limit
 order. An amend that names no price, or that same one, leaves it a market order;
 an amend to another price makes it a limit order. An amend that adds to it is
@@ -1131,9 +1186,16 @@ refused (`InvalidPrice`) when the band has moved to where a `LadderBook` has no
 level for it to wait at.
 
 Without a price band a market sell waits at zero. A market buy waits at the price
-it carries, which is what a ledger reserved for it; one that carries none is
-refused when a ledger has to fund it, and otherwise trades at whatever price the
-uncross clears at.
+it carries, which is what a ledger reserved for it. One that carries none, or one
+below the first level of a `LadderBook` that starts at zero, is refused when a
+ledger has to fund it, and otherwise trades at whatever price the uncross clears
+at.
+
+A sell order of a linear perp can clear above the price it is funded at, and
+then needs more margin. The uncross takes it from the account's free balance. If
+that is short, the order trades what the money covers and the rest is canceled
+with `InsufficientFunds` (see
+[Margin of a perp sale](clearing.md#margin-of-a-perp-sale)).
 
 ## Order paths and the gates on them
 
@@ -1183,7 +1245,9 @@ flowchart TD
     QVAL -->|ok| HOLDS2[resolve open holds] --> LEGS[each leg through NewOrder]
     LEGS --> DEDUP
 
-    PEG[reference moves] --> HOLDS3[resolve open holds] --> FUND4[reserveFunds<br/>at the new price] --> BOOK[re-enter book]
+    PEG[reference moves] --> HOLDS3{open hold?}
+    HOLDS3 -->|yes| WAIT[wait for it to resolve]
+    HOLDS3 -->|no| FUND4[reserveFunds<br/>at the new price] --> BOOK[re-enter book]
 
     MATCH --> FR{fill-time risk<br/>perp only}
     FR -->|blocked| PULL[pull the blocked leg]
@@ -1204,8 +1268,8 @@ leg goes through that path.
 | stop trigger | yes | - | yes | yes | yes | yes | yes | - | - |
 | modify | yes | - | yes | yes | yes | yes | yes | - | yes |
 | quote (per leg) | yes, and once for the whole quote before the replace | yes | yes, and for both legs before the replace | yes | yes | yes | yes | - | yes |
-| peg reprice | - | - | yes | yes | yes | yes | yes | - | yes |
-| auction uncross | - | - | - | yes | - | - | yes | yes | yes |
+| peg reprice | - | - | yes | yes | yes | yes | yes | - | waits |
+| auction uncross | - | - | - | yes | - | a perp sale above its price | yes | yes | yes |
 | hold accept | - | - | - | - | - | - | - | yes | yes |
 
 Self-trade prevention applies under both matching policies and in the auction,
@@ -1222,9 +1286,10 @@ before anything else happens on those paths -- see
 
 Two blanks in the table are intentional. A peg reprice does not re-check
 instrument state: it only runs on a submit, and that submit is rejected first
-when trading is stopped. The auction uncross does not re-validate prices or
-take collateral, because every order in the book passed both on admission and
-the uncross only picks the clearing price. Both cases are covered by tests.
+when trading is stopped. The auction uncross does not re-validate prices, because
+every order in the book passed that on admission and the uncross only picks the
+clearing price. For the same reason it takes no collateral, except for a perp sale
+that clears above its own price. These cases are covered by tests.
 
 `test_venue_gate_coverage.cpp` asserts these as properties rather than as a
 list: each admission path must ask the credit hook for the order it admits,

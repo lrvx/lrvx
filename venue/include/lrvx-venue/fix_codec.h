@@ -33,6 +33,7 @@
 #include "lrvx-venue/decimal_wire.h"
 #include "lrvx-venue/fix_field_parse.h"
 #include "lrvx-venue/messages.h"
+#include "lrvx-venue/symbol_scales.h"
 
 #include "lrvx/connector/fix/fix_wire.h"
 
@@ -156,15 +157,11 @@ class FixCodec
   // maker nothing about which of its tags to fix, and a codec that knows the
   // tag and drops it on the floor is the reason it could not.
   //
-  // The one-argument overload stays: it is the decoder hook the gateways
-  // install (the same shape the SBE decoder has), and a caller with nowhere
-  // to put a reason should not have to invent a string to get an answer.
-  static std::optional<InboundCommand> decode(const std::string& msg)
-  {
-    return decode(msg, nullptr);
-  }
-
-  static std::optional<InboundCommand> decode(const std::string& msg, std::string* reason)
+  // Prices and quantities are read at the scale of the instrument the message
+  // names. Where some instrument of the venue has a scale of its own, an order
+  // or a replace has to name one: "38=2" alone does not say how much that is.
+  static std::optional<InboundCommand> decode(const SymbolScales& scales, const std::string& msg,
+                                              std::string* reason = nullptr)
   {
     std::unordered_map<int, std::string> f = parseFields(msg);
 
@@ -197,8 +194,10 @@ class FixCodec
     { return fixfield::parseU32(s(t), out); };
     // Strict fixed-point parse of a decimal FIX field; false if the tag is
     // absent or the value is not a clean decimal.
-    auto fix = [&](int t, int64_t& out)
-    { return has(t) && decwire::parse(s(t), out); };
+    auto fix = [&](int t, int64_t& out, int64_t scale)
+    { return has(t) && decwire::parse(s(t), out, scale); };
+    const char* const needSymbol =
+        "required: the instruments of this venue count prices and quantities differently";
 
     const std::string type = s(35);
     if (type == "D")  // NewOrderSingle
@@ -220,6 +219,11 @@ class FixCodec
       {
         return refuse("Symbol", 55, "must be a decimal integer below 2^32");
       }
+      if (!has(55) && !scales.standard())
+      {
+        return refuse("Symbol", 55, needSymbol);
+      }
+      const SymbolScale scale = scales.of(o.symbol);
       if (has(1) && !u64(1, o.accountId))
       {
         return refuse("Account", 1, "must be a decimal integer below 2^64");
@@ -242,7 +246,7 @@ class FixCodec
 
       // OrderQty (38) required.
       int64_t qtyRaw;
-      if (!fix(38, qtyRaw))
+      if (!fix(38, qtyRaw, scale.qty))
       {
         return refuse("OrderQty", 38, "required, and must be a plain decimal quantity");
       }
@@ -279,7 +283,7 @@ class FixCodec
       int64_t v;
       if (has(44))
       {
-        if (!fix(44, v))
+        if (!fix(44, v, scale.price))
         {
           return refuse("Price", 44, "not a plain decimal price");
         }
@@ -287,7 +291,7 @@ class FixCodec
       }
       if (has(99))
       {
-        if (!fix(99, v))
+        if (!fix(99, v, scale.price))
         {
           return refuse("StopPx", 99, "not a plain decimal price");
         }
@@ -295,7 +299,7 @@ class FixCodec
       }
       if (has(111))
       {
-        if (!fix(111, v))
+        if (!fix(111, v, scale.qty))
         {
           return refuse("MaxFloor", 111, "not a plain decimal quantity");
         }
@@ -412,17 +416,22 @@ class FixCodec
       {
         return refuse("Symbol", 55, "must be a decimal integer below 2^32");
       }
+      if (!has(55) && !scales.standard())
+      {
+        return refuse("Symbol", 55, needSymbol);
+      }
+      const SymbolScale scale = scales.of(m.symbol);
       if (has(44))
       {
         int64_t pr;
-        if (!fix(44, pr))
+        if (!fix(44, pr, scale.price))
         {
           return refuse("Price", 44, "not a plain decimal price");
         }
         m.newPrice = Price::fromRaw(pr);
       }
       int64_t qtyRaw;
-      if (!fix(38, qtyRaw))
+      if (!fix(38, qtyRaw, scale.qty))
       {
         return refuse("OrderQty", 38, "required, and must be a plain decimal quantity");
       }
@@ -553,20 +562,21 @@ class FixCodec
         {
           return refuse("Symbol", 55, "one MassQuote is one symbol");
         }
+        const SymbolScale scale = scales.of(levelSym);
         int64_t bidRaw, offerRaw, bidSzRaw, offerSzRaw;
-        if (e.bidPx.empty() || !decwire::parse(e.bidPx, bidRaw))
+        if (e.bidPx.empty() || !decwire::parse(e.bidPx, bidRaw, scale.price))
         {
           return refuse("BidPx", 132, "every quote entry needs a plain decimal bid price");
         }
-        if (e.offerPx.empty() || !decwire::parse(e.offerPx, offerRaw))
+        if (e.offerPx.empty() || !decwire::parse(e.offerPx, offerRaw, scale.price))
         {
           return refuse("OfferPx", 133, "every quote entry needs a plain decimal offer price");
         }
-        if (e.bidSize.empty() || !decwire::parse(e.bidSize, bidSzRaw))
+        if (e.bidSize.empty() || !decwire::parse(e.bidSize, bidSzRaw, scale.qty))
         {
           return refuse("BidSize", 134, "every quote entry needs a plain decimal bid size");
         }
-        if (e.offerSize.empty() || !decwire::parse(e.offerSize, offerSzRaw))
+        if (e.offerSize.empty() || !decwire::parse(e.offerSize, offerSzRaw, scale.qty))
         {
           return refuse("OfferSize", 135, "every quote entry needs a plain decimal offer size");
         }
@@ -644,12 +654,12 @@ class FixCodec
   // has to name the wait, a ban that has to name when it lifts. Ignored by
   // every other message: there is nothing else 58 would be telling the truth
   // about.
-  static std::string encode(const OutboundEvent& ev, uint64_t seq, const std::string& senderCompId,
-                            const std::string& targetCompId, const std::string& sendingTime,
-                            bool possDup = false, const std::string& origSendingTime = {},
-                            std::string_view text = {})
+  static std::string encode(const SymbolScales& scales, const OutboundEvent& ev, uint64_t seq,
+                            const std::string& senderCompId, const std::string& targetCompId,
+                            const std::string& sendingTime, bool possDup = false,
+                            const std::string& origSendingTime = {}, std::string_view text = {})
   {
-    const std::string bare = encode(ev, text);
+    const std::string bare = encode(scales, ev, text);
     if (bare.empty())
     {
       return bare;
@@ -694,21 +704,35 @@ class FixCodec
                                   possDup);
   }
 
-  static std::string encode(const OutboundEvent& ev, std::string_view text = {})
+  static std::string encode(const SymbolScales& scales, const OutboundEvent& ev,
+                            std::string_view text = {})
   {
+    const SymbolScale scale = std::visit(
+        [&](const auto& e)
+        {
+          if constexpr (requires { e.symbol; })
+          {
+            return scales.of(e.symbol);
+          }
+          else
+          {
+            return SymbolScale{};  // a balance, which has no execution report
+          }
+        },
+        ev);
     std::string b;  // body after 35
     auto add = [&](int tag, const std::string& val)
     { b += std::to_string(tag) + "=" + val + SOH; };
-    auto px = [](Price p)
+    auto px = [&](Price p)
     {
       std::string s;
-      decwire::append(s, p.raw());
+      decwire::append(s, p.raw(), scale.price);
       return s;
     };
-    auto qn = [](Quantity q)
+    auto qn = [&](Quantity q)
     {
       std::string s;
-      decwire::append(s, q.raw());
+      decwire::append(s, q.raw(), scale.qty);
       return s;
     };
 
@@ -774,6 +798,10 @@ class FixCodec
     // identifier it chose, and on a reject there may never have been another
     // one to reconcile against. 37 stays the venue's own identifier; the two
     // are not the same field and this used to put 37's value in both.
+    //
+    // Symbol (55) on every one of them too. FIX 4.4 requires it, and a client
+    // that counts its instruments at different scales cannot turn the decimals
+    // of a report back into its own raws without knowing whose they are.
     auto clOrd = [&](uint64_t v)
     {
       if (v != 0)
@@ -821,6 +849,7 @@ class FixCodec
       {
         clOrd(c->clientOrderId);
       }
+      add(55, std::to_string(c->symbol));
       add(150, "4");  // Canceled
       add(39, "4");
       // The residual this cancel actually killed, and what the order
@@ -834,6 +863,7 @@ class FixCodec
     {
       add(37, std::to_string(j->id));
       clOrd(j->clientOrderId);
+      add(55, std::to_string(j->symbol));
       add(150, "8");  // Rejected
       add(39, "8");
       add(58, text.empty() ? std::string(toString(j->reason)) : std::string(text));
@@ -852,6 +882,7 @@ class FixCodec
       {
         add(41, std::to_string(m->origClientOrderId));  // what the replace took the name from
       }
+      add(55, std::to_string(m->symbol));
       add(150, "5");  // Replaced
       add(39, "5");
       add(151, qn(m->leavesQty));
@@ -926,8 +957,8 @@ class FixCodec
 class FixSession
 {
  public:
-  FixSession(std::string senderCompId, std::string targetCompId)
-      : sender_(std::move(senderCompId)), target_(std::move(targetCompId))
+  FixSession(SymbolScales scales, std::string senderCompId, std::string targetCompId)
+      : scales_(std::move(scales)), sender_(std::move(senderCompId)), target_(std::move(targetCompId))
   {
   }
 
@@ -936,7 +967,7 @@ class FixSession
   std::string encode(const OutboundEvent& ev, int64_t wallClockNs)
   {
     const std::string msg =
-        FixCodec::encode(ev, nextOut_, sender_, target_, sendingTime(wallClockNs));
+        FixCodec::encode(scales_, ev, nextOut_, sender_, target_, sendingTime(wallClockNs));
     if (!msg.empty())
     {
       ++nextOut_;
@@ -980,6 +1011,7 @@ class FixSession
   }
 
  private:
+  SymbolScales scales_;
   std::string sender_;
   std::string target_;
   uint64_t nextOut_{1};

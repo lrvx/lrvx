@@ -160,6 +160,12 @@ class PyWalkForwardRunner
     auto pc = close.unchecked<1>();
     auto pv = volume.unchecked<1>();
 
+    requireFiniteRows("run_bars", static_cast<std::size_t>(n),
+                      {{"open", open.data()},
+                       {"high", high.data()},
+                       {"low", low.data()},
+                       {"close", close.data()},
+                       {"volume", volume.data()}});
     std::vector<lrvx::BarEvent> events;
     events.reserve(static_cast<std::size_t>(n));
     for (py::ssize_t i = 0; i < n; ++i)

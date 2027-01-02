@@ -103,6 +103,20 @@ static std::string_view bitgetBookChannel(BitgetConfig::BookDepth depth)
   }
 }
 
+// A whole number the venue sends as a number or as a string.
+static std::optional<int64_t> intField(simdjson::simdjson_result<simdjson::dom::element> field)
+{
+  if (int64_t number{}; field.get(number) == simdjson::SUCCESS)
+  {
+    return number;
+  }
+  if (std::string_view text{}; field.get(text) == simdjson::SUCCESS)
+  {
+    return util::parseInt64(text);
+  }
+  return std::nullopt;
+}
+
 // Bitget's books-channel checksum, as the venue documents it: take up to the
 // first 25 levels of each side, interleave them
 // (bid0:ask0:bid1:ask1:...), join price and amount with ':', and CRC32 the
@@ -432,8 +446,20 @@ void BitgetExchangeConnector::resubscribeBook(std::string_view symbolName)
   }
 }
 
+// Whether a delta continues a book whose last frame has `lastSeq`. A snapshot
+// can be newer than the "pseq" of the first delta after it. Without "pseq" a
+// lost frame does not show: "seq" says only that a frame is not an older one.
+static bool followsBook(int64_t lastSeq, bool isFromSnapshot, int64_t seq, int64_t pseq)
+{
+  if (pseq <= 0)
+  {
+    return seq >= lastSeq;
+  }
+  return isFromSnapshot ? pseq <= lastSeq && lastSeq <= seq : pseq == lastSeq;
+}
+
 bool BitgetExchangeConnector::verifyBookIntegrity(
-    SymbolId symbol, std::string_view instId, BookUpdateType type, int64_t seq,
+    SymbolId symbol, std::string_view instId, BookUpdateType type, int64_t seq, int64_t pseq,
     std::optional<uint32_t> venueChecksum,
     const std::vector<std::pair<std::string_view, std::string_view>>& bids,
     const std::vector<std::pair<std::string_view, std::string_view>>& asks)
@@ -445,7 +471,7 @@ bool BitgetExchangeConnector::verifyBookIntegrity(
     // A snapshot is the whole book, so its checksum covers exactly the levels
     // in this frame and can be verified here. A delta's checksum covers the
     // merged book instead, which this connector does not maintain -- it
-    // forwards frames -- so deltas are checked on "seq" alone rather than
+    // forwards frames -- so deltas are checked on their numbers alone rather than
     // failed against a book that was never built.
     if (venueChecksum)
     {
@@ -468,6 +494,7 @@ bool BitgetExchangeConnector::verifyBookIntegrity(
     }
 
     state.lastSeq = seq;
+    state.isFromSnapshot = true;
     state.invalid = false;
     return true;
   }
@@ -479,23 +506,27 @@ bool BitgetExchangeConnector::verifyBookIntegrity(
     return false;
   }
 
-  if (seq >= 0 && state.lastSeq >= 0 && seq != state.lastSeq + 1)
+  if (seq < 0)
   {
-    const uint64_t expected = static_cast<uint64_t>(state.lastSeq + 1);
+    return true;
+  }
+  if (state.lastSeq >= 0 && !followsBook(state.lastSeq, state.isFromSnapshot, seq, pseq))
+  {
+    const uint64_t expected = static_cast<uint64_t>(state.lastSeq);
+    const uint64_t received = static_cast<uint64_t>(pseq > 0 ? pseq : seq);
     _bookGapCount.fetch_add(1, std::memory_order_relaxed);
-    _logger->warn("[Bitget] book gap on " + std::string(instId) + ": expected seq=" +
-                  std::to_string(expected) + " got seq=" + std::to_string(seq) + " -- resyncing");
+    _logger->warn("[Bitget] book gap on " + std::string(instId) + ": the last frame has seq=" +
+                  std::to_string(expected) + ", this one seq=" + std::to_string(seq) +
+                  " pseq=" + std::to_string(pseq) + " -- resyncing");
     state.lastSeq = -1;
     state.invalid = true;
     resubscribeBook(instId);
-    emitSequenceGap(expected, static_cast<uint64_t>(seq));
+    emitSequenceGap(expected, received);
     return false;
   }
 
-  if (seq >= 0)
-  {
-    state.lastSeq = seq;
-  }
+  state.lastSeq = seq;
+  state.isFromSnapshot = false;
   return true;
 }
 
@@ -633,6 +664,7 @@ void BitgetExchangeConnector::handleMessage(std::string_view payload)
       std::vector<RawLevel> rawBids;
       std::vector<RawLevel> rawAsks;
       int64_t seq = -1;
+      int64_t pseq = 0;
       std::optional<uint32_t> venueChecksum;
 
       for (auto d : data)
@@ -696,20 +728,8 @@ void BitgetExchangeConnector::handleMessage(std::string_view payload)
           }
         }
 
-        if (auto seqEl = d["seq"]; !seqEl.error())
-        {
-          if (int64_t v{}; seqEl.get(v) == simdjson::SUCCESS)
-          {
-            seq = v;
-          }
-          else if (std::string_view sv{}; seqEl.get(sv) == simdjson::SUCCESS)
-          {
-            if (auto parsed = util::parseInt64(sv))
-            {
-              seq = *parsed;
-            }
-          }
-        }
+        seq = intField(d["seq"]).value_or(seq);
+        pseq = intField(d["pseq"]).value_or(pseq);
 
         // The venue ships the checksum as a signed 32-bit integer; the
         // comparison below is on the unsigned CRC, so the sign is just a
@@ -718,24 +738,9 @@ void BitgetExchangeConnector::handleMessage(std::string_view payload)
         // channels carry the field that way), not a CRC to verify against:
         // a real CRC32 of a ladder is 0 with probability 2^-32, and that
         // one push is merely unverified, never wrongly dropped.
-        if (auto csEl = d["checksum"]; !csEl.error())
+        if (const int64_t v = intField(d["checksum"]).value_or(0); v != 0)
         {
-          int64_t v{};
-          if (csEl.get(v) != simdjson::SUCCESS)
-          {
-            v = 0;
-            if (std::string_view sv{}; csEl.get(sv) == simdjson::SUCCESS)
-            {
-              if (auto parsed = util::parseInt64(sv))
-              {
-                v = *parsed;
-              }
-            }
-          }
-          if (v != 0)
-          {
-            venueChecksum = static_cast<uint32_t>(static_cast<int32_t>(v));
-          }
+          venueChecksum = static_cast<uint32_t>(static_cast<int32_t>(v));
         }
       }
 
@@ -764,7 +769,7 @@ void BitgetExchangeConnector::handleMessage(std::string_view payload)
         return;
       }
 
-      if (!verifyBookIntegrity(sid, inst, updateType, seq, venueChecksum, rawBids, rawAsks))
+      if (!verifyBookIntegrity(sid, inst, updateType, seq, pseq, venueChecksum, rawBids, rawAsks))
       {
         return;  // the book is not a valid continuation; never publish it
       }

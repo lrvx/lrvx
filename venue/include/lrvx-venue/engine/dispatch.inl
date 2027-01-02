@@ -36,8 +36,8 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
       clearing_(cfg_, sink_,
                 engine::Clearing::Hooks{
                     this,
-                    [](void* c, OrderId id, int64_t qtyRaw)
-                    { return static_cast<MatchingEngine*>(c)->consumeOrderIM(id, qtyRaw); },
+                    [](void* c, OrderId id, int64_t qtyRaw, int64_t priceRaw)
+                    { return static_cast<MatchingEngine*>(c)->consumeOrderIM(id, qtyRaw, priceRaw); },
                     [](void* c, OrderId id, int64_t qtyRaw, uint64_t acct)
                     { static_cast<MatchingEngine*>(c)->releaseOrderIM(id, qtyRaw, acct); },
                     [](void* c, uint64_t acct)
@@ -53,10 +53,13 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
   // open last-look holds is reported whole (engine::LastLook::onFill).
   emit_ = [this](const OutboundEvent& e)
   {
-    if (const auto* x = std::get_if<OrderExecuted>(&e); x != nullptr && hasHoldsFor(x->id))
+    if (!lastLook_.empty())
     {
-      publishTracked(lastLook_.onFill(*x));
-      return;
+      if (const auto* x = std::get_if<OrderExecuted>(&e); x != nullptr && hasHoldsFor(x->id))
+      {
+        publishTracked(lastLook_.onFill(*x));
+        return;
+      }
     }
     publishTracked(e);
   };
@@ -81,6 +84,8 @@ MatchingEngine<Book>::MatchingEngine(SymbolConfig cfg, EventSink sink, Book book
           engine::LastLook::Sweep sweep{taker, leaves};
           return resolveHoldsFor(resting, &sweep);
         });
+    matcher_.setRestingHeldHook([this](OrderId resting)
+                                { return lastLook_.heldQtyFor(resting); });
   }
 
   // An STP decrement trims a resting order in place. Freeing the reservation
@@ -278,6 +283,7 @@ void MatchingEngine<Book>::submit(const InboundCommand& cmd, SeqNanos tsNs)
   {
     if (al->symbol == cfg_.id)
     {
+      ++termsVersion_;
       credit_.setAccountLimits(*al);  // sequenced -> journaled -> replayed
     }
   }
@@ -309,6 +315,13 @@ void MatchingEngine<Book>::submit(const InboundCommand& cmd, SeqNanos tsNs)
       onAdjustPosition(*ap);
     }
   }
+  else if (const auto* rs = std::get_if<ReleaseSession>(&cmd))
+  {
+    if (rs->symbol == cfg_.id)
+    {
+      sessions_.release(rs->session);
+    }
+  }
   else if (std::get_if<TimeTick>(&cmd) != nullptr)
   {
     // Pure time sweep: expireHolds/expireOrders already ran above. Sequenced
@@ -321,12 +334,12 @@ void MatchingEngine<Book>::submit(const InboundCommand& cmd, SeqNanos tsNs)
   // it is dropped, and the venue carries on as if it had never been sent.
   // Snapshot-only records are supposed to land here; a new LIVE command is
   // not, and nothing but this says so.
-  static_assert(std::variant_size_v<InboundCommand> == 37,
+  static_assert(std::variant_size_v<InboundCommand> == 38,
                 "new InboundCommand alternative: give it a branch in submit(), or confirm it "
                 "is snapshot-only and handled in applySnapshotRecord");
   processOco();
-  repeg();
   mmpEnforce();
+  repeg();  // last: a peg follows the book the passes above leave
 }
 
 // Idempotent time sweep: advance engine time and resolve overdue last-look
@@ -401,6 +414,7 @@ const SymbolConfig& MatchingEngine<Book>::config() const noexcept
 template <class Book>
 void MatchingEngine<Book>::applyRiskLimits(const SetRiskLimits& r) noexcept
 {
+  ++termsVersion_;
   if ((r.fields & RiskLimitField::RiskLuld) != 0)
   {
     cfg_.luldBps = r.luldBps;
@@ -414,6 +428,10 @@ void MatchingEngine<Book>::applyRiskLimits(const SetRiskLimits& r) noexcept
   if ((r.fields & RiskLimitField::RiskMaxOpenOrders) != 0)
   {
     cfg_.maxOpenOrders = r.maxOpenOrders;
+  }
+  if ((r.fields & RiskLimitField::RiskIcebergPeaks) != 0)
+  {
+    cfg_.maxIcebergPeaks = r.maxIcebergPeaks;
   }
   if ((r.fields & RiskLimitField::RiskMaxPosition) != 0)
   {
@@ -434,12 +452,13 @@ SetRiskLimits MatchingEngine<Book>::riskLimits() const noexcept
   r.symbol = cfg_.id;
   r.fields = RiskLimitField::RiskLuld | RiskLimitField::RiskFatFinger |
              RiskLimitField::RiskMaxOpenOrders | RiskLimitField::RiskMaxPosition |
-             RiskLimitField::RiskMargin;
+             RiskLimitField::RiskMargin | RiskLimitField::RiskIcebergPeaks;
   r.luldBps = cfg_.luldBps;
   r.luldHaltNs = cfg_.luldHaltNs;
   r.maxOrderQty = cfg_.maxOrderQty;
   r.maxOrderNotional = cfg_.maxOrderNotional;
   r.maxOpenOrders = cfg_.maxOpenOrders;
+  r.maxIcebergPeaks = cfg_.maxIcebergPeaks;
   r.maxPositionQty = cfg_.maxPositionQty;
   r.initialMarginBps = cfg_.initialMarginBps;
   r.maintenanceMarginBps = cfg_.maintenanceMarginBps;
@@ -461,6 +480,7 @@ void MatchingEngine<Book>::setTriggerRef(TriggerRef ref) noexcept
 template <class Book>
 void MatchingEngine<Book>::setPriceBand(Price minPrice, Price maxPrice) noexcept
 {
+  ++termsVersion_;
   cfg_.minPrice = minPrice;
   cfg_.maxPrice = maxPrice;
 }
@@ -468,6 +488,7 @@ void MatchingEngine<Book>::setPriceBand(Price minPrice, Price maxPrice) noexcept
 template <class Book>
 void MatchingEngine<Book>::setFatFinger(Quantity maxOrderQty, Volume maxOrderNotional) noexcept
 {
+  ++termsVersion_;
   cfg_.maxOrderQty = maxOrderQty;
   cfg_.maxOrderNotional = maxOrderNotional;
 }
@@ -482,6 +503,13 @@ template <class Book>
 void MatchingEngine<Book>::setMaxOpenOrders(uint32_t n) noexcept
 {
   cfg_.maxOpenOrders = n;
+}
+
+template <class Book>
+void MatchingEngine<Book>::setMaxIcebergPeaks(uint32_t n) noexcept
+{
+  ++termsVersion_;
+  cfg_.maxIcebergPeaks = n;
 }
 
 template <class Book>

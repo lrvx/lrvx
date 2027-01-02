@@ -38,11 +38,15 @@
 #include "lrvx/common.h"
 #include "lrvx/error/lrvx_error.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <initializer_list>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 // Deliberately an unnamed namespace, not `namespace lrvx`, to match
 // how the binding headers that need this already declare their other
@@ -61,6 +65,109 @@ inline void checkSameSize(size_t a, size_t b, const char* msg)
   if (a != b)
   {
     throw lrvx::LrvxError("E_LEN_001", msg);
+  }
+}
+
+inline const char* notFiniteText(double value)
+{
+  // Streamed, a NaN with its sign bit set is "-nan" on some platforms.
+  if (std::isnan(value))
+  {
+    return "nan";
+  }
+  return value > 0.0 ? "inf" : "-inf";
+}
+
+// Fixed point holds no NaN and no infinity: fromDouble() makes the first a zero
+// and the second the largest value it has. A gap in a price column would then
+// trade as a fall to zero, so a caller's number is checked before it is converted.
+[[noreturn]] inline void notFinite(const char* function, const char* name, double value)
+{
+  std::ostringstream message;
+  message << function << ": expected a finite number for " << name << ", got "
+          << notFiniteText(value);
+  throw pybind11::value_error(message.str());
+}
+
+// Rows count from 0.
+[[noreturn]] inline void notFiniteInRow(const char* function, const char* name, size_t row,
+                                        double value)
+{
+  std::ostringstream message;
+  message << function << ": expected a finite number for " << name << " in row " << row
+          << ", got " << notFiniteText(value);
+  throw lrvx::LrvxError("E_VAL_002", message.str());
+}
+
+using NamedNumbers = std::initializer_list<std::pair<const char*, double>>;
+
+inline void requireFinite(const char* function, NamedNumbers numbers)
+{
+  for (const auto& [name, value] : numbers)
+  {
+    if (!std::isfinite(value))
+    {
+      notFinite(function, name, value);
+    }
+  }
+}
+
+inline void requireFiniteRow(const char* function, size_t row, NamedNumbers numbers)
+{
+  for (const auto& [name, value] : numbers)
+  {
+    if (!std::isfinite(value))
+    {
+      notFiniteInRow(function, name, row, value);
+    }
+  }
+}
+
+// A null column is one the caller left out.
+using NamedColumns = std::initializer_list<std::pair<const char*, const double*>>;
+
+inline void requireFiniteRows(const char* function, size_t rows, NamedColumns columns)
+{
+  for (size_t row = 0; row < rows; ++row)
+  {
+    for (const auto& [name, column] : columns)
+    {
+      if (column != nullptr && !std::isfinite(column[row]))
+      {
+        notFiniteInRow(function, name, row, column[row]);
+      }
+    }
+  }
+}
+
+using Touch = std::optional<std::pair<double, double>>;
+
+inline void requireFiniteTouch(const char* function, const Touch& bid, const Touch& ask)
+{
+  if (bid)
+  {
+    requireFinite(function, {{"the bid price", bid->first}, {"the bid quantity", bid->second}});
+  }
+  if (ask)
+  {
+    requireFinite(function, {{"the ask price", ask->first}, {"the ask quantity", ask->second}});
+  }
+}
+
+using PriceLevels = std::vector<std::pair<double, double>>;
+
+inline void requireFiniteLevels(const char* function, const PriceLevels& bids,
+                                const PriceLevels& asks)
+{
+  for (size_t row = 0; row < bids.size(); ++row)
+  {
+    requireFiniteRow(function, row,
+                     {{"the bid price", bids[row].first}, {"the bid quantity", bids[row].second}});
+  }
+  for (size_t row = 0; row < asks.size(); ++row)
+  {
+    requireFiniteRow(function, row,
+                     {{"the ask price", asks[row].first}, {"the ask quantity", asks[row].second}});
   }
 }
 

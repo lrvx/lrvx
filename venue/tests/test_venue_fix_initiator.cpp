@@ -33,6 +33,8 @@
  *  - a fill on its way while we log out, and the status of the last fill;
  *  - an order of the executor that is replaced and cancelled under other
  *    numbers: the executor has it until the venue has not;
+ *  - instruments with scales of their own: the raws one end sends are the raws
+ *    the other end gets, in both directions and in a replay;
  *  - sessionDown(): the five reasons a session is not up (Connecting,
  *    Refused, LogonRejected, Lost, HeartbeatMissed) each reproduced by its
  *    own scenario, distinct from loggedOn() and from each other.
@@ -56,10 +58,15 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <random>
 #include <string>
 #include <utility>
 #include <variant>
@@ -112,14 +119,16 @@ struct Venue
   GatewayCounters counters;
   SessionRegistry registry;
   std::mutex m;
+  SymbolScales scales;
   MatchingEngine<MatchingBook> eng;
   FixSessionHost fixHost;
 
-  Venue()
+  explicit Venue(const SymbolConfig& instrument = cfg())
       : registry(DeliveryConfig{}, &counters),
-        eng(cfg(), [this](const OutboundEvent& e)
+        scales(SymbolScales{}.add(instrument)),
+        eng(instrument, [this](const OutboundEvent& e)
             { registry.route(e); }),
-        fixHost(fixCfg())
+        fixHost(scales, fixCfg())
   {
   }
 
@@ -131,11 +140,11 @@ struct Venue
     return c;
   }
 
-  static SessionRegistry::Encoder encoder(const FixSessionConfig& fc)
+  static SessionRegistry::Encoder encoder(const SymbolScales& scales, const FixSessionConfig& fc)
   {
-    return [fc](const OutboundEvent& e, uint64_t seq, int64_t tsNs, std::vector<uint8_t>& out)
+    return [scales, fc](const OutboundEvent& e, uint64_t seq, int64_t tsNs, std::vector<uint8_t>& out)
     {
-      const std::string msg = FixCodec::encode(e, seq, fc.senderCompId, fc.targetCompId,
+      const std::string msg = FixCodec::encode(scales, e, seq, fc.senderCompId, fc.targetCompId,
                                                FixSession::sendingTime(tsNs));
       if (msg.empty())
       {
@@ -149,10 +158,10 @@ struct Venue
   std::unique_ptr<TcpGateway> gateway(uint64_t account)
   {
     auto gw = std::make_unique<TcpGateway>(
-        [](const uint8_t* p, size_t n)
-        { return FixCodec::decode(std::string(reinterpret_cast<const char*>(p), n)); },
+        [this](const uint8_t* p, size_t n)
+        { return FixCodec::decode(scales, std::string(reinterpret_cast<const char*>(p), n)); },
         account);
-    gw->setDelivery(&registry, encoder(fixHost.config()));
+    gw->setDelivery(&registry, encoder(scales, fixHost.config()));
     gw->setFixSession(&fixHost);
     gw->setCounters(&counters);
     return gw;
@@ -412,7 +421,7 @@ void test_outbound_round_trip_through_venue_decoder()
   CHECK(fields[111] == "2.5");
   CHECK(fields[49] == "CLIENT" && fields[56] == "VENUE" && fields.count(52) != 0);
 
-  auto in = FixCodec::decode(dMsg);
+  auto in = FixCodec::decode(SymbolScales{}, dMsg);
   CHECK(in.has_value());
   if (in)
   {
@@ -442,8 +451,8 @@ void test_outbound_round_trip_through_venue_decoder()
   stop.price = px(101.5);
   stop.quantity = qty(1);
   stop.triggerPrice = px(101);
-  auto stopIn = FixCodec::decode(
-      fix::ClientCodec::encodeSequenced(stop, 8, "CLIENT", "VENUE", fix::sendingTime(wallNs())));
+  auto stopIn = FixCodec::decode(SymbolScales{},
+                                 fix::ClientCodec::encodeSequenced(stop, 8, "CLIENT", "VENUE", fix::sendingTime(wallNs())));
   CHECK(stopIn.has_value());
   if (stopIn)
   {
@@ -458,8 +467,8 @@ void test_outbound_round_trip_through_venue_decoder()
   cxl.symbol = 3;
   cxl.side = Side::SELL;
   cxl.accountId = 9;
-  auto cin = FixCodec::decode(
-      fix::ClientCodec::encodeSequenced(cxl, 9, "CLIENT", "VENUE", fix::sendingTime(wallNs())));
+  auto cin = FixCodec::decode(SymbolScales{},
+                              fix::ClientCodec::encodeSequenced(cxl, 9, "CLIENT", "VENUE", fix::sendingTime(wallNs())));
   CHECK(cin.has_value());
   if (cin)
   {
@@ -481,8 +490,8 @@ void test_outbound_round_trip_through_venue_decoder()
   rep.price = px(99.75);
   rep.quantity = qty(4);
   rep.accountId = 9;
-  auto rin = FixCodec::decode(
-      fix::ClientCodec::encodeSequenced(rep, 10, "CLIENT", "VENUE", fix::sendingTime(wallNs())));
+  auto rin = FixCodec::decode(SymbolScales{},
+                              fix::ClientCodec::encodeSequenced(rep, 10, "CLIENT", "VENUE", fix::sendingTime(wallNs())));
   CHECK(rin.has_value());
   if (rin)
   {
@@ -518,7 +527,7 @@ void test_inbound_round_trip_from_venue_encoder()
   acc.price = px(100.25);
   acc.leavesQty = qty(3);
   auto r1 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{acc}, 4, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{acc}, 4, "VENUE", "CLIENT", now52));
   CHECK(r1.has_value());
   if (r1)
   {
@@ -545,7 +554,7 @@ void test_inbound_round_trip_from_venue_encoder()
   ex.leavesQty = qty(1.5);
   ex.complete = false;
   auto r2 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{ex}, 5, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{ex}, 5, "VENUE", "CLIENT", now52));
   CHECK(r2.has_value());
   if (r2)
   {
@@ -564,7 +573,7 @@ void test_inbound_round_trip_from_venue_encoder()
   OrderCanceled can;
   can.id = 5;
   auto r3 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{can}, 6, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{can}, 6, "VENUE", "CLIENT", now52));
   CHECK(r3.has_value());
   if (r3)
   {
@@ -577,7 +586,7 @@ void test_inbound_round_trip_from_venue_encoder()
   mod.price = px(99.5);
   mod.leavesQty = qty(2);
   auto r4 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{mod}, 7, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{mod}, 7, "VENUE", "CLIENT", now52));
   CHECK(r4.has_value());
   if (r4)
   {
@@ -591,7 +600,7 @@ void test_inbound_round_trip_from_venue_encoder()
   rej.id = 5;
   rej.reason = RejectReason::UnknownOrder;
   auto r5 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{rej}, 8, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{rej}, 8, "VENUE", "CLIENT", now52));
   CHECK(r5.has_value());
   if (r5)
   {
@@ -607,7 +616,7 @@ void test_inbound_round_trip_from_venue_encoder()
   cr.reason = RejectReason::UnknownOrder;
   cr.wasReplace = true;
   auto r6 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{cr}, 9, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{cr}, 9, "VENUE", "CLIENT", now52));
   CHECK(r6.has_value());
   if (r6)
   {
@@ -635,7 +644,7 @@ void test_inbound_round_trip_from_venue_encoder()
   fh.qty = qty(2);
   fh.price = px(100.25);
   auto r7 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{fh}, 10, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{fh}, 10, "VENUE", "CLIENT", now52));
   CHECK(r7.has_value());
   if (r7)
   {
@@ -660,7 +669,7 @@ void test_inbound_round_trip_from_venue_encoder()
   fr.qty = qty(2);
   fr.price = px(100.25);
   auto r8 = fix::ClientCodec::decode(
-      FixCodec::encode(OutboundEvent{fr}, 11, "VENUE", "CLIENT", now52));
+      FixCodec::encode(SymbolScales{}, OutboundEvent{fr}, 11, "VENUE", "CLIENT", now52));
   CHECK(r8.has_value());
   if (r8)
   {
@@ -1195,7 +1204,7 @@ std::vector<uint64_t> reported(const Client& c, fix::ExecType type)
 // An order of another account, straight into the engine.
 void submitAs(Venue& v, uint64_t account, const fix::NewOrderRequest& o)
 {
-  auto cmd = FixCodec::decode(fix::ClientCodec::encode(o));
+  auto cmd = FixCodec::decode(SymbolScales{}, fix::ClientCodec::encode(o));
   ASSERT_TRUE(cmd.has_value());
   auto* n = std::get_if<NewOrder>(&*cmd);
   ASSERT_NE(n, nullptr);
@@ -1673,4 +1682,370 @@ TEST(FixInitiatorAgainstVenue, TheExecutorHasAnOrderUntilItEndsWhateverItIsCalle
     }
     EXPECT_EQ(a.statuses(), c.statuses);
   }
+}
+
+// ---- instruments with scales of their own ------------------------------------
+
+namespace
+{
+constexpr int64_t kLargest = std::numeric_limits<int64_t>::max();
+
+// Price and quantity scales of instruments 1, 2, 3 and so on.
+constexpr std::pair<int64_t, int64_t> kScalePairs[] = {
+    {1'000'000'000'000, 10'000},
+    {100'000'000, 100'000'000},
+    {10'000, 10'000'000'000},
+    {1, 1},
+    {1'000'000'000'000'000, 100},
+    {1'000'000'000'000'000'000, 1'000'000'000'000'000'000},
+};
+constexpr SymbolId kInstruments = static_cast<SymbolId>(std::size(kScalePairs));
+
+SymbolConfig scaled(SymbolId id, int64_t priceScale, int64_t qtyScale)
+{
+  SymbolConfig c;
+  c.id = id;
+  c.priceScale = priceScale;
+  c.qtyScale = qtyScale;
+  c.baseAsset = static_cast<AssetId>(100 + id);
+  return c;
+}
+
+// The same table as each end has it.
+struct Scales
+{
+  SymbolScales venue;
+  fix::InstrumentScales client;
+
+  Scales()
+  {
+    SymbolId id = 0;
+    for (const auto& [price, qty] : kScalePairs)
+    {
+      ++id;
+      venue.add(scaled(id, price, qty));
+      client[id] = {price, qty};
+    }
+  }
+};
+
+// Raws of every length. The first are the largest and the next the smallest,
+// enough of each for every field of every instrument.
+struct Raws
+{
+  std::mt19937_64 rng{20'270'101};
+  int given{0};
+
+  int64_t next()
+  {
+    ++given;
+    if (given <= 120)
+    {
+      return given <= 60 ? kLargest : 1;
+    }
+    return std::max<int64_t>(1, static_cast<int64_t>((rng() >> 1) >> (rng() % 63)));
+  }
+  Price price() { return Price::fromRaw(next()); }
+  Quantity quantity() { return Quantity::fromRaw(next()); }
+};
+
+fix::NewOrderRequest randomOrder(SymbolId symbol, uint64_t id, Raws& raws)
+{
+  fix::NewOrderRequest o;
+  o.clOrdId = id;
+  o.symbol = symbol;
+  o.type = OrderType::STOP_LIMIT;
+  o.price = raws.price();
+  o.triggerPrice = raws.price();
+  o.quantity = raws.quantity();
+  o.visibleQuantity = raws.quantity();
+  return o;
+}
+
+fix::CancelReplaceRequest randomReplace(SymbolId symbol, uint64_t id, Raws& raws)
+{
+  fix::CancelReplaceRequest r;
+  r.origClOrdId = 1;
+  r.clOrdId = id;
+  r.symbol = symbol;
+  r.price = raws.price();
+  r.quantity = raws.quantity();
+  return r;
+}
+
+void expectSameRaws(const fix::NewOrderRequest& sent, const std::optional<InboundCommand>& got)
+{
+  ASSERT_TRUE(got.has_value());
+  const auto* n = std::get_if<NewOrder>(&*got);
+  ASSERT_NE(n, nullptr);
+  EXPECT_EQ(n->symbol, sent.symbol);
+  EXPECT_EQ(n->price.raw(), sent.price.raw());
+  EXPECT_EQ(n->triggerPrice.raw(), sent.triggerPrice.raw());
+  EXPECT_EQ(n->quantity.raw(), sent.quantity.raw());
+  EXPECT_EQ(n->visibleQuantity.raw(), sent.visibleQuantity.raw());
+}
+
+void expectSameRaws(const fix::CancelReplaceRequest& sent, const std::optional<InboundCommand>& got)
+{
+  ASSERT_TRUE(got.has_value());
+  const auto* m = std::get_if<ModifyOrder>(&*got);
+  ASSERT_NE(m, nullptr);
+  EXPECT_EQ(m->symbol, sent.symbol);
+  EXPECT_EQ(m->newPrice.raw(), sent.price.raw());
+  EXPECT_EQ(m->newQty.raw(), sent.quantity.raw());
+}
+
+// What the client gets for an event of the venue.
+fix::ExecutionReport received(const Scales& scales, const OutboundEvent& event)
+{
+  const auto r = fix::ClientCodec::decode(
+      FixCodec::encode(scales.venue, event, 2, "VENUE", "CLIENT", fix::sendingTime(0)), scales.client);
+  return std::get<fix::ExecutionReport>(r.value());
+}
+}  // namespace
+
+TEST(FixInitiatorAgainstVenue, TheVenueReadsTheRawsThatTheClientSent)
+{
+  const Scales scales;
+  fix::FixInitiatorConfig config = Client::defaults();
+  config.scales = scales.client;
+  config.resendLogCapacity = 1'000'000;
+  fix::FixInitiator client{config};
+  std::vector<std::string> sent;
+  client.setSend([&sent](const std::string& m)
+                 {
+                   sent.push_back(m);
+                   return true; });
+  client.connect(0);
+  const auto admin = [](const char* type, uint64_t seq, const std::vector<std::pair<int, std::string>>& fields)
+  { return fix::encodeAdmin(type, seq, "VENUE", "CLIENT", fix::sendingTime(0), fields); };
+  client.onFrame(admin("A", 1, {{108, "10"}, {141, "Y"}}), 0);
+  ASSERT_TRUE(client.loggedOn());
+
+  Raws raws;
+  std::vector<fix::NewOrderRequest> orders;
+  std::vector<fix::CancelReplaceRequest> replaces;
+  const size_t first = sent.size();
+  for (int i = 0; i < 500; ++i)
+  {
+    for (SymbolId symbol = 1; symbol <= kInstruments; ++symbol)
+    {
+      orders.push_back(randomOrder(symbol, sent.size() + 100, raws));
+      ASSERT_TRUE(client.submit(orders.back(), 0));
+      replaces.push_back(randomReplace(symbol, sent.size() + 100, raws));
+      ASSERT_TRUE(client.replace(replaces.back(), 0));
+    }
+  }
+  const auto check = [&](size_t from)
+  {
+    for (size_t i = 0; i < orders.size() && !testing::Test::HasFailure(); ++i)
+    {
+      SCOPED_TRACE(sent[from + 2 * i]);
+      SCOPED_TRACE(sent[from + 2 * i + 1]);
+      expectSameRaws(orders[i], FixCodec::decode(scales.venue, sent[from + 2 * i]));
+      expectSameRaws(replaces[i], FixCodec::decode(scales.venue, sent[from + 2 * i + 1]));
+    }
+  };
+  ASSERT_EQ(sent.size(), first + 2 * orders.size());
+  check(first);
+
+  const size_t replay = sent.size();
+  client.onFrame(admin("2", 2, {{7, "2"}, {16, "0"}}), 0);
+  ASSERT_EQ(sent.size(), replay + 2 * orders.size());
+  EXPECT_EQ(fix::parseFields(sent[replay])[43], "Y");
+  check(replay);
+}
+
+TEST(FixInitiatorAgainstVenue, TheClientReadsTheRawsThatTheVenueReported)
+{
+  const Scales scales;
+  const std::vector<int> nothing;
+  Raws raws;
+  for (int i = 0; i < 500; ++i)
+  {
+    for (SymbolId symbol = 1; symbol <= kInstruments; ++symbol)
+    {
+      SCOPED_TRACE(symbol);
+      OrderAccepted accepted;
+      accepted.id = 5;
+      accepted.symbol = symbol;
+      accepted.price = raws.price();
+      accepted.leavesQty = raws.quantity();
+      const auto a = received(scales, accepted);
+      EXPECT_EQ(a.price.raw(), accepted.price.raw());
+      EXPECT_EQ(a.leavesQty.raw(), accepted.leavesQty.raw());
+      EXPECT_EQ(a.unread, nothing);
+
+      OrderExecuted executed;
+      executed.id = 5;
+      executed.symbol = symbol;
+      executed.lastQty = raws.quantity();
+      executed.lastPx = raws.price();
+      executed.leavesQty = raws.quantity();
+      const auto x = received(scales, executed);
+      EXPECT_EQ(x.lastQty.raw(), executed.lastQty.raw());
+      EXPECT_EQ(x.lastPx.raw(), executed.lastPx.raw());
+      EXPECT_EQ(x.avgPx.raw(), executed.lastPx.raw());
+      EXPECT_EQ(x.leavesQty.raw(), executed.leavesQty.raw());
+      EXPECT_EQ(x.unread, nothing);
+
+      FillHeld held;
+      held.takerId = 5;
+      held.symbol = symbol;
+      held.qty = raws.quantity();
+      held.price = raws.price();
+      const auto h = received(scales, held);
+      EXPECT_EQ(h.lastQty.raw(), held.qty.raw());
+      EXPECT_EQ(h.lastPx.raw(), held.price.raw());
+      EXPECT_EQ(h.unread, nothing);
+
+      FillRejected busted;
+      busted.takerId = 5;
+      busted.symbol = symbol;
+      busted.qty = raws.quantity();
+      busted.price = raws.price();
+      const auto b = received(scales, busted);
+      EXPECT_EQ(b.lastQty.raw(), busted.qty.raw());
+      EXPECT_EQ(b.lastPx.raw(), busted.price.raw());
+      EXPECT_EQ(b.unread, nothing);
+      ASSERT_FALSE(HasFailure());
+    }
+  }
+}
+
+namespace
+{
+// An instrument that trades at 0.0000123 with twelve digits after the point,
+// and four in a quantity.
+SymbolConfig cheapCoin()
+{
+  SymbolConfig c = scaled(SYM, 1'000'000'000'000, 10'000);
+  c.tickSize = Price::fromRaw(1);
+  c.minPrice = Price::fromRaw(12'340'000);
+  c.maxPrice = Price::fromRaw(12'350'000);
+  return c;
+}
+
+fix::FixInitiatorConfig cheapCoinClient()
+{
+  fix::FixInitiatorConfig c = Client::defaults();
+  c.scales[SYM] = {1'000'000'000'000, 10'000};
+  return c;
+}
+
+fix::NewOrderRequest rawOrder(uint64_t id, Side side, int64_t price, int64_t quantity)
+{
+  fix::NewOrderRequest o;
+  o.clOrdId = id;
+  o.symbol = SYM;
+  o.side = side;
+  o.price = Price::fromRaw(price);
+  o.quantity = Quantity::fromRaw(quantity);
+  return o;
+}
+
+const fix::ExecutionReport* lastOf(const Client& c, fix::ExecType type)
+{
+  const fix::ExecutionReport* found = nullptr;
+  for (const auto& r : c.reports)
+  {
+    if (const auto* e = std::get_if<fix::ExecutionReport>(&r); e != nullptr && e->execType == type)
+    {
+      found = e;
+    }
+  }
+  return found;
+}
+}  // namespace
+
+// A session over a socket, with a message lost each way: what is replayed has
+// the same raws too.
+TEST(FixInitiatorAgainstVenue, ASessionWithAnInstrumentOfTwelveDigitsKeepsItsRaws)
+{
+  Venue v{cheapCoin()};
+  auto gw = v.gateway(1);
+  const int port = gw->start(0, v.handler());
+  ASSERT_GT(port, 0);
+  Client c{cheapCoinClient()};
+  ASSERT_TRUE(c.logon(port));
+
+  c.dropOutbound = 1;
+  ASSERT_TRUE(c.initiator.submit(rawOrder(1, Side::SELL, 12'345'678, 50'001), wallNs()));
+  ASSERT_TRUE(c.initiator.submit(rawOrder(2, Side::SELL, 12'345'679, 7), wallNs()));
+  ASSERT_TRUE(c.pump([&c]
+                     { return reported(c, fix::ExecType::New).size() >= 2; },
+                     6000));
+  ASSERT_EQ(reported(c, fix::ExecType::New), (std::vector<uint64_t>{1, 2}));
+  EXPECT_EQ(c.execAt(0)->price.raw(), 12'345'678);
+  EXPECT_EQ(c.execAt(0)->leavesQty.raw(), 50'001);
+  EXPECT_EQ(c.execAt(1)->price.raw(), 12'345'679);
+  EXPECT_EQ(c.execAt(1)->leavesQty.raw(), 7);
+
+  NewOrder taker;
+  taker.id = 77;
+  taker.clientOrderId = 77;
+  taker.symbol = SYM;
+  taker.side = Side::BUY;
+  taker.type = OrderType::LIMIT;
+  taker.price = Price::fromRaw(12'345'678);
+  taker.quantity = Quantity::fromRaw(20'003);
+  taker.accountId = 2;
+  v.submit(InboundCommand{taker});
+  ASSERT_TRUE(loseInbound(c, "8"));
+  ASSERT_TRUE(c.initiator.submit(rawOrder(3, Side::SELL, 12'345'680, 1), wallNs()));
+  ASSERT_TRUE(c.pump([&c]
+                     { return reported(c, fix::ExecType::New).size() >= 3; },
+                     6000));
+  ASSERT_EQ(reported(c, fix::ExecType::Trade), (std::vector<uint64_t>{1}));
+  const fix::ExecutionReport* fill = lastOf(c, fix::ExecType::Trade);
+  EXPECT_EQ(fill->lastPx.raw(), 12'345'678);
+  EXPECT_EQ(fill->avgPx.raw(), 12'345'678);
+  EXPECT_EQ(fill->lastQty.raw(), 20'003);
+  EXPECT_EQ(fill->leavesQty.raw(), 29'998);
+  EXPECT_EQ(fill->unread, std::vector<int>{});
+
+  c.tcp.close();
+  gw->stop();
+}
+
+TEST(FixInitiatorAgainstVenue, TheAnswersToAReplaceAndACancelAreAtTheScaleOfTheInstrument)
+{
+  Venue v{cheapCoin()};
+  auto gw = v.gateway(1);
+  const int port = gw->start(0, v.handler());
+  ASSERT_GT(port, 0);
+  Client c{cheapCoinClient()};
+  ASSERT_TRUE(c.logon(port));
+
+  ASSERT_TRUE(c.initiator.submit(rawOrder(1, Side::SELL, 12'345'678, 50'001), wallNs()));
+  const fix::NewOrderRequest to = rawOrder(2, Side::SELL, 12'346'000, 40'002);
+  fix::CancelReplaceRequest r;
+  r.origClOrdId = 1;
+  r.clOrdId = 2;
+  r.symbol = SYM;
+  r.side = Side::SELL;
+  r.price = to.price;
+  r.quantity = to.quantity;
+  ASSERT_TRUE(c.initiator.replace(r, wallNs()));
+  fix::CancelRequest cancel;
+  cancel.origClOrdId = 2;
+  cancel.clOrdId = 3;
+  cancel.symbol = SYM;
+  cancel.side = Side::SELL;
+  ASSERT_TRUE(c.initiator.cancel(cancel, wallNs()));
+  ASSERT_TRUE(c.pump([&c]
+                     { return lastOf(c, fix::ExecType::Canceled) != nullptr; },
+                     6000));
+
+  const fix::ExecutionReport* replaced = lastOf(c, fix::ExecType::Replaced);
+  ASSERT_NE(replaced, nullptr);
+  EXPECT_EQ(replaced->price.raw(), 12'346'000);
+  EXPECT_EQ(replaced->leavesQty.raw(), 40'002);
+  EXPECT_EQ(replaced->unread, std::vector<int>{});
+  const fix::ExecutionReport* canceled = lastOf(c, fix::ExecType::Canceled);
+  EXPECT_EQ(canceled->leavesQty.raw(), 40'002);
+  EXPECT_EQ(canceled->unread, std::vector<int>{});
+
+  c.tcp.close();
+  gw->stop();
 }
