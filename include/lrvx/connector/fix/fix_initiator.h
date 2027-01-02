@@ -355,6 +355,24 @@ class FixInitiator
   bool cancel(const CancelRequest& c, int64_t nowNs) { return sendRequest(c, nowNs); }
   bool replace(const CancelReplaceRequest& r, int64_t nowNs) { return sendRequest(r, nowNs); }
 
+  // A ClOrdID (11) for a cancel or a replace, which FIX 4.4 wants unlike any
+  // other of the session. It is the time, or the next number if that one is
+  // gone, so a restart does not repeat it. `nowNs` is UTC.
+  uint64_t newClOrdId(int64_t nowNs)
+  {
+    // 2001 in nanoseconds: a clock that counts from its own start does not hand
+    // out the small numbers that orders have.
+    constexpr uint64_t kFirst = 1'000'000'000'000'000'000;
+    const uint64_t now = std::max(kFirst, static_cast<uint64_t>(std::max<int64_t>(0, nowNs)));
+    uint64_t last = lastClOrdId_.load();
+    uint64_t next = 0;
+    do
+    {
+      next = std::max(now, last + 1);
+    } while (!lastClOrdId_.compare_exchange_weak(last, next));
+    return next;
+  }
+
   // Close the session with a reason the counterparty can read in tag 58. Keep
   // feeding onFrame() until it answers Disconnect: what the counterparty sent
   // before it read the Logout is still delivered. False = nothing was sent; with
@@ -876,6 +894,7 @@ class FixInitiator
   int64_t logoutSentNs_{0};
   int64_t testReqNs_{0};
   int64_t lastGapReqNs_{0};
+  std::atomic<uint64_t> lastClOrdId_{0};
   std::atomic<Stage> stage_{Stage::Down};  // written under m_, read without it by loggedOn()
   bool logoutSent_{false};
   bool testReqPending_{false};

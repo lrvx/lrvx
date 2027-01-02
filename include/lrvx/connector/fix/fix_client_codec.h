@@ -197,6 +197,7 @@ struct BusinessReject
   std::string refMsgType;  // 372
   int reason{0};           // 380
   std::string text;        // 58
+  uint64_t refId{};        // 379: the ClOrdID of that message
 };
 
 using InboundReport = std::variant<ExecutionReport, CancelReject, SessionReject, BusinessReject>;
@@ -400,6 +401,7 @@ class ClientCodec
       r.refMsgType = str(f, 372);
       r.reason = i32(f, 380);
       r.text = str(f, 58);
+      r.refId = u64(f, 379);
       return InboundReport{r};
     }
     return std::nullopt;

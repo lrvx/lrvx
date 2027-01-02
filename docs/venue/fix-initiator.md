@@ -302,9 +302,79 @@ and side of the order being cancelled, so the executor remembers the few bytes
 of each working order and drops the entry on the terminal report. Feed inbound
 reports to `onReport()` for that to stay accurate.
 
-An order replaced through the initiator under a new `clOrdId` stays the same
-order to the executor. It keeps the `OrderId` it was submitted with, and the
-executor's own requests name it by its current `ClOrdID`.
+### Which order a report is about
+
+Every cancel and replace goes out under a `ClOrdID` (11) of its own, as FIX 4.4
+requires, and an order that was replaced goes by the one of the replace. So 11
+on a report is not always the number the order was submitted under. Take the
+order from `onReport()`, which answers with its `OrderId`:
+
+```cpp
+initiator.setReportHandler([&](const lrvx::fix::InboundReport& r) {
+  const std::optional<lrvx::OrderId> id = primary.onReport(r);
+  if (!id) {
+    return;  // not an order of this executor
+  }
+  // ... `id` is what submit() was given, after any number of replaces
+});
+```
+
+It answers for execution reports, for `35=9`, and for a `35=j` that names the
+message it declines. A `35=j` for the order itself ends it. The names of the
+last orders that ended are kept as well, so a cancel that came too late still
+finds its order.
+
+The names are UTC nanoseconds, 19 digits, and always grow within a session, so
+a restart does not repeat them. `35=D` goes out under the `OrderId` it was given.
+Most venues take a number once, so keep those unique across restarts as well: a
+counter that starts from 1 again repeats the orders of the run before.
+
+An order replaced through the initiator, under a `clOrdId` you chose, stays the
+same order to the executor too. `FixInitiator::newClOrdId()` gives a name that no
+request of the session has. If your `OrderId`s are UTC nanoseconds as well, take
+them from it too: two readings of the clock can be the same number.
+
+### Requests behind a replace on its way
+
+A request sent before a replace is answered names the order by that replace, and
+a cancel carries its quantity. This is how FIX 4.4 chains requests: by the time
+the venue reads the second, it has taken the first.
+
+If it refused the first, it does not know that name and refuses the second as
+well: `35=9` with `102=1` (unknown order). The order then works on as it was
+before both.
+
+A cancel refused that way goes out again by itself, from the call of `onReport()`
+that gets the second of the two refusals, or from the send that is under way at
+that moment. One refused replace makes it go out once more, never twice. Both
+refusals reach your handler as usual, and the answer to the new cancel comes
+after them. So call `onReport()` with no lock held that your `setSend()` function
+or `setSeqObserver()` observer takes.
+
+Nothing is sent again when
+
+- the venue took the replace, or has not answered it,
+- a later cancel of the order is on its way,
+- you replaced the order after the cancel was refused,
+- the order has ended,
+- the session is down, or the write fails. The executor does not report this:
+  ask `loggedOn()`, or look at what your `setSend()` function answered, and send
+  the cancel yourself.
+
+A cancel refused for anything else is for you to act on, and so is a refused
+replace: it is never sent again.
+
+The answer to a replace can also get lost. When a request that names the order by
+such a replace is refused, for any reason but `102=3` (an earlier request is
+pending), the next one goes by the name before it. When that is refused as well,
+the next one goes by the replace again. The executor does not repeat a cancel
+here, as it does not know what the venue did with the replace. Send it again after
+each refusal, and it reaches the order under whichever name the venue has for it.
+
+A refused replace (`35=9`) leaves the order with the quantity it had, and a
+cancel after it carries that quantity.
+
+### When nothing was sent
 
 `submit()`, `cancel()` and `replace()` return what the initiator returned. With
 the primary session down, `route()` above sends the order through the backup, and
