@@ -26,12 +26,18 @@
  *    cancel-on-disconnect. Fire-and-forget with an observable effect (a later
  *    disconnect sweeps or keeps the orders); no reply frame. Decoded by
  *    makeSbeSessionConfigVerb, applied by the gateway to the live session.
+ *
+ * The first two are limited in number per account (sbeRequestLimit). One above
+ * the limit is answered with Rejected{RateLimited}, which is unsequenced and
+ * names no order.
  */
 #pragma once
 
 #include "lrvx-venue/sbe_order_entry_codec.h"
+#include "lrvx-venue/session.h"
 #include "lrvx-venue/session_registry.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -48,21 +54,69 @@ namespace lrvx::venue
 template <class Book, size_t IngressCap, size_t OutboundCap>
 class SequencedShard;  // sequenced_shard.h
 
+// How many resend and snapshot requests an account may send: 50 in 10 seconds,
+// counted apart from its orders. There is no ban: a client that asks too often
+// still needs the answer to know its own orders.
+inline SessionRateLimit sbeRequestLimit() noexcept
+{
+  SessionRateLimit l;
+  l.banAfterRejects = 0;
+  return l;
+}
+
 namespace detail
 {
 
-// Answers a ResendRequest from the account's log. False for any other verb.
-inline bool serveSbeResend(const uint8_t* p, size_t n, uint64_t account, SessionRegistry& registry)
+// The requests each account has sent. By account, so that a client does not
+// start from zero when it connects again.
+class SbeRequestCount
 {
-  if (SbeOrderEntryCodec::templateId(p, n) !=
-      static_cast<uint16_t>(SbeOrderEntryCodec::InTmpl::ResendRequest))
+ public:
+  explicit SbeRequestCount(const SessionRateLimit& limit) : fresh_(limit.policy()) {}
+
+  // False when this request is above the limit.
+  bool take(uint64_t account, int64_t nowNs)
   {
-    return false;
+    std::lock_guard<std::mutex> lk(m_);
+    return sent_.try_emplace(account, fresh_)
+        .first->second.tryConsume(lrvx::RateLimitPolicy::ActionKind::Submit, nowNs);
   }
+
+ private:
+  const lrvx::RateLimitPolicy fresh_;
+  std::mutex m_;
+  std::unordered_map<uint64_t, lrvx::RateLimitPolicy> sent_;
+};
+
+// False when the request was above the limit and has been refused.
+inline bool admitSbeRequest(SbeRequestCount& count, uint64_t account, SessionRegistry& registry)
+{
+  const auto now = std::chrono::steady_clock::now().time_since_epoch();
+  if (count.take(account, std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()))
+  {
+    return true;
+  }
+  OrderRejected refusal;
+  refusal.reason = RejectReason::RateLimited;
+  std::vector<uint8_t> rsp;
+  SbeOrderEntryCodec::encode(OutboundEvent{refusal}, rsp);
+  registry.enqueueRaw(account, std::move(rsp));
+  return false;
+}
+
+inline bool isSbeResendRequest(const uint8_t* p, size_t n)
+{
+  return SbeOrderEntryCodec::templateId(p, n) ==
+         static_cast<uint16_t>(SbeOrderEntryCodec::InTmpl::ResendRequest);
+}
+
+// Answers a ResendRequest from the account's log.
+inline void serveSbeResend(const uint8_t* p, size_t n, uint64_t account, SessionRegistry& registry)
+{
   const auto fromSeq = SbeOrderEntryCodec::decodeResendRequest(p, n);
   if (!fromSeq)
   {
-    return true;  // malformed verb: consumed, nothing to serve
+    return;  // malformed verb: consumed, nothing to serve
   }
   if (registry.resendFrom(account, *fromSeq) == SessionRegistry::ResendResult::TooOld)
   {
@@ -70,7 +124,6 @@ inline bool serveSbeResend(const uint8_t* p, size_t n, uint64_t account, Session
     SbeOrderEntryCodec::encodeSnapshotRequired(registry.lastSeq(account), rsp);
     registry.enqueueRaw(account, std::move(rsp));
   }
-  return true;
 }
 
 inline bool isSbeSnapshotRequest(const uint8_t* p, size_t n)
@@ -127,9 +180,8 @@ void sendSbeSnapshot(Engine& engine, uint64_t account, SessionRegistry& registry
 }
 
 // The snapshot requests that wait for the matching thread, at most one per
-// account. Nothing limits how fast a client asks, and every answer pauses
-// matching: requests that come while one waits are answered together, by one
-// more snapshot after it.
+// account. Every answer pauses matching: requests that come while one waits are
+// answered together, by one more snapshot after it.
 class SbeSnapshotRequests
 {
  public:
@@ -203,6 +255,37 @@ void querySbeSnapshot(Shard& shard, uint64_t account, SessionRegistry& registry,
       });
 }
 
+// Recognises the two requests, holds them to the limit and hands the ones that
+// pass on: a resend is served from the log, a snapshot by `snapshot(account,
+// registry)`.
+template <class Snapshot>
+SessionVerbHandler limitedSbeVerbs(const SessionRateLimit& limit, Snapshot snapshot)
+{
+  auto count = std::make_shared<SbeRequestCount>(limit);
+  return [count = std::move(count), snapshot = std::move(snapshot)](
+             const uint8_t* p, size_t n, uint64_t account, SessionRegistry& registry) -> bool
+  {
+    const bool resend = isSbeResendRequest(p, n);
+    if (!resend && !isSbeSnapshotRequest(p, n))
+    {
+      return false;
+    }
+    if (!registry.live(account) || !admitSbeRequest(*count, account, registry))
+    {
+      return true;
+    }
+    if (resend)
+    {
+      serveSbeResend(p, n, account, registry);
+    }
+    else
+    {
+      snapshot(account, registry);
+    }
+    return true;
+  };
+}
+
 }  // namespace detail
 
 // The SBE verb handler of a venue that matches in a SequencedShard. A snapshot
@@ -216,30 +299,23 @@ void querySbeSnapshot(Shard& shard, uint64_t account, SessionRegistry& registry,
 // One request of an account waits at a time. Those that come meanwhile get one
 // answer together, taken after the last of them.
 //
+// The count of requests and the waiting one live in the handler, and its copies
+// share them. Gateways over one registry get the same handler: with one call
+// each, every gateway would count on its own. Gateways with a registry each get
+// a handler each: a snapshot goes to the registry of the request that waits.
+//
 // The shard must outlive the gateway. The registry must live until the shard
 // has stopped: a snapshot that waits for the matching thread writes to it. A
 // shard that has failed or stopped answers a snapshot request with nothing.
 template <class Book, size_t IngressCap, size_t OutboundCap>
-SessionVerbHandler makeSbeSessionVerbs(SequencedShard<Book, IngressCap, OutboundCap>& shard)
+SessionVerbHandler makeSbeSessionVerbs(SequencedShard<Book, IngressCap, OutboundCap>& shard,
+                                       const SessionRateLimit& limit = sbeRequestLimit())
 {
-  auto requests = std::make_shared<detail::SbeSnapshotRequests>();
-  return [&shard, requests = std::move(requests)](const uint8_t* p, size_t n, uint64_t account,
-                                                  SessionRegistry& registry) -> bool
-  {
-    if (detail::serveSbeResend(p, n, account, registry))
-    {
-      return true;
-    }
-    if (!detail::isSbeSnapshotRequest(p, n))
-    {
-      return false;
-    }
-    if (registry.live(account))
-    {
-      detail::querySbeSnapshot(shard, account, registry, requests);
-    }
-    return true;
-  };
+  return detail::limitedSbeVerbs(
+      limit,
+      [&shard, requests = std::make_shared<detail::SbeSnapshotRequests>()](
+          uint64_t account, SessionRegistry& registry)
+      { detail::querySbeSnapshot(shard, account, registry, requests); });
 }
 
 // The same over an engine (any Book instantiation) that is matched on the
@@ -249,7 +325,8 @@ SessionVerbHandler makeSbeSessionVerbs(SequencedShard<Book, IngressCap, Outbound
 // Throws std::logic_error for the engine of a SequencedShard: the matching
 // thread changes it while a snapshot would read it. Pass the shard.
 template <class Engine>
-SessionVerbHandler makeSbeSessionVerbs(Engine& engine)
+SessionVerbHandler makeSbeSessionVerbs(Engine& engine,
+                                       const SessionRateLimit& limit = sbeRequestLimit())
 {
   if constexpr (requires { engine.matchedByShard(); })
   {
@@ -259,19 +336,9 @@ SessionVerbHandler makeSbeSessionVerbs(Engine& engine)
           "makeSbeSessionVerbs: this engine is matched by a SequencedShard, pass the shard itself");
     }
   }
-  return [&engine](const uint8_t* p, size_t n, uint64_t account, SessionRegistry& registry) -> bool
-  {
-    if (detail::serveSbeResend(p, n, account, registry))
-    {
-      return true;
-    }
-    if (!detail::isSbeSnapshotRequest(p, n))
-    {
-      return false;
-    }
-    detail::sendSbeSnapshot(engine, account, registry);
-    return true;
-  };
+  return detail::limitedSbeVerbs(limit,
+                                 [&engine](uint64_t account, SessionRegistry& registry)
+                                 { detail::sendSbeSnapshot(engine, account, registry); });
 }
 
 // SBE decoder for the session-config verb (SetSessionConfig -> per-session
