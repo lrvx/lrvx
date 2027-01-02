@@ -44,6 +44,12 @@ calls the exchange. Useful for paper-trading-style verification.
 - `AGENTS.md` — notes for AI coding agents: where the API is described, how to
   run and check the code.
 
+## Several symbols
+
+Each symbol in `symbols` has its own averages, position and orders.
+`order_qty` is the same number for every symbol: `0.001` is 0.001 BTC on
+`BTC/USDT` and 0.001 ETH on `ETH/USDT`.
+
 ## Order types
 
 Strategy emits `market_buy` / `market_sell`. `CcxtBroker` also routes
