@@ -28,6 +28,12 @@ std::string withId(const IStrategy& strategy)
   return "strategy with subscriber id " + std::to_string(strategy.id());
 }
 
+// A position, and what it has become.
+bool isSameSide(Quantity held, Quantity now)
+{
+  return (held.raw() > 0) == (now.raw() > 0) && !held.isZero();
+}
+
 }  // namespace
 
 LiveHost::LiveHost()
@@ -87,8 +93,7 @@ void LiveHost::correctPosition(const IStrategy& strategy, SymbolId symbol, Quant
   const auto& [owner, positions] = attached(strategy);
   const Quantity held = positions->getPosition(symbol);
   const Price entry = positions->getAverageEntryPrice(symbol).value_or(Price{});
-  const bool sameSide = (held.raw() > 0) == (position.raw() > 0) && held.raw() != 0;
-  const bool keepsEntry = avgEntry.isZero() && sameSide;
+  const bool keepsEntry = avgEntry.isZero() && isSameSide(held, position);
   positions->setPosition(symbol, position, keepsEntry ? entry : avgEntry);
   owner->onPositionSet(symbol, keepsEntry ? std::nullopt : std::optional(avgEntry));
 }
@@ -236,16 +241,28 @@ void LiveHost::tellRefused()
 
 void LiveHost::deliverTo(IStrategy& owner, const OrderEvent& event) const
 {
-  // The positions first, as in the backtest runner: what the strategy reads
-  // from inside its on_fill already counts the fill.
-  if (const auto positions = positionsOf(owner))
-  {
-    event.dispatchTo(*positions);
-  }
+  const auto positions = positionsOf(owner);
   if (event.isFeeAlone())
   {
-    owner.onPositionSet(event.order.symbol, std::nullopt);
+    std::optional<Price> entry;
+    if (positions)
+    {
+      const SymbolId symbol = event.order.symbol;
+      const Quantity held = positions->getPosition(symbol);
+      event.dispatchTo(*positions);
+      if (!isSameSide(held, positions->getPosition(symbol)))
+      {
+        entry = positions->getAverageEntryPrice(symbol);
+      }
+    }
+    owner.onPositionSet(event.order.symbol, entry);
     return;
+  }
+  // The positions first, as in the backtest runner: what the strategy reads
+  // from inside its on_fill already counts the fill.
+  if (positions)
+  {
+    event.dispatchTo(*positions);
   }
   owner.onOrderEvent(event);
 }

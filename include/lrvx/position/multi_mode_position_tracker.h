@@ -513,9 +513,8 @@ class MultiModePositionTracker : public IPositionManager
     std::lock_guard<std::mutex> lock(_mutex);
     _hasCoinFees = true;
     auto& s = (*_netStates)[ev.order.symbol];
-    const int64_t held = s.cachedNetQty;
-    const int64_t left = s.coinFees.settle(ev, held, _stepOf);
-    changeUnlocked(ev.order.symbol, Quantity::fromRaw(left - held), ev.fillPrice);
+    const auto change = detail::settleCoinFee(s.coinFees, s.lots, ev, s.cachedNetQty, _stepOf);
+    changeUnlocked(ev.order.symbol, Quantity::fromRaw(change.size), change.price);
   }
 
   void changeUnlocked(SymbolId symbol, Quantity change, Price price)
@@ -715,6 +714,14 @@ class MultiModePositionTracker : public IPositionManager
   void updateNet(const Order& order, int64_t signedQty)
   {
     auto& s = (*_netStates)[order.symbol];
+    if (signedQty == 0)
+    {
+      return;  // an event of a fee alone
+    }
+    if (s.cachedNetQty == 0)
+    {
+      s.cachedNetQty = detail::takeUpRest(s.coinFees, s.lots, order.id, order.price);
+    }
     int64_t currentPos = s.cachedNetQty;
 
     bool isClosing = (currentPos > 0 && signedQty < 0) || (currentPos < 0 && signedQty > 0);
@@ -740,7 +747,7 @@ class MultiModePositionTracker : public IPositionManager
     {
       if (currentPos == 0)
       {
-        s.coinFees.onOpenedFromFlat();
+        s.coinFees.onOpenedFromFlat(order.id);
       }
       addLot(s.lots, s.averageRest, Quantity::fromRaw(signedQty), order.price);
       s.cachedNetQty += signedQty;

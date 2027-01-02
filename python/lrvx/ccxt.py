@@ -925,48 +925,6 @@ class _TradesHeard:
 
 
 @dataclass
-class _CoinFees:
-    """The fees that were taken off a position in a spot symbol since it was
-    opened, and whether any of it has been closed.
-
-    The exchange may fill the order that closes it in parts. What a part has left
-    is remembered until a fill of another order, and the next part goes on from it:
-    the position after an order does not depend on how the order was split. The
-    position trackers do the same with ``baseFee`` (coin_fees.h)."""
-
-    total: float = 0.0
-    reduced: bool = False
-    closed: bool = False
-    dropped: float = 0.0
-    # Of the order that was filled last.
-    order_id: int = 0
-    order_fees: float = 0.0
-
-    def settle(self, order_id: int, held: float, fill: float, fee: float,
-               is_below_step: Callable[[float], bool]) -> float:
-        """What is left of ``held`` after a signed fill of the order and its fee."""
-        same = order_id == self.order_id
-        if fill and not same:
-            if self.closed:
-                self.total, self.reduced, self.closed, self.dropped = 0.0, False, False, 0.0
-            self.order_id, self.order_fees = order_id, 0.0
-        traded = round(held + self.dropped + fill, 8)
-        left = round(traded - fee, 8)
-        self.total = round(self.total + fee, 8)
-        self.reduced = self.reduced or held * fill < 0
-        # Closed when the fills make it 0, with the fees or without them, and when
-        # what is left of it is less than one step.
-        self.closed = bool(
-            not left or not round(traded + self.order_fees, 8)
-            or self.total and (not round(left + self.total, 8)
-                               or self.reduced and is_below_step(abs(left))))
-        if same or fill:
-            self.order_fees = round(self.order_fees + fee, 8)
-        self.dropped = left if self.closed else 0.0
-        return 0.0 if self.closed else left
-
-
-@dataclass
 class _OrdersStream:
     """One subscription to the account's orders."""
 
@@ -1392,8 +1350,6 @@ class CcxtBroker:
     _signing_in: Any = field(default_factory=asyncio.Lock, init=False, repr=False)
     _asking_account: Any = field(default_factory=asyncio.Lock, init=False, repr=False)
     _warned_no_fetch_order: bool = field(default=False, init=False, repr=False)
-    # (number of the strategy, lrvx symbol) -> _CoinFees.
-    _coin_fees: dict = field(default_factory=dict, init=False, repr=False)
     # ccxt order id -> the task that asks for the fee of the order.
     _fee_questions: dict = field(default_factory=dict, init=False, repr=False)
     # ccxt order id -> the task that asks what a market buy has bought.
@@ -1652,7 +1608,10 @@ class CcxtBroker:
             )
         precision_mode = getattr(self.exchange, "precisionMode", None)
         tick = _market_tick_size(market, precision_mode)
-        sym = self._registry.add_symbol(self.exchange_id, ccxt_sym, tick)
+        amount_step = _precision_step((market.get("precision") or {}).get("amount"), precision_mode)
+        # A position of coins is closed when less than one step is left of it.
+        lot = amount_step if market.get("spot") and (amount_step or 0.0) >= 1e-8 else None
+        sym = self._registry.add_symbol(self.exchange_id, ccxt_sym, tick, lot)
         self._sym_to_ccxt[int(sym)] = ccxt_sym
         self._ccxt_to_sym[ccxt_sym] = sym
 
@@ -1664,7 +1623,6 @@ class CcxtBroker:
         # market's actual precision. Resolved and remembered here even
         # with no recorder attached yet, so a recorder attached later
         # (set_market_data_recorder) mirrors the right values too.
-        amount_step = _precision_step((market.get("precision") or {}).get("amount"), precision_mode)
         price_precision = _precision_digits(tick)
         qty_precision = _precision_digits(amount_step) if amount_step is not None else 8
         self._sym_precision[int(sym)] = (price_precision, qty_precision)
@@ -1913,7 +1871,7 @@ class CcxtBroker:
                       self._placements_by_client_id, self._ccxt_orders_by_sym,
                       self._order_progress, self._running_edits, self._placed_by,
                       self._strangers, self._kept_updates, self._order_requests,
-                      self._finished_orders, self._coin_fees):
+                      self._finished_orders):
             known.clear()
 
     # ── Stream loops ──────────────────────────────────────────────────
@@ -4262,10 +4220,6 @@ class CcxtBroker:
                 self._tell(ccxt_sym, e)
                 return
             self._fees_are_in_position(ccxt_sym)
-            # What is left of the position is not left by the fees of before.
-            sym = int(self._ccxt_to_sym[ccxt_sym])
-            for key in [key for key in self._coin_fees if key[1] == sym]:
-                del self._coin_fees[key]
             what += (f". The position of the strategy is {_plain(there)} now, and there is no "
                      "on_fill for the difference")
         self._tell(ccxt_sym, RuntimeError(what))
@@ -4990,7 +4944,7 @@ class CcxtBroker:
         ts_ns = _ccxt_ts_ns(o)
         for event_status, qty, price, reason in events:
             try:
-                fee = self._fee_off_position(progress, qty) if qty else 0.0
+                fee = progress.count_fee() if qty else 0.0
                 self._runner.on_order_event(
                     progress.lrvx_id, int(sym), progress.side, event_status,
                     order_type=progress.order_type, fill_qty=qty, fill_price=price,
@@ -5034,35 +4988,16 @@ class CcxtBroker:
         if fee is not None and known < abs(fee) < filled:
             progress.fee, progress.fee_filled = fee, filled
 
-    def _fee_off_position(self, progress: _OrderProgress, fill: float) -> float:
-        """How much less than by ``fill`` the position is to change: by the
-        fee, and by what would be left of a closed position and is none."""
-        strategy = self._strategy_of(progress)
-        if strategy is None:
-            return 0.0
-        sym = int(self._ccxt_to_sym[progress.symbol])
-        key = (progress.lrvx_id >> 32, sym)
-        fees = self._coin_fees.setdefault(key, _CoinFees())
-        fee = progress.count_fee()
-        held = strategy.position(sym)
-        fill = round(fill if progress.side == "buy" else -fill, 8)
-        left = fees.settle(progress.lrvx_id, held, fill, fee,
-                           lambda size: not self._cut_to_step(progress.symbol, size))
-        return round(held + fill - left, 8)
-
     def _correct_by_fee(self, progress: _OrderProgress) -> None:
-        """Let the position count a fee that was not known with the fill."""
+        """Let the position count a fee that was not known with the fill. The
+        strategy is not called."""
         try:
-            off = self._fee_off_position(progress, 0.0) if progress.filled else 0.0
-            if not off:
-                return
-            strategy, sym = self._strategy_of(progress), int(self._ccxt_to_sym[progress.symbol])
-            held = strategy.position(sym)
-            left = round(held - off, 8)
-            # 0.0 keeps the entry price. It stays below zero or above it, but
-            # for a fee of more than was held.
-            entry = 0.0 if held * left >= 0 else progress.cost / progress.filled
-            self._runner.correct_position(strategy, sym, left, entry)
+            fee = progress.count_fee()
+            if fee:
+                self._runner.on_order_event(
+                    progress.lrvx_id, int(self._ccxt_to_sym[progress.symbol]), progress.side,
+                    "PARTIALLY_FILLED", order_type=progress.order_type,
+                    fill_price=progress.cost / progress.filled, base_fee=fee)
         except Exception as e:
             self._tell(progress.symbol, e)
 

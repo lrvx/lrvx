@@ -227,6 +227,46 @@ inline Price averageOf(const std::deque<Lot>& lots)
   return sum.average();
 }
 
+// Before a fill of `order` at `price` that finds no position. Returns what is held
+// again.
+inline int64_t takeUpRest(CoinFees& fees, std::deque<Lot>& lots, OrderId order, Price price)
+{
+  const int64_t rest = fees.takeUpRest(order);
+  if (rest != 0)
+  {
+    lots.push_back({Quantity::fromRaw(rest), fees.entryOfRest().value_or(price)});
+  }
+  return rest;
+}
+
+// The fill of `ev` has made the position `held`. Returns what its fee changes.
+struct FeeChange
+{
+  int64_t size;
+  Price price;  // for changeLots()
+};
+
+inline FeeChange settleCoinFee(CoinFees& fees, const std::deque<Lot>& lots, const OrderEvent& ev,
+                               int64_t held, const SizeStepOf& stepOf)
+{
+  Price price = ev.fillPrice;
+  if (price.isZero())
+  {
+    // A fee that comes alone may come without one.
+    price = held != 0 ? averageOf(lots) : fees.entryOfRest().value_or(price);
+  }
+  const int64_t left = fees.settle(ev, held, stepOf);
+  if (held == 0)
+  {
+    return {left, fees.entryOfRest().value_or(price)};
+  }
+  if (left == 0)
+  {
+    fees.onDropped(held, averageOf(lots));
+  }
+  return {left - held, price};
+}
+
 }  // namespace detail
 
 struct PositionState
@@ -402,18 +442,26 @@ class PositionTracker : public IPositionManager
     _hasCoinFees = true;
     auto& s = _states[ev.order.symbol];
     const int64_t held = s.position().raw();
-    const int64_t left = s.coinFees.settle(ev, held, _stepOf);
-    if (left != held)
+    const auto change = detail::settleCoinFee(s.coinFees, s.lots, ev, held, _stepOf);
+    if (change.size != 0)
     {
-      detail::changeLots(s.lots, s.averageRest, left - held, ev.fillPrice);
+      detail::changeLots(s.lots, s.averageRest, change.size, change.price);
     }
   }
 
   void updatePosition(const Order& order, Price price, Quantity qty)
   {
+    if (qty.isZero())
+    {
+      return;  // an event of a fee alone
+    }
     auto& s = _states[order.symbol];
     int64_t signedQty = (order.side == Side::BUY) ? qty.raw() : -qty.raw();
     int64_t currentPos = s.position().raw();
+    if (currentPos == 0)
+    {
+      currentPos = detail::takeUpRest(s.coinFees, s.lots, order.id, price);
+    }
 
     bool isOpening = (currentPos >= 0 && signedQty > 0) || (currentPos <= 0 && signedQty < 0);
     bool isClosing = (currentPos > 0 && signedQty < 0) || (currentPos < 0 && signedQty > 0);
@@ -438,7 +486,7 @@ class PositionTracker : public IPositionManager
     {
       if (currentPos == 0)
       {
-        s.coinFees.onOpenedFromFlat();
+        s.coinFees.onOpenedFromFlat(order.id);
       }
       addLot(s, Quantity::fromRaw(signedQty), price);
     }

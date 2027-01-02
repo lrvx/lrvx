@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-from random import Random
 
 import pytest
 
@@ -18,7 +17,6 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 import lrvx  # noqa: E402
 import lrvx.ccxt  # noqa: E402
-from lrvx.ccxt import _CoinFees  # noqa: E402
 from support.fake_ccxt import InsufficientFunds, RequestTimeout  # noqa: E402
 from test_ccxt_contract_sizes import market  # noqa: E402
 from test_ccxt_initial_position import PERP, Account  # noqa: E402
@@ -35,6 +33,7 @@ class Spot(Account):
                  lists="fetchOrderTrades", sells_cost=False):
         super().__init__({"BTC": {"total": have}}, BTC)
         self.steps[BTC] = (step, 0.01)
+        self.markets[BTC]["precision"]["amount"] = step
         self.tells, self.fee_in, self.rate, self.sells_cost = tells, fee_in, rate, sells_cost
         self.has.update({"fetchOrderTrades": False, "fetchMyTrades": False})
         if lists:
@@ -544,40 +543,99 @@ def test_a_position_sold_before_its_fee_was_known():
            (2, -0.499, 0.0, 0.0)]),
 ])
 def test_what_is_left_after_each_fill(step, events):
-    fees, held = _CoinFees(), 0.0
+    runner, strategy, sym, _ = runner_with(lot_size=step or None)
+    orders = {}
     for order, fill, fee, left in events:
-        held = fees.settle(order, held, fill, fee, lambda size: size < step)
-        assert held == left, (order, fill)
+        side = "buy" if order in (1, 3) else "sell"
+        if order not in orders:
+            orders[order] = getattr(strategy, f"market_{side}")(1.0)
+        runner.on_order_event(orders[order], sym, side, "PARTIALLY_FILLED", "market", abs(fill),
+                              100.0, base_fee=fee)
+        assert round(strategy.position(sym), 8) == left, (order, fill)
+    runner.stop()
 
 
-def test_no_split_of_an_order_changes_the_position():
-    """Orders of whole steps, each split at random, with its fees told with the
-    fills or after them, against the same orders filled at once."""
-    random = Random(7)
+@pytest.mark.parametrize("step", [0.00000001, 0.00001])
+def test_a_rebate_as_large_as_what_is_left_after_a_late_fee(step):
+    """The fee of the purchase comes between two parts of a sale with a rebate."""
+    async def script(s, x):
+        s.strategy.market_buy(1.0)
+        await asyncio.sleep(0.1)
+        x.rate = -0.0002
+        s.strategy.limit_sell(101.0, 0.9991)
+        await asyncio.sleep(0.1)
+        x.fill("101", 0.5, 101.0)
+        await asyncio.sleep(0.1)
+        assert held(s) == 0.5001
+        await asyncio.sleep(20)
+        assert held(s) == 0.4991
+        x.fill("101", 0.4991, 101.0)
+        await asyncio.sleep(1)
+        assert held(s) == round(x.have - 1.0, 8) == 0.00009982
 
-    def below(step):
-        return lambda size: size < step
+    class Rebates(Spot):
+        def said(self, oid):
+            o = super().said(oid)
+            if o["side"] == "sell":
+                o["fee"] = {"currency": "BTC", "cost": sum(
+                    t["fee"]["cost"] for t in self.trades if t["order"] == oid)}
+            return o
 
-    def told(fees, held, order, fill, fee):
-        return fees.settle(order, held, round(fill, 8), round(fee, 8), below(step))
+    x = Rebates("trades", have=1.0, step=step, sells_cost=True)
+    assert trade(script, x, spot_position="zero").errors == []
 
-    for turn in range(3000):
-        step = 0.01 if turn % 3 else 0.0
-        once, split, left, left_of_parts = _CoinFees(), _CoinFees(), 0.0, 0.0
-        for order in range(1, 9):
-            way, steps = random.choice((1, -1)), random.randint(1, 21)
-            rate = random.randint(-1, 2) * 0.0001
-            left = told(once, left, order, way * steps * 0.01, steps * rate)
-            while steps:
-                size = random.randint(1, steps)
-                steps -= size
-                fill, fee = way * size * 0.01, size * rate
-                if random.random() < 0.5:
-                    left_of_parts = told(split, left_of_parts, order, fill, fee)
-                else:
-                    left_of_parts = told(split, left_of_parts, order, fill, 0.0)
-                    left_of_parts = told(split, left_of_parts, order, 0.0, fee)
-            assert left_of_parts == left, (turn, order)
+
+def test_a_late_fee_is_no_event_of_the_strategy():
+    async def script(s, x):
+        s.strategy.market_buy(1.0)
+        await asyncio.sleep(0.15)
+        heard = list(s.strategy.heard)
+        assert heard and held(s) == 1.0
+        await asyncio.sleep(20)
+        assert held(s) == 0.999 and s.strategy.heard == heard
+
+    assert trade(script, Spot("trades")).errors == []
+
+
+def test_a_late_fee_that_turns_the_position_over_has_its_price():
+    async def script(s, x):
+        x.lag = 10.0
+        s.strategy.market_buy(1.0)
+        await asyncio.sleep(1)
+        x.rate = 0.0
+        s.strategy.limit_buy(99.0, 0.0005)
+        await asyncio.sleep(1)
+        x.fill("101", 0.0005, 99.0)
+        await asyncio.sleep(1)
+        s.strategy.market_sell(1.0)
+        await asyncio.sleep(1)
+        sym = s.strategy.symbols[0]
+        assert held(s) == 0.0005 and s.strategy.entry_price(sym) < 100.0
+        await asyncio.sleep(40)
+        assert (held(s), s.strategy.entry_price(sym)) == (-0.0005, 100.0)
+
+    assert trade(script, Spot("trades", have=1.0), spot_position="zero").errors == []
+
+
+def test_a_stop_that_triggers_and_fills_in_one_update_has_its_fee():
+    async def script(s, x):
+        s.strategy.stop_limit("buy", 101.0, 101.0, 1.0)
+        await asyncio.sleep(1)
+        x._apply_fill(x.orders["100"], 1.0, 101.0)
+        s.broker._dispatch_order_update({**x.said("100"), "triggered": True})
+        assert [status for _, status, *_ in s.strategy.heard][-2:] == ["TRIGGERED", "FILLED"]
+        assert held(s) == x.have == 0.999
+
+    assert trade(script, Spot()).errors == []
+
+
+@pytest.mark.parametrize("step, lot", [
+    (0.01, 0.01), (1e-8, 1e-8), (1e-9, None)])
+def test_the_registry_knows_the_step_of_a_spot_symbol(step, lot):
+    async def script(s, x):
+        assert s.broker._registry.lot_size(s.strategy.symbols[0]) == lot
+
+    trade(script, Spot(step=step))
 
 
 # ── Trades ───────────────────────────────────────────────────────────
@@ -1031,9 +1089,11 @@ def test_a_fee_of_a_contract_changes_nothing():
         s.strategy.market_buy(1.0)
         await asyncio.sleep(20)
         assert s.position == 1.0
+        assert s.broker._registry.lot_size(s.strategy.symbols[0]) is None
 
     contracts = Contracts(PERP)
     contracts.markets[PERP] = market(PERP)
+    contracts.markets[PERP]["precision"]["amount"] = 0.01
     assert trade(script, contracts).errors == []
 
 

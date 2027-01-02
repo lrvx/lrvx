@@ -880,6 +880,38 @@ TEST(Runner, AFeeToldOfAfterItsFillOnlyChangesThePosition)
   EXPECT_EQ(strategy.position(kSymbol), quantity(0.999));
 }
 
+TEST(Runner, AFeeToldOfAfterItsFillGivesTheEntryPriceOfANewSideOnly)
+{
+  class Entries : public HookedStrategy
+  {
+   public:
+    using HookedStrategy::HookedStrategy;
+    void onPositionSet(SymbolId, std::optional<Price> entry) override { told.push_back(entry); }
+    std::vector<std::optional<Price>> told;
+  };
+  Entries strategy(1);
+  Runner runner;
+  runner.addStrategy(strategy);
+  runner.start();
+  const auto tell = [&](uint32_t n, Side side, double size, double at, double fee)
+  {
+    OrderEvent event = fillOf(orderIdOf(1, n), kSymbol, side, size, at);
+    event.status = OrderEventStatus::PARTIALLY_FILLED;
+    event.baseFee = quantity(fee);
+    runner.onOrderEvent(event);
+  };
+  tell(1, Side::BUY, 1.0, 100.0, 0.0);
+  tell(1, Side::BUY, 0.0, 100.0, 0.001);  // 0.999
+  tell(2, Side::SELL, 0.5, 120.0, 0.0);
+  tell(2, Side::SELL, 0.0, 120.0, 0.5);  // -0.001
+  tell(2, Side::SELL, 0.0, 120.0, 0.1);  // -0.101
+  tell(2, Side::SELL, 0.0, 0.0, -0.2);   // 0.099, and the venue names no price
+  runner.stop();
+  EXPECT_EQ(strategy.told,
+            (std::vector<std::optional<Price>>{std::nullopt, price(120.0), std::nullopt,
+                                               price(120.0)}));
+}
+
 class OcoExecutor : public CountingExecutor
 {
  public:
