@@ -38,6 +38,7 @@
 
 #include "lrvx/log/log.h"
 #include "lrvx/log/log_stream.h"
+#include "stack_guard.h"
 
 namespace py = pybind11;
 
@@ -111,6 +112,11 @@ inline bool guardCallback(Fn&& fn, const char* source)
 {
   try
   {
+    // A report of an error is let through: it is what the rest is kept for.
+    if (!detail::g_reportingCallbackError)
+    {
+      checkStack();
+    }
     fn();
     return true;
   }
