@@ -839,6 +839,42 @@ class _OrderProgress:
         return max(self.fee_filled, self.fee_from) >= self.filled - 1e-12
 
 
+class _TradesHeard:
+    """The last trades heard of one symbol.
+
+    Some exchanges, Hyperliquid and Bitget among them, begin every subscription
+    with the last trades, and ccxt hands them over as new ones after each
+    reconnect. A connection can be lost without an error that the broker sees,
+    so a trade sent again is told by what it is.
+    """
+
+    def __init__(self) -> None:
+        self._heard: dict = {}
+        self._kept = _TRADES_KEPT
+
+    @staticmethod
+    def _has_id(t: Mapping[str, Any]) -> bool:
+        """False for an id that ccxt has made of the time, side, amount and price
+        (create_ccxt_trade_id, MEXC futures): equal trades have the same one."""
+        return t.get("id") is not None and not str(t["id"]).startswith(f"{t.get('timestamp')}-")
+
+    def take(self, trades: Iterable[Mapping[str, Any]]) -> list:
+        """The trades of one answer that no answer before had."""
+        # An id alone is not enough: on some exchanges the trades of one event
+        # share it. For the same reason an answer is not compared with itself.
+        named = [((t["id"], t.get("timestamp"), t.get("price"), t.get("amount"), t.get("side"))
+                  if self._has_id(t) else None, t)
+                 for t in trades]
+        new = [t for name, t in named if name is None or name not in self._heard]
+        self._heard.update((name, None) for name, _ in named if name is not None)
+        # Twice the answer: one that begins with the newest trade puts that one
+        # where it is forgotten first, and the next answer may still have it.
+        self._kept = max(self._kept, 2 * len(named))
+        while len(self._heard) > self._kept:
+            del self._heard[next(iter(self._heard))]
+        return new
+
+
 @dataclass
 class _CoinFees:
     """The fees that were taken off a position in a spot symbol since it was
@@ -1126,6 +1162,10 @@ _PLACED_ORDER_AWAITED = 30.0
 # the exchange is asked: the stream of trades may be down, or not running.
 _LAST_TRADE_FRESH = 5.0
 
+# How many trades of a symbol are remembered, to tell those that are sent again
+# after a reconnect. ccxt itself keeps as many unless its tradesLimit is raised.
+_TRADES_KEPT = 1000
+
 # In ``_strangers``: a conditional order may have placed this one.
 _BY_A_CONDITIONAL = ("conditional",)
 
@@ -1279,6 +1319,10 @@ class CcxtBroker:
     _warned_post_only_lost: bool = field(default=False, init=False, repr=False)
     # ccxt symbol -> the price of the last trade heard, and time.monotonic() then.
     _last_trades: dict = field(default_factory=dict, init=False, repr=False)
+    # ccxt symbol -> _TradesHeard. Kept from one run() to the next.
+    _trades_heard: dict = field(default_factory=dict, init=False, repr=False)
+    # When the last run() was called.
+    _run_since_ms: int = field(default=0, init=False, repr=False)
     # Whether KuCoin or Bitget say that the account is a unified one. None
     # until the first conditional order asks.
     _unified_account: Optional[bool] = field(default=None, init=False, repr=False)
@@ -1644,6 +1688,7 @@ class CcxtBroker:
         positions, and the account is right where a strategy holds something
         else. After ``close()`` everything starts anew.
         """
+        since_ms = time.time_ns() // 1_000_000
         await self._ensure_exchange()
         valid = {"trades", "book", "bbo", "orders"}
         unknown = [s for s in streams if s not in valid]
@@ -1669,6 +1714,7 @@ class CcxtBroker:
 
         self._use_running_loop()
         run = self._run_now = object()
+        self._run_since_ms = since_ms
         try:
             await self._end_tasks()
             self._go_on_with(run)
@@ -1813,10 +1859,18 @@ class CcxtBroker:
 
     async def _trades_loop(self, ccxt_sym: str, lrvx_sym: Any) -> None:
         sym_id = int(lrvx_sym)
+        heard = self._trades_heard.setdefault(ccxt_sym, _TradesHeard())
+        # Only the first answer can hold trades made before run(). Later ones
+        # are not held against the local clock, which may be ahead.
+        since = self._run_since_ms
         async for trades in self._stream(
             self.exchange.watch_trades, ccxt_sym, ccxt_sym
         ):
-            for t in trades:
+            new = heard.take(trades)
+            if trades:
+                new = [t for t in new if not t.get("timestamp") or t["timestamp"] >= since]
+                since = 0
+            for t in new:
                 price = float(t["price"])
                 self._last_trades[ccxt_sym] = (price, time.monotonic(), t.get("timestamp"))
                 self._runner.on_trade(

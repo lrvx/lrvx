@@ -103,7 +103,7 @@ class Desk:
         self.exchange = Exchange(order_of_news)
         self.errors = []
         self.action = [0.0, 0.0, GTC]
-        self.now_ms = 1_700_000_000_000
+        self.now_ms = 4_000_000_000_000  # after the call of run()
 
     def predict(self, observation, deterministic=True):
         return self.action, None

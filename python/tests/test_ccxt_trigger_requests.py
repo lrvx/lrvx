@@ -661,10 +661,13 @@ def compared(exchange_id, symbol, reduce_only=False):
     return [o for o in orders if row.takes(o) and row.asks_last_price(o)]
 
 
+_trade_ids = itertools.count()
+
+
 def tell_trades(x, *prices, age=0.0):
-    x.feed_trades([{"id": str(i), "symbol": x.symbol, "price": price, "amount": 1.0, "side": "buy",
-                    "timestamp": round((time.time() - age) * 1000)}
-                   for i, price in enumerate(prices)])
+    x.feed_trades([{"id": str(next(_trade_ids)), "symbol": x.symbol, "price": price, "amount": 1.0,
+                    "side": "buy", "timestamp": round((time.time() - age) * 1000)}
+                   for price in prices])
 
 
 @pytest.mark.parametrize("source", ["ticker", "trades"])
@@ -702,10 +705,11 @@ compared_twice = on(("bybit", SPOT), ("bitget", SWAP), ("blofin", SWAP))
     (4.0, 2.0, False)])
 def test_a_trade_older_than_five_seconds_is_not_the_last_price(
         exchange_id, symbol, arrives, waits, is_fresh):
-    """It may have come late: ccxt starts a stream with the trades of before."""
+    """It may have come late."""
     async def script(s, x):
         o = order("stop market sell")
         x.last = 90.0
+        await s.later(arrives)  # a trade made before run() would be left out
         tell_trades(x, 100.0, age=arrives)
         await s.later(waits)
         placed = await place(s, x, o)

@@ -13,6 +13,7 @@ import asyncio
 import os
 import sys
 import threading
+import time
 
 import pytest
 
@@ -130,7 +131,8 @@ class Session:
 
     def trade(self):
         self.exchange.feed_trades(
-            [{"price": 100.0, "amount": 1.0, "side": "buy", "timestamp": 1_700_000_000_000}])
+            [{"price": 100.0, "amount": 1.0, "side": "buy",
+              "timestamp": round(time.time() * 1000)}])
 
     @property
     def position(self):

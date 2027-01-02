@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 import warnings
 
 import numpy as np
@@ -69,7 +70,7 @@ def _drive(fake, make_strategy, script, *, streams=("trades",), exchange_id="bin
         run = asyncio.create_task(broker.run(streams=streams, reconcile=False))
         await asyncio.sleep(0)
         fake.feed_trades([{"price": 100.0, "amount": 1.0, "side": "buy",
-                           "timestamp": 1_700_000_000_000}])
+                           "timestamp": round(time.time() * 1000)}])
         await asyncio.sleep(0.02)
         await script(fake, strategy, broker)
         await asyncio.sleep(0.02)
@@ -499,7 +500,7 @@ def test_an_answer_for_an_order_replaced_meanwhile_is_dropped():
             await asyncio.sleep(0.005)
         strategy.modify_order(strategy.order_id, 98.0, 1.0)
         fake.feed_trades([{"price": 100.0, "amount": 1.0, "side": "buy",
-                           "timestamp": 1_700_000_000_001}])
+                           "timestamp": round(time.time() * 1000)}])
         await asyncio.sleep(0.1)
 
     strategy, broker, errors = _drive(fake, _limit_buys(1), script, **QUICK)
@@ -634,7 +635,7 @@ def _drive_with_closed_spy(fake, make_strategy, script=_nothing):
         await asyncio.sleep(0)
         broker._runner = _ClosedSpy(broker._runner, closed)
         fake.feed_trades([{"price": 100.0, "amount": 1.0, "side": "buy",
-                           "timestamp": 1_700_000_000_000}])
+                           "timestamp": round(time.time() * 1000)}])
         await asyncio.sleep(0.02)
         await script(fake, strategy, broker)
         await asyncio.sleep(0.02)
