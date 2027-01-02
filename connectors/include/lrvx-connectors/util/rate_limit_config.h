@@ -27,14 +27,14 @@ enum class RateLimitPolicy
   CALLBACK  ///< Call user-provided callback with wait time
 };
 
-/// Rate limit configuration for order executors
-/// No default values - must be explicitly configured
+/// Rate limit configuration for order executors. Both numbers must be set: an
+/// executor refuses a config in which one of them is 0.
 struct RateLimitConfig
 {
-  uint32_t capacity;    ///< Max burst tokens (required)
-  uint32_t refillRate;  ///< Tokens per second (required)
+  uint32_t capacity{0};    ///< Max burst tokens (required)
+  uint32_t refillRate{0};  ///< Tokens per second (required)
 
-  RateLimitPolicy policy;
+  RateLimitPolicy policy{RateLimitPolicy::REJECT};
 
   /// Callback for CALLBACK policy: receives OrderId and wait duration
   using RateLimitCallback = MoveOnlyFunction<void(OrderId, std::chrono::nanoseconds waitTime)>;

@@ -37,6 +37,10 @@ struct Config {
 };
 ```
 
+`capacity` is the most that passes at once, however long the limiter was idle
+before. Over `t` seconds at most `capacity + refillRate * t` tokens pass, with
+any number of threads. The time of one token is rounded down to a nanosecond.
+
 A `refillRate` of 0 is a valid configuration, not an error: the bucket becomes
 a fixed burst budget of exactly `capacity` tokens, and only `reset()` brings
 them back. `timeUntilAvailable()` then answers `Duration::max()` — "never" —
@@ -47,13 +51,17 @@ rather than a finite time nobody will ever reach.
 RateLimiter budget({.capacity = 5, .refillRate = 0});
 ```
 
+The order executors of the connectors refuse such a budget: nobody could reset
+it there, so a `RateLimitConfig` with a `refillRate` of 0 throws
+`std::invalid_argument`.
+
 ### Methods
 
 | Method | Description |
 |--------|-------------|
 | `tryAcquire(n)` | Try to consume n tokens. Returns true if successful. |
-| `timeUntilAvailable(n)` | Duration until n tokens will be available. `Duration::max()` means never: the bucket does not refill, or `n` exceeds `capacity`. |
-| `available()` | Current token count. |
+| `timeUntilAvailable(n)` | Duration until n tokens will be available, from the last `tryAcquire()` on. `Duration::max()` means never: the bucket does not refill, or `n` exceeds `capacity`. |
+| `available()` | Tokens that were there at the last `tryAcquire()`, less those it took. It does not read the clock. |
 | `reset()` | Reset to full capacity. |
 | `capacity()` | Maximum tokens. |
 | `refillRate()` | Tokens per second. |
@@ -126,7 +134,8 @@ Token bucket with continuous refill:
 1. Tokens accumulate at `refillRate` per second
 2. Bucket holds maximum `capacity` tokens
 3. `tryAcquire(n)` consumes n tokens if available
-4. Lock-free implementation using atomics
+4. The limiter keeps one number, the time at which the bucket is full again,
+   and changes it with a compare-and-swap
 
 ## Thread Safety
 
