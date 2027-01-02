@@ -85,7 +85,12 @@ class Publications
   // Every path that puts an order on the book comes through here.
   void trackResting(OrderId id, uint64_t account)
   {
-    orderAccount_[id] = account;
+    const auto [it, added] = orderAccount_.try_emplace(id, account);
+    if (!added && it->second == account)
+    {
+      return;  // an amended order comes back under the same id
+    }
+    it->second = account;
     byAccount_[account].insert(id);
     publishRestingCount();
   }

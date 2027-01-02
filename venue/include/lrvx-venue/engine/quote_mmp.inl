@@ -204,6 +204,7 @@ void MatchingEngine<Book>::applyQuote(const Quote& q, bool clOrdIdChecked)
   // leg, each carrying every field the quote carried (engine::QuoteLegs).
   std::array<NewOrder, 2> legs;
   const uint8_t n = engine::QuoteLegs::build(q, cfg_.id, legs);
+  const uint32_t asked = termsVersion_;
   if (const RejectReason r = quoteRefusal(legs, n); r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
@@ -230,10 +231,13 @@ void MatchingEngine<Book>::applyQuote(const Quote& q, bool clOrdIdChecked)
                         ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
   }
   // The dedup slot was consumed above, for the quote as a whole, so neither
-  // leg asks for one of its own.
+  // leg asks for one of its own. The terms were checked above too, but the size
+  // of a reduce-only leg is the position's, and the other leg can move that; and
+  // a listener may answer a report with a command that changes the limits.
   for (uint8_t i = 0; i < n; ++i)
   {
-    onNew(legs[i], /*clOrdIdChecked=*/true);
+    onNew(legs[i], /*clOrdIdChecked=*/true,
+          /*termsChecked=*/termsVersion_ == asked && !(cfg_.linearPerp && legs[i].reduceOnly));
   }
 }
 

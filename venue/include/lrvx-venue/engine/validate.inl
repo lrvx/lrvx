@@ -256,10 +256,14 @@ RejectReason MatchingEngine<Book>::validateTerms(const NewOrder& o) const
   return RejectReason::None;
 }
 
+// `termsChecked` is true when validateTerms() has taken the order already, in
+// the same command. Of what it asks only the instrument's state is asked again:
+// the first leg of a quote can trade, and a trade can halt the instrument.
 template <class Book>
-RejectReason MatchingEngine<Book>::validate(const NewOrder& o) const
+RejectReason MatchingEngine<Book>::validate(const NewOrder& o, bool termsChecked) const
 {
-  if (const RejectReason r = validateTerms(o); r != RejectReason::None)
+  if (const RejectReason r = termsChecked ? instrumentStateRefusal() : validateTerms(o);
+      r != RejectReason::None)
   {
     return r;
   }
@@ -496,8 +500,10 @@ bool MatchingEngine<Book>::nameTaken(uint64_t account, uint64_t name, uint64_t a
 // `clOrdIdChecked` is true only for the two calls onQuote makes on behalf
 // of one Quote's legs: the dedup registration already happened once, for
 // the quote as a whole, before either leg was built.
+//
+// `termsChecked` is validate()'s.
 template <class Book>
-void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
+void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked, bool termsChecked)
 {
   // Quotes-only admission: DenyNewOrder refuses a genuine client
   // NewOrder while leaving a Quote/QuoteLadder's own legs untouched, even
@@ -577,7 +583,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   {
     o.type = OrderType::LIMIT;  // a peg is a passive limit priced off the book
     // With no price to stand at it gets zero, which validate() refuses.
-    o.price = Price::fromRaw(pegTargetRaw(o.side, o.peg, o.pegOffsetRaw, o.id).value_or(0));
+    o.price = Price::fromRaw(pegTargetRaw(o.side, o.peg, o.pegOffsetRaw).value_or(0));
   }
   if (isConditional(o.type))
   {
@@ -623,7 +629,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
     return;
   }
-  if (const RejectReason r = validate(o); r != RejectReason::None)
+  if (const RejectReason r = validate(o, termsChecked); r != RejectReason::None)
   {
     sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
     return;
