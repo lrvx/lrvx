@@ -18,6 +18,9 @@ class Exchange:
             return [{"price": self.last, "amount": 1.0, "side": "buy", "timestamp": 1}]
         raise asyncio.CancelledError
 
+    async def fetch_ticker(self, symbol):
+        return {"last": self.last}
+
     async def watch_orders(self, *args):
         await asyncio.sleep(3600)
 
