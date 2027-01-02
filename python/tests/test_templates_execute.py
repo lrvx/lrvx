@@ -357,9 +357,8 @@ mod.main()
             self.assertGreaterEqual(full_out.count("shutdown signal received"), 2)
 
 
-@unittest.skipUnless(_HAVE_EXT, "needs the compiled lrvx extension")
-class LiveTemplateSendsOnlyWithLrvxLive(unittest.TestCase):
-    """config.toml alone must not be able to turn order sending on."""
+class _LiveProject(unittest.TestCase):
+    """A scaffolded live project and a way to run it on a fake broker."""
 
     # CI has no pydantic. This covers what config.py uses, without validation.
     _PYDANTIC_STUB = """
@@ -379,37 +378,23 @@ class BaseModel:
             setattr(self, name, data.get(name, value))
 """
 
-    _LOAD = """
-import json
-import logging
-import sys
-
-records = []
-handler = logging.Handler()
-handler.emit = records.append
-logging.getLogger().addHandler(handler)
-
-from config import load_config
-
-out = {}
-for path in sys.argv[1:]:
-    records.clear()
-    dry_run = load_config(path).dry_run
-    out[path] = [dry_run, [[r.levelname, r.getMessage()] for r in records]]
-print(json.dumps(out))
-"""
-
     _RUN = """
 import asyncio
+import json
 import signal
+import sys
 
 import lrvx
 import lrvx.ccxt
 
+trades = json.loads(sys.argv[1])
+fill = sys.argv[2:] == ["fill"]
+
 class FakeBroker:
     def __init__(self, **kwargs):
         self.registry = lrvx.SymbolRegistry()
-        self.sent = 0
+        self.symbols = {}
+        self.sent = []
 
     async def __aenter__(self):
         return self
@@ -418,23 +403,31 @@ class FakeBroker:
         return False
 
     async def add_symbol(self, sym):
-        self.symbol = self.registry.add_symbol("fake", sym, 0.01)
-        return self.symbol
+        self.symbols[sym] = self.registry.add_symbol("fake", sym, 0.01)
+        return self.symbols[sym]
 
     def add_strategy(self, strat):
         self.strat = strat
 
     def on_signal(self, sig):
-        self.sent += 1
+        self.sent.append(sig)
 
     async def run(self, **kwargs):
         runner = lrvx.Runner(self.registry, on_signal=self.on_signal)
         runner.add_strategy(self.strat)
         runner.start()
-        for i in range(40):
-            runner.on_trade(self.symbol, 100.0 + i, 1.0, True, (i + 1) * 1_000_000_000)
+        names = {int(sym): name for name, sym in self.symbols.items()}
+        orders = []
+        for i, (name, price) in enumerate(trades):
+            runner.on_trade(self.symbols[name], price, 1.0, True, (i + 1) * 1_000_000_000)
+            for sig in self.sent[len(orders):]:
+                orders.append([i, names[int(sig.symbol)], sig.side, sig.quantity])
+                if fill:
+                    runner.on_order_event(sig.order_id, sig.symbol, sig.side, "FILLED",
+                                          "market", sig.quantity, price)
         runner.stop()
-        print(f"ORDERS_SENT={self.sent}", flush=True)
+        print(f"ORDERS_SENT={len(orders)}", flush=True)
+        print(f"ORDERS={json.dumps(orders)}", flush=True)
         signal.raise_signal(signal.SIGINT)
         await asyncio.Future()
 
@@ -461,6 +454,31 @@ main.main()
             env["LRVX_LIVE"] = live
         return subprocess.run([sys.executable, "-c", code, *args], cwd=self.proj,
                               env=env, capture_output=True, text=True, timeout=60)
+
+
+@unittest.skipUnless(_HAVE_EXT, "needs the compiled lrvx extension")
+class LiveTemplateSendsOnlyWithLrvxLive(_LiveProject):
+    """config.toml alone must not be able to turn order sending on."""
+
+    _LOAD = """
+import json
+import logging
+import sys
+
+records = []
+handler = logging.Handler()
+handler.emit = records.append
+logging.getLogger().addHandler(handler)
+
+from config import load_config
+
+out = {}
+for path in sys.argv[1:]:
+    records.clear()
+    dry_run = load_config(path).dry_run
+    out[path] = [dry_run, [[r.levelname, r.getMessage()] for r in records]]
+print(json.dumps(out))
+"""
 
     def _load(self, live: str | None) -> dict:
         (self.proj / "false.toml").write_text("dry_run = false\n")
@@ -503,16 +521,112 @@ main.main()
             self.assertEqual(n, 1, f"no `{key} = true` in config.toml.example")
         (self.proj / "config.toml").write_text(text, encoding="utf-8")
 
-        r = self._python(self._RUN, live=None)
+        rising = json.dumps([["BTC/USDT", 100.0 + i] for i in range(40)])
+        r = self._python(self._RUN, rising, live=None)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("ORDERS_SENT=0\n", r.stdout)
         self.assertIn("dry-run mode", r.stdout)
         self.assertIn("[dry] would buy", r.stdout)
 
-        r = self._python(self._RUN, live="1")
+        r = self._python(self._RUN, rising, live="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertRegex(r.stdout, r"ORDERS_SENT=[1-9]")
         self.assertNotIn("dry-run", r.stdout)
+
+
+@unittest.skipUnless(_HAVE_EXT, "needs the compiled lrvx extension")
+class LiveTemplateTradesEachSymbolOnItsOwn(_LiveProject):
+    FAST, SLOW, QTY = 4, 8, 0.25
+    BTC, ETH = "BTC/USDT", "ETH/USDT"
+    BOTH_ORDERS = ([BTC, ETH], [ETH, BTC])
+    STANDS = [100.0] * 30
+    RISES = [200.0 + i for i in range(30)]
+    RISES_THEN_FALLS = [50.0 + i for i in range(15)] + [64.0 - i for i in range(15)]
+
+    def _run(self, symbols: list, trades: list, *args: str,
+             live: str | None = "1") -> tuple[list, str]:
+        """Orders as [index of the trade, symbol, side, quantity], and the output."""
+        (self.proj / "config.toml").write_text(
+            f"symbols = {json.dumps(symbols)}\norder_qty = {self.QTY}\n"
+            f"fast_period = {self.FAST}\nslow_period = {self.SLOW}\n")
+        r = self._python(self._RUN, json.dumps(trades), *args, live=live)
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertNotRegex(out, r"Traceback|Strategy\.\w+ raised")
+        return json.loads(re.search(r"(?m)^ORDERS=(.*)$", r.stdout)[1]), out
+
+    def _interleaved(self, btc: list, eth: list) -> list:
+        return [t for b, e in zip(btc, eth) for t in ((self.BTC, b), (self.ETH, e))]
+
+    def _crossings(self, trades: list) -> list:
+        """[index of the trade, symbol, fast > slow] once the slow average is ready."""
+        seen, out = {}, []
+        for i, (name, price) in enumerate(trades):
+            prices = seen.setdefault(name, [])
+            prices.append(price)
+            if len(prices) >= self.SLOW:
+                fast = sum(prices[-self.FAST:]) / self.FAST
+                slow = sum(prices[-self.SLOW:]) / self.SLOW
+                if fast != slow:
+                    out.append([i, name, fast > slow])
+        return out
+
+    def _filled_orders(self, trades: list) -> list:
+        """What the crossover sends when every order is filled at once."""
+        long, out = set(), []
+        for i, name, up in self._crossings(trades):
+            if up != (name in long):
+                long ^= {name}
+                out.append([i, name, "buy" if up else "sell", self.QTY])
+        return out
+
+    def test_only_the_rising_symbol_is_bought(self) -> None:
+        trades = self._interleaved(self.STANDS, self.RISES)
+        for symbols in self.BOTH_ORDERS:
+            with self.subTest(symbols=symbols):
+                orders, _ = self._run(symbols, trades)
+                self.assertEqual({(trades[i][0], *order) for i, *order in orders},
+                                 {(self.ETH, self.ETH, "buy", self.QTY)},
+                                 "(symbol of the trade, symbol of the order, side, quantity)")
+
+    def test_the_falling_symbol_is_sold(self) -> None:
+        for btc, bought in ((self.STANDS, [self.ETH]), (self.RISES, [self.BTC, self.ETH])):
+            trades = self._interleaved(btc, self.RISES_THEN_FALLS)
+            want = self._filled_orders(trades)
+            self.assertEqual([order[1:3] for order in want],
+                             [[name, "buy"] for name in bought] + [[self.ETH, "sell"]])
+            for symbols in self.BOTH_ORDERS:
+                with self.subTest(symbols=symbols, bought=bought):
+                    self.assertEqual(self._run(symbols, trades, "fill")[0], want)
+
+    def test_dry_run_names_the_rising_symbol(self) -> None:
+        trades = self._interleaved(self.STANDS, self.RISES)
+        for symbols in self.BOTH_ORDERS:
+            with self.subTest(symbols=symbols):
+                orders, out = self._run(symbols, trades, live=None)
+                self.assertEqual(orders, [])
+                lines = re.findall(r"\[dry\] would .*", out)
+                self.assertTrue(lines, out)
+                for line in lines:
+                    self.assertIn("would buy", line)
+                    self.assertIn(self.ETH, line)
+                    self.assertNotIn(self.BTC, line)
+
+    def test_one_symbol_is_traded_on_the_crossings(self) -> None:
+        prices = [100.0 - i for i in range(12)] + self.RISES_THEN_FALLS
+        trades = [[self.BTC, price] for price in prices]
+        want = self._filled_orders(trades)
+        self.assertEqual([side for _, _, side, _ in want], ["buy", "sell"])
+        self.assertEqual(self._run([self.BTC], trades, "fill")[0], want)
+
+    def test_a_fill_is_logged_with_its_symbol(self) -> None:
+        trades = self._interleaved(self.RISES, self.RISES_THEN_FALLS)
+        orders, out = self._run([self.BTC, self.ETH], trades, "fill")
+        self.assertEqual({order[1] for order in orders}, {self.BTC, self.ETH})
+        fills = re.findall(r"order \d+ FILLED .*", out)
+        self.assertEqual(len(fills), len(orders), out)
+        for line, (_, name, _, _) in zip(fills, orders):
+            self.assertIn(f" {name} ", line)
 
 
 if __name__ == "__main__":
