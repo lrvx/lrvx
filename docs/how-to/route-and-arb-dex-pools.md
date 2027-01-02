@@ -34,7 +34,9 @@ mixed router still routes through the venues that can fill.
 `arb` finds the input size that maximises the spread between two pools on the same pair. It
 spends token1 on the cheaper pool to buy token0, sells that token0 on the dearer pool, and
 returns the size and the token1 profit. Profit is concave in size, so the optimum is
-interior; the figure matches running the two legs for real.
+interior; the figure matches running the two legs for real. A v3 pool is searched across all
+its ticks, not only the liquidity at the current price, so a size far beyond that liquidity is
+found too.
 
 ```python
 cheap = dex.UniswapV2(weth, usdc, reserves=("1000 WETH", "2_000_000 USDC"), fee="0.30%")
