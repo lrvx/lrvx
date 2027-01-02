@@ -131,6 +131,9 @@ class Exchange(FakeOrderExchange):
     async def create_market_buy_order(self, *args):
         return self._said(await super().create_market_buy_order(*args))
 
+    async def create_order(self, *args):
+        return self._said(await super().create_order(*args))
+
     async def edit_order(self, *args):
         return self._said(await super().edit_order(*args))
 

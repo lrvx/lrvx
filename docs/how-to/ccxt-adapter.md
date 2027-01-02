@@ -431,7 +431,7 @@ When a strategy emits a signal (via `self.market_buy(...)` etc.), the broker's s
 
 | `Signal.order_type`         | ccxt call                                                                         |
 |-----------------------------|-----------------------------------------------------------------------------------|
-| `MARKET`                    | `create_market_<side>_order(sym, qty)`                                            |
+| `MARKET`                    | `create_market_<side>_order(sym, qty)`; where the exchange needs a price or a sum of money, `create_order(sym, "market", side, qty, price)`, see [below](#market-orders-that-need-a-price) |
 | `LIMIT`                     | `create_limit_<side>_order(sym, qty, price)`                                      |
 | `STOP_MARKET`, `STOP_LIMIT`, `TP_MARKET`, `TP_LIMIT` | `create_order(...)` with the type and the `params` that the exchange needs, see [below](#stops-on-each-exchange) |
 | `TRAILING_STOP` with `trailing_bps > 0` (`trailing_stop_percent`) | `create_order(sym, "market", side, qty, None, {"trailingPercent": bps/100})` |
@@ -460,6 +460,30 @@ A `CANCEL` or `MODIFY` signal names an order id and nothing else, so the broker 
 The broker sends one modify of an order at a time. If you call `modify_order` while an earlier modify or cancel of the same order has no answer yet, the new one waits for that answer. If several wait, only the last one is sent, so the order ends up at the price you asked for last. `cancel_order` never waits. It goes out at once, drops a modify that waits, and also cancels the order that a running modify puts in the place of the old one.
 
 `new_qty` of `modify_order` is the quantity left to work. If 0.4 of 1.0 is filled, `modify_order(id, price, 1.0)` leaves 1.0 to fill, 1.4 in all. Some exchanges count the filled part in the size of an order. By their documentation these are Binance futures, BitMEX, Bitvavo, BloFin, Bybit, Coinbase Advanced, CoinEx, Delta, Deribit, Gate, Kraken spot, Lighter and OKX. There the broker sends the filled quantity plus `new_qty`. On other exchanges it sends `new_qty` as it is.
+
+### Market orders that need a price
+
+`market_buy(0.01)` buys 0.01 BTC, and most exchanges take that number. Some spot exchanges do not: they take the sum of money to spend. The broker sends them what 0.01 BTC costs at this moment. At 50,000 USDT that is 500 USDT. If the order is then filled at 50,050, it buys 0.00999 BTC, so the size can differ a little from the one you asked for. `on_fill` and the position have what was bought.
+
+| Exchange | Which market orders |
+|---|---|
+| Bithumb, BitoPro, BitTrade, Coinbase, Coincheck, Gate, HTX, LBank, Luno, Poloniex, Toobit, Upbit, XT | buys on a spot market |
+| Bitget | buys on a spot market, on a unified account too |
+| Bybit | buys on a spot market, unless the account is a unified one: that one takes coins |
+| Hyperliquid | all. It has no market orders, and ccxt sends a limit order 5% beyond the price, which is filled at once or cancelled |
+| Mudrex | all, on contracts. It fills them at the price of the market and ignores the one in the request |
+
+The price is the best ask for a buy and the best bid for a sale, from the book or the ticker that the broker streams, or else that of the last trade. If none of them is from the last 5 seconds, the broker calls `fetch_ticker` once. The order waits for the answer; other orders and cancels do not. If you cancel the order meanwhile, it is not sent, and the strategy hears `CANCELED`. If there is no price, nothing is sent, and the strategy hears `REJECTED` with the reason.
+
+You can give the sum yourself: return it from [`order_params`](#subclassing-per-exchange) as `cost`, or return `createMarketBuyOrderRequiresPrice` as `False` there and pass the sum as the quantity. The broker then sends that sum and needs no price. On Bybit with a unified account only `cost` works.
+
+The order ends as `FILLED` when the exchange closes it, or cancels it with a rest that is less than one step of the size costs. If more is left, the strategy hears `PARTIALLY_FILLED` and then `CANCELED`. Some exchanges, Upbit and Bithumb among them, tell of the last fill and of the end apart: the strategy hears `PARTIALLY_FILLED` with the coins, and then `FILLED` with `fill_qty` 0. The orders stream of HTX, LBank and XT does not say in coins how much such an order has bought, so the broker asks with `fetch_order` and the fill comes with the answer.
+
+ccxt has no orders stream for BitoPro, BitTrade, Coincheck and Luno. The strategy does not hear of fills there while it runs, of these orders or any other.
+
+Apex, Derive, Extended and Lighter want the worst price you accept for a market order. The broker does not choose it: the order is `REJECTED`. Use a limit order with `tif="ioc"` there.
+
+Do the same for a market buy of a Bitrue contract and for any market buy on Interactive Brokers: it is `REJECTED` too. ccxt wants a sum of money for them. It does not say what the sum of a Bitrue contract is counted in, or which instruments Interactive Brokers sells by a sum, so the broker does not guess. Market sales work on both.
 
 ### Stops on each exchange
 

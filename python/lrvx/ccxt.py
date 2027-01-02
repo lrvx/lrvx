@@ -90,7 +90,9 @@ Order types
 
 Mapped to ccxt's unified ``create_order`` API:
 
-  ``MARKET``                  → ``create_market_<side>_order``
+  ``MARKET``                  → ``create_market_<side>_order``, or ``create_order`` with
+                                the price of this moment where the exchange needs one:
+                                for a spot buy that it counts in money, and on Hyperliquid
   ``LIMIT``                   → ``create_limit_<side>_order``
   ``STOP_MARKET``, ``STOP_LIMIT``, ``TP_MARKET``, ``TP_LIMIT``
                               → ``create_order`` with the type and params the exchange needs
@@ -502,6 +504,43 @@ _CLIENT_ID_PREFIX = {
     "hyperliquid": "0x",
 }
 
+# What a market buy on a spot market is counted in where that is money and not
+# coins, and how ccxt is told of it: by the price, and it multiplies itself
+# ("price"), by the sum in the place of the size ("amount"), or by the sum under
+# this name in the params. Bitget and Bybit: see _way_to_size. To give a price to
+# another exchange makes a sum of an exact size on Binance, MEXC, WOO X, BingX,
+# Phemex, Aster and Bit2Me, and Deepcoin refuses it.
+_SPOT_BUY_BY_SUM = {
+    **dict.fromkeys((
+        "bithumb", "bittrade", "coinbase", "gate", "gateeu", "htx", "lbank", "poloniex",
+        "upbit", "xt"), "price"),
+    "bitopro": "amount",
+    "coincheck": "market_buy_amount",
+    "luno": "amount",
+    "toobit": "cost",
+}
+
+# Where every market order needs a price and is still counted in coins. ccxt makes
+# a limit order far beyond it for Hyperliquid; Mudrex wants one and ignores it.
+_PRICED_BUT_IN_COINS = frozenset({"hyperliquid", "mudrex"})
+
+_BYBIT = frozenset({"bybit", "bybiteu", "bybitid"})
+
+# The ``params`` in which the exchanges themselves are given the sum, or are told
+# that the size is one. An order with one of them goes out as it is.
+_SUM_PARAMS = ("quoteOrderQty", "quoteQty", "market_buy_amount", "counter_volume", "marketUnit")
+
+# Those of them whose orders stream tells in money, or does not say in what, how
+# much of a market buy is filled. fetch_order tells it in coins.
+_BUY_IS_ASKED_ABOUT = frozenset({"htx", "lbank", "xt"})
+
+# Where the answer itself has what is filled, in coins and in money, and ccxt
+# leaves it out or takes one for the other.
+_FILLED_IN_INFO = {
+    **dict.fromkeys(("bithumb", "upbit"), ("executed_volume", "executed_funds")),
+    "poloniex": ("filledQuantity", "filledAmount"),
+}
+
 # Those of them that do not name a stop, a take-profit or a trailing order by it
 # in their answers.
 _NO_CLIENT_ID_OF_CONDITIONAL = frozenset({"gate", "gateeu", "myokx", "okx", "okxus"})
@@ -665,6 +704,10 @@ class _PreSendValidationError(ValueError):
     """Raised by CcxtBroker's pre-send checks before calling the exchange."""
 
 
+class _CancelledUnsent(Exception):
+    """The strategy has cancelled an order that was not sent yet."""
+
+
 def _is_placement_refusal(exc: BaseException) -> bool:
     return (
         isinstance(exc, (_PreSendValidationError, UnsupportedOrderType, _triggers.TriggerRefused))
@@ -737,6 +780,9 @@ class _PendingPlacement:
     params: Mapping[str, Any] = field(default_factory=dict)
     # The same with its type and price, where they came from _ccxt_triggers.
     request: Optional[_triggers.Request] = None
+    # What a market buy is to spend, where the exchange is told that in the place
+    # of the size.
+    to_spend: Optional[float] = None
     # Why nobody knows whether the order was placed. None while the placement
     # runs, and again once the order is found.
     doubt: Optional[str] = None
@@ -818,6 +864,9 @@ class _OrderProgress:
     # fill of it may have been missed.
     end_unknown: bool = False
     condition: Optional[_Condition] = None
+    # See _PendingPlacement. What ccxt calls the size and the rest of such an
+    # order may be money.
+    to_spend: Optional[float] = None
     # Of a spot order: what the exchange has kept of the coin itself as its fee
     # of the first ``fee_filled``, and how much of it the position counts. The
     # first ``fee_from`` is in the position with no regard to its fee.
@@ -1067,6 +1116,10 @@ _ORDERS_ASKED_AT_ONCE = 5
 # orders stream may tell of it first, and a new trade is not listed at once.
 _FEE_ASKED_AFTER = (0.25, 1.0, 3.0, 10.0)
 
+# Seconds before each question about a market buy on _BUY_IS_ASKED_ABOUT, from the
+# first word of it on the orders stream until its end.
+_BUY_ASKED_AFTER = (0.0, 0.25, 1.0, 3.0, 10.0)
+
 # Seconds between the first two questions about a market order that close()
 # waits for. Each pause after it is twice as long.
 _MARKET_ORDER_ASKED_AGAIN = 0.25
@@ -1191,9 +1244,9 @@ _CONDITIONAL_ASKED_TIMES = 6
 # order it has placed was not found, in seconds.
 _PLACED_ORDER_AWAITED = 30.0
 
-# How long the last trade heard is taken for the last price, in seconds. Later
-# the exchange is asked: the stream of trades may be down, or not running.
-_LAST_TRADE_FRESH = 5.0
+# How long the last trade or top of the book heard is taken for the price, in
+# seconds. Later the exchange is asked: the stream may be down, or not running.
+_PRICE_FRESH = 5.0
 
 # How many trades of a symbol are remembered, to tell those that are sent again
 # after a reconnect. ccxt itself keeps as many unless its tradesLimit is raised.
@@ -1343,6 +1396,8 @@ class CcxtBroker:
     _coin_fees: dict = field(default_factory=dict, init=False, repr=False)
     # ccxt order id -> the task that asks for the fee of the order.
     _fee_questions: dict = field(default_factory=dict, init=False, repr=False)
+    # ccxt order id -> the task that asks what a market buy has bought.
+    _buy_questions: dict = field(default_factory=dict, init=False, repr=False)
     # The ccxt symbols in which there is no use in asking.
     _fee_not_asked: set = field(default_factory=set, init=False, repr=False)
     # The ccxt symbols whose other open orders have been asked for since run().
@@ -1352,6 +1407,8 @@ class CcxtBroker:
     _warned_post_only_lost: bool = field(default=False, init=False, repr=False)
     # ccxt symbol -> the price of the last trade heard, and time.monotonic() then.
     _last_trades: dict = field(default_factory=dict, init=False, repr=False)
+    # ccxt symbol -> the best bid and ask heard, and time.monotonic() then.
+    _last_tops: dict = field(default_factory=dict, init=False, repr=False)
     # ccxt symbol -> _TradesHeard. Kept from one run() to the next.
     _trades_heard: dict = field(default_factory=dict, init=False, repr=False)
     # When the last run() was called.
@@ -1547,7 +1604,7 @@ class CcxtBroker:
         signal has started meanwhile."""
         run = self._run_now
         while self._run_now is run:
-            tasks = {*self._tasks, *self._fee_questions.values()}
+            tasks = {*self._tasks, *self._fee_questions.values(), *self._buy_questions.values()}
             for stream in self._orders_streams:
                 tasks.update((stream.task, *stream.questions, *stream.searches))
             if all(t.done() for t in tasks):
@@ -1930,6 +1987,8 @@ class CcxtBroker:
             if depth is not None:
                 bids_raw = bids_raw[:depth]
                 asks_raw = asks_raw[:depth]
+            self._last_tops[ccxt_sym] = (bids_raw[0][0] if bids_raw else None,
+                                         asks_raw[0][0] if asks_raw else None, time.monotonic())
             self._runner.on_book_snapshot(
                 sym_id,
                 [float(b[0]) for b in bids_raw],
@@ -1955,6 +2014,7 @@ class CcxtBroker:
             ask = t.get("ask")
             if bid is None and ask is None:
                 continue
+            self._last_tops[ccxt_sym] = (bid, ask, time.monotonic())
             self._runner.on_book_top(
                 sym_id,
                 (float(bid), float(t.get("bidVolume") or 0.0)) if bid is not None else None,
@@ -1966,6 +2026,8 @@ class CcxtBroker:
         async for orders in self._stream(self._watch_orders, "orders", stream):
             for o in orders:
                 if not stream.conditional or self._may_be_conditional(o):
+                    if self._table_name in _BUY_IS_ASKED_ABOUT:
+                        o = {**o, "streamed": True}
                     self._dispatch_order_update(o)
             if stream.check is None:
                 self._check_orders(stream)
@@ -2362,6 +2424,9 @@ class CcxtBroker:
                     f"{doubt}: it is not known whether order {pending_id} was placed"))
         except asyncio.CancelledError:
             raise
+        except _CancelledUnsent:
+            self._report_rejected(ccxt_sym, sig, order_type, side, None)
+            return
         except BaseException as e:
             lost = (pending is not None and pending.answer in (None, "no_id")
                     and not _is_placement_refusal(e))
@@ -2639,8 +2704,7 @@ class CcxtBroker:
         sig = placement.signal
         same = [True if o.get("timestamp") else None,
                 str(o["side"]).lower() == (sig.side or "").lower() if o.get("side") else None,
-                self._is_rounded(placement.symbol, o.get("amount"), sig.quantity,
-                                 "amount_to_precision"),
+                self._is_of_the_size(placement, o),
                 self._is_of_the_kind(placement, o)]
         if (sig.order_type or "").upper() in ("LIMIT", "STOP_LIMIT", "TP_LIMIT"):
             same.append(self._is_rounded(placement.symbol, o.get("price"), sig.price,
@@ -2648,6 +2712,16 @@ class CcxtBroker:
         if False in same:
             return False
         return True if all(same) else None
+
+    def _is_of_the_size(self, placement: _PendingPlacement, o: Mapping[str, Any]) -> Optional[bool]:
+        """Whether ``o`` is of the size of ``placement``. Nothing says no of an
+        order for a sum: its size may be told in money or in coins."""
+        same = self._is_rounded(placement.symbol, o.get("amount"), placement.signal.quantity,
+                                "amount_to_precision")
+        if placement.to_spend is None or same:
+            return same
+        return (self._is_rounded(placement.symbol, o.get("amount"), placement.to_spend,
+                                 "cost_to_precision") or None)
 
     def _is_of_the_kind(self, placement: _PendingPlacement, o: Mapping[str, Any]) -> Optional[bool]:
         """Whether ``o`` is a market or a limit order as ``placement`` is, or
@@ -2760,9 +2834,10 @@ class CcxtBroker:
         sig: Any,
         order_type: str,
         side: str,
-        exc: BaseException,
+        exc: Optional[BaseException],
     ) -> None:
-        """Report a refused placement as REJECTED and close it in the runner."""
+        """Report a refused placement as REJECTED, or as CANCELED without
+        ``exc``, and close it in the runner."""
         if self._runner is None:
             return
         lrvx_id = int(getattr(sig, "order_id", 0) or 0)
@@ -2770,10 +2845,10 @@ class CcxtBroker:
         if sym is not None and side in ("buy", "sell"):
             lrvx_type = _LRVX_ORDER_TYPE.get(
                 _CCXT_ORDER_TYPE.get(order_type, "limit"), "limit")
-            reason = str(exc) or type(exc).__name__
+            reason = "" if exc is None else str(exc) or type(exc).__name__
             try:
                 self._runner.on_order_event(
-                    lrvx_id, int(sym), side, "REJECTED",
+                    lrvx_id, int(sym), side, "CANCELED" if exc is None else "REJECTED",
                     order_type=lrvx_type,
                     ts_ns=time.time_ns(),
                     reject_reason=reason,
@@ -2981,6 +3056,8 @@ class CcxtBroker:
                                                 "limit"))
         else:
             progress.lrvx_id, progress.symbol = lrvx_id, ccxt_sym
+        if pending is not None:
+            progress.to_spend = pending.to_spend
         params = pending.params if pending is not None else {}
         if progress.condition is None and _is_conditional(sig, params):
             progress.condition = _Condition(
@@ -2995,6 +3072,7 @@ class CcxtBroker:
                     and self._table_name not in _TRIGGERED_KEEPS_ID):
                 # No other word of it may come before it triggers.
                 res = {**res, "status": "open"}
+        res = self._in_coins(res)
         self._report_order(res)
         self._handle_kept_updates()
         if (str(res.get("status", "")) in _TERMINAL_ORDER_STATUSES
@@ -3031,13 +3109,119 @@ class CcxtBroker:
         qty = self._qty(sig)
         params = self._params_of(sym, sig)
         extra = (params,) if params else ()
-        if side == "buy":
+        way = await self._way_to_size(sym, side, params)
+        if way is not None and side in ("buy", "sell"):
+            res = await self._place_priced(sym, side, sig, qty, params, way)
+        elif side == "buy":
+            self._note_own_sum(sym, sig, params)
             res = await self.exchange.create_market_buy_order(sym, qty, *extra)
         elif side == "sell":
             res = await self.exchange.create_market_sell_order(sym, qty, *extra)
         else:
             raise _PreSendValidationError(f"unknown side {side!r}")
         self._track_order(sym, sig, res)
+
+    async def _way_to_size(self, sym: str, side: str, params: dict) -> Optional[str]:
+        """How ccxt is told the size of a market order where the coins alone do
+        not do, as in _SPOT_BUY_BY_SUM. None: the order goes out as it is."""
+        name = self._table_name
+        if name in _PRICED_BUT_IN_COINS:
+            return "price"
+        if side != "buy" or not self._is_spot(sym):
+            return None
+        way = _SPOT_BUY_BY_SUM.get(name)
+        if way is None and name != "bitget" and name not in _BYBIT:
+            return None
+        if any(params.get(key) is not None for key in _SUM_PARAMS):
+            return None
+        if name == "bitget":
+            await self._learn_account_mode()
+            return "amount" if self._goes_to_unified_account(params) else "price"
+        if way is None and await self._bybit_takes_coins():
+            return None
+        return way or "price"
+
+    def _own_sum(self, qty: float, params: dict) -> Optional[float]:
+        """The sum to spend if the user has given it, as ``cost`` or as the size."""
+        if params.get("cost") is not None:
+            return float(params["cost"])
+        word = "createMarketBuyOrderRequiresPrice"
+        if params.get(word) is False:
+            return qty
+        # False is what ccxt has for Bybit by itself.
+        if (self._table_name not in _BYBIT and hasattr(self.exchange, "handle_option_and_params")
+                and self._option_of_order({}, word) is False):
+            return qty
+        return None
+
+    def _note_own_sum(self, sym: str, sig: Any, params: dict) -> None:
+        """Remember the sum that the user has given in the words of the exchange."""
+        placement = self._pending_placements.get(int(getattr(sig, "order_id", 0) or 0))
+        if (placement is not None and self._is_spot(sym)
+                and self._table_name in _SPOT_BUY_BY_SUM):
+            placement.to_spend = next(
+                (float(params[key]) for key in _SUM_PARAMS if params.get(key) is not None), None)
+
+    async def _bybit_takes_coins(self) -> bool:
+        """Whether the account is a unified one. ccxt asks the same before every
+        order, and remembers the answer."""
+        ask = getattr(self.exchange, "is_unified_enabled", None)
+        if ask is None:
+            return True
+        try:
+            return bool((await ask())[1])
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            raise _PreSendValidationError(
+                f"{self.exchange_id} has not said whether the account is a unified one, and "
+                f"another one counts a market buy in money: {type(e).__name__}: {e}") from e
+
+    async def _place_priced(self, sym: str, side: str, sig: Any, qty: float, params: dict,
+                            way: str) -> Any:
+        by_sum = self._table_name not in _PRICED_BUT_IN_COINS
+        to_spend = self._own_sum(qty, params) if by_sum else None
+        if to_spend is None:
+            price = await self._market_price(sym, side)
+            to_spend = qty * price
+        else:
+            # Not every exchange of ccxt reads these two words.
+            qty, price = to_spend, 1.0
+            params = {key: value for key, value in params.items()
+                      if key not in ("cost", "createMarketBuyOrderRequiresPrice")}
+        placement = self._pending_placements.get(int(getattr(sig, "order_id", 0) or 0))
+        if placement is not None and placement.cancel_requested:
+            raise _CancelledUnsent
+        if by_sum:
+            if placement is not None:
+                placement.to_spend = to_spend
+            if way != "price":
+                to_spend = float(self._rounded("cost_to_precision", sym, to_spend))
+                qty, price, params = ((to_spend, None, params) if way == "amount"
+                                      else (qty, None, {**params, way: to_spend}))
+        return await self.exchange.create_order(
+            sym, "market", side, qty, price, *((params,) if params else ()))
+
+    async def _market_price(self, ccxt_sym: str, side: str) -> float:
+        """The best price a market order can be filled at, or the last one."""
+        bid, ask, heard = self._last_tops.get(ccxt_sym, (None, None, -math.inf))
+        price = ask if side == "buy" else bid
+        if not price or time.monotonic() - heard > _PRICE_FRESH:
+            price = self._last_trade_price(ccxt_sym)
+        why = "the ticker has none"
+        if not price:
+            try:
+                ticker = await self.exchange.fetch_ticker(ccxt_sym)
+                price = ticker.get("ask" if side == "buy" else "bid") or ticker.get("last")
+            except asyncio.CancelledError:
+                why = "the broker has stopped waiting for the ticker"
+            except Exception as e:
+                why = f"{type(e).__name__}: {e}"
+        if not price or float(price) <= 0:
+            raise _PreSendValidationError(
+                f"{self.exchange_id} takes no market {side} without a price, and that of "
+                f"{ccxt_sym} is not known: {why}")
+        return float(price)
 
     async def _place_limit(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
@@ -3207,16 +3391,21 @@ class CcxtBroker:
             raise
         except Exception as e:
             raise _PreSendValidationError(
-                f"{self.exchange_id} has not said whether the account is a unified one, and a "
-                f"conditional order is another request there: {type(e).__name__}: {e}") from e
+                f"{self.exchange_id} has not said whether the account is a unified one, and "
+                f"the order is another request there: {type(e).__name__}: {e}") from e
         return bool(unified)
 
-    async def _last_price(self, ccxt_sym: str) -> Optional[float]:
-        """The price a trigger has to be compared with, or None."""
+    def _last_trade_price(self, ccxt_sym: str) -> Optional[float]:
+        """The price of the last trade heard, unless it is old."""
         price, heard, traded = self._last_trades.get(ccxt_sym, (0.0, -math.inf, None))
         # What the exchange sends on a new subscription may be old already.
         age = max(time.monotonic() - heard, time.time() - traded / 1000 if traded else 0.0)
-        if age <= _LAST_TRADE_FRESH:
+        return price if age <= _PRICE_FRESH else None
+
+    async def _last_price(self, ccxt_sym: str) -> Optional[float]:
+        """The price a trigger has to be compared with, or None."""
+        price = self._last_trade_price(ccxt_sym)
+        if price is not None:
             return price
         try:
             return float((await self.exchange.fetch_ticker(ccxt_sym)).get("last") or 0.0) or None
@@ -3230,9 +3419,12 @@ class CcxtBroker:
     async def _place_close(self, sym: Optional[str], side: str, sig: Any) -> None:
         if not sym:
             raise _PreSendValidationError("CLOSE_POSITION requires a tracked symbol")
-        res = await self.exchange.create_order(
-            sym, "market", side, self._qty(sig), None, self._params_of(sym, sig),
-        )
+        qty, params = self._qty(sig), self._params_of(sym, sig)
+        way = await self._way_to_size(sym, side, params)
+        if way is None:
+            res = await self.exchange.create_order(sym, "market", side, qty, None, params)
+        else:
+            res = await self._place_priced(sym, side, sig, qty, params, way)
         self._track_order(sym, sig, res)
 
     async def _cancel(self, sym: Optional[str], sig: Any) -> None:
@@ -4269,10 +4461,98 @@ class CcxtBroker:
         return next((o for i, o in reversed(self._kept_updates) if i == ccxt_id), {})
 
     def _handle_order_update(self, o: Mapping[str, Any]) -> None:
-        o = self._as_conditional(o)
+        o = self._in_coins(self._as_conditional(o))
         self._report_order(o)
         if str(o.get("status", "")) in _TERMINAL_ORDER_STATUSES:
             self._note_order_closed(o)
+
+    def _in_coins(self, o: Mapping[str, Any]) -> Mapping[str, Any]:
+        """``o`` with what is filled of the order in coins, and its price, where
+        ccxt does not tell them so."""
+        ccxt_id = str(o.get("id") or "")
+        progress = self._progress_of(ccxt_id)
+        if self._table_name in _FILLED_IN_INFO:
+            o = self._filled_in_info(o)
+        if progress is None or progress.to_spend is None:
+            return o
+        if o.get("streamed"):
+            if o.get("filled") or o.get("status") in _TERMINAL_ORDER_STATUSES:
+                self._ask_what_is_bought(ccxt_id, progress)
+            return {"id": ccxt_id, "symbol": progress.symbol, "status": "open",
+                    "timestamp": o.get("timestamp")}
+        if self._table_name in ("gate", "gateeu"):
+            o = self._at_exact_price(o, progress.symbol)
+        # The price may be that of the last fill, or the sum.
+        filled, average = float(o.get("filled") or 0.0), float(o.get("average") or 0.0)
+        if filled and not average:
+            cost = float(o.get("cost") or 0.0)
+            if not cost and o.get("status") == "closed":
+                cost = progress.to_spend
+            average = cost / filled
+        return {**o, "average": average, "price": None, "remaining": None}
+
+    def _filled_in_info(self, o: Mapping[str, Any]) -> Mapping[str, Any]:
+        # On the stream of Poloniex ccxt adds each fill to the order it has.
+        said = [i for i in (o.get("info"), *(t.get("info") for t in o.get("trades") or ()))
+                if isinstance(i, Mapping)]
+        coins, money = _FILLED_IN_INFO[self._table_name]
+        last = max(said, key=lambda i: float(i.get(coins) or 0.0), default={})
+        if last.get(coins) in (None, ""):
+            return o
+        filled, cost = float(last[coins]), float(last.get(money) or 0.0)
+        o = {**o, "filled": filled}
+        if filled and cost:
+            o.update(cost=cost, average=cost / filled)
+        if self._table_name == "poloniex":
+            o["remaining"] = None
+            if any(i.get("state") == "PARTIALLY_CANCELED" for i in said):
+                o["status"] = "canceled"
+        return o
+
+    def _at_exact_price(self, o: Mapping[str, Any], ccxt_sym: str) -> Mapping[str, Any]:
+        """Gate rounds the average price to the tick, and ccxt divides the sum by
+        it. ``filled_amount`` is the exact size, but some answers have another
+        number there: it is taken only if the rounding explains the difference.
+        Near a price of 1 that would let the sum pass for the size."""
+        info = o.get("info")
+        if not isinstance(info, Mapping):
+            return o
+        filled, cost, average = (float(info.get(key) or 0.0) for key in (
+            "filled_amount", "filled_total", "avg_deal_price"))
+        tick = _precision_step((self._market_of(ccxt_sym).get("precision") or {}).get("price"),
+                               getattr(self.exchange, "precisionMode", None)) or 0.0
+        if (min(filled, cost, average) <= 0 or filled == cost
+                or abs(cost / filled - average) > tick * (1 + 1e-6)):
+            return o
+        return {**o, "filled": filled, "cost": cost, "average": cost / filled}
+
+    def _ask_what_is_bought(self, ccxt_id: str, progress: _OrderProgress) -> None:
+        if not progress.over and ccxt_id not in self._buy_questions:
+            question = self._buy_questions[ccxt_id] = asyncio.create_task(
+                self._find_what_is_bought(ccxt_id, progress), name=f"ccxt-buy-{ccxt_id}")
+            question.add_done_callback(lambda _: self._buy_questions.pop(ccxt_id, None))
+
+    async def _find_what_is_bought(self, ccxt_id: str, progress: _OrderProgress) -> None:
+        """Ask about a market buy until its end."""
+        fetch = self._fetch_order()
+        for pause in _BUY_ASKED_AFTER if fetch is not None else ():
+            await asyncio.sleep(pause)
+            if not progress.over:
+                await self._ask(fetch, progress.symbol, ccxt_id, early=True)
+            if progress.over:
+                return
+        self._tell(progress.symbol, RuntimeError(
+            f"{self.exchange_id} has not said how much market order {progress.lrvx_id} (ccxt "
+            f"order {ccxt_id}) has bought: the position may differ from the account's"))
+
+    def _is_spent(self, progress: _OrderProgress, price: float) -> bool:
+        """Whether what is left of the sum of a market buy buys no step of the
+        size. Some exchanges cancel such a rest."""
+        if progress.to_spend is None or price <= 0:
+            return False
+        left = float(self._rounded("cost_to_precision", progress.symbol, progress.to_spend))
+        return not self._cut_to_step(
+            progress.symbol, max(left - progress.cost, 0.0) / price)
 
     # Conditional orders. On most exchanges a stop that triggers places an
     # ordinary order with an id of its own, and the exchange tells of both, in
@@ -4668,12 +4948,19 @@ class CcxtBroker:
                 price = avg
             progress.filled, progress.cost = filled, cost
             remaining = o.get("remaining")
-            done = not progress.over and status not in _ENDED_WITHOUT_FILL and (
+            done = not progress.over and (
+                self._is_spent(progress, avg) if status in _ENDED_WITHOUT_FILL else
                 status == "closed" or (remaining is not None and float(remaining) <= 0))
             events.append(("FILLED" if done else "PARTIALLY_FILLED", grew, price, ""))
             progress.over = progress.over or done
         elif status == "open" and not progress.accepted and not progress.over:
             events.append(("ACCEPTED", 0.0, 0.0, ""))
+        elif (progress.to_spend is not None and progress.filled and not progress.over
+                and (status == "closed" or (status in _ENDED_WITHOUT_FILL and self._is_spent(
+                    progress, progress.cost / progress.filled)))):
+            # Nothing but the exchange tells that a sum is spent.
+            events.append(("FILLED", 0.0, 0.0, ""))
+            progress.over = True
         if status:
             progress.accepted = True
         if status in _ENDED_WITHOUT_FILL and not progress.over:
