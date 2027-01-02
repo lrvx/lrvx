@@ -1383,7 +1383,9 @@ def test_the_type_of_the_account_is_asked_for_once(exchange_id, symbol):
     async def run(s, x, note):
         for usual in USUAL.values():
             note("usual", bool((await place(s, x, usual)).request), True)
-        note("questions about the usual orders", x.questions, [])
+        # The size of a market buy on Bitget spot is money or not by the account.
+        asked = [QUESTION["bitget"]] if (exchange_id, symbol) == ("bitget", SPOT) else []
+        note("questions about the usual orders", x.questions, asked)
         for o in map(order, KINDS):
             if ROWS[exchange_id, symbol].takes(o):
                 note(o, (await place(s, x, o)).request, request_of(exchange_id, symbol, o))
