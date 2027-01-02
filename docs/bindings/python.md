@@ -180,6 +180,8 @@ Every Python callable the engine calls back into — the ten `Strategy` callback
 2. **A pre-trade gate that did not answer denies.** `RiskManager.allow`, `KillSwitch.check` and `OrderValidator.validate` drop the signal when the callable raises, or returns something that is not a bool. A broken gate is a closed gate, never an open one.
 3. **The description survives.** The Python name of the callable and the exception text, with type and traceback, go to the engine log at error level. `lrvx.set_log_callback(fn)` is how it reaches Python; with no callback installed the bundled console logger writes it to stderr.
 
+A callback may send an order that calls it again before it has returned: an `on_fill` that buys on every fill of a backtest never ends. Python stops such a chain with `RecursionError`, usually after about 1000 calls. Where the stack of the thread is full sooner, lrvx raises the same error, so the process does not crash.
+
 ```python
 def sink(level, msg):      # level: 0=info, 1=warn, 2=error
     print(msg)

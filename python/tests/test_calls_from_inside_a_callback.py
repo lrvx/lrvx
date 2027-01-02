@@ -356,7 +356,8 @@ import threading
 
 import lrvx
 
-kind, where = sys.argv[1:]
+kind, where, most, limit = sys.argv[1:]
+sys.setrecursionlimit(int(limit))
 calls = []
 registry = lrvx.SymbolRegistry()
 registry.add_symbol("test", "AAA", tick_size=0.01)
@@ -365,13 +366,15 @@ registry.add_symbol("test", "AAA", tick_size=0.01)
 class Buyer(lrvx.Strategy):
     def on_fill(self, ctx, event):
         calls.append(event.order_id)
-        self.market_buy(1.0)
+        if len(calls) < int(most):
+            self.market_buy(1.0)
 
 
 class Gate(lrvx.KillSwitch):
     def check(self, signal):
         calls.append(signal.order_id)
-        s.market_buy(1.0)
+        if len(calls) < int(most):
+            s.market_buy(1.0)
         return True
 
 
@@ -397,7 +400,9 @@ def gate():
 
 
 run = {"on_fill": fills, "check": gate}[kind]
-if where == "thread":
+if where != "main":
+    if where != "thread":
+        threading.stack_size(int(where))
     thread = threading.Thread(target=run)
     thread.start()
     thread.join()
@@ -410,18 +415,36 @@ print("calls", len(calls))
 class EndlessChainTests(unittest.TestCase):
     """A callback that never stops calling itself is an error in Python, not a crash."""
 
-    def test_ends_with_a_recursion_error(self) -> None:
-        cases = [(kind, where) for kind in ("on_fill", "check") for where in ("main", "thread")]
-        children = [subprocess.Popen([sys.executable, "-c", ENDLESS, *case], text=True,
-                                     env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                    for case in cases]
+    def run_chains(self, wheres: tuple[str, ...], most: int, limit: int) -> list[tuple[str, int]]:
+        """What each chain printed, and how many calls it made."""
+        cases = [(kind, where) for kind in ("on_fill", "check") for where in wheres]
+        children = [subprocess.Popen(
+            [sys.executable, "-c", ENDLESS, *case, str(most), str(limit)], text=True,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for case in cases]
+        answers = []
         for case, child in zip(cases, children):
+            out, _ = child.communicate(timeout=120)
             with self.subTest(case):
-                out, _ = child.communicate(timeout=120)
-                self.assertEqual(child.returncode, 0, out)
-                self.assertIn(f"{case[0]} raised: RecursionError", out)
-                self.assertGreater(int(out.split()[-1]), 100)
+                self.assertEqual(child.returncode, 0, out[-2000:])
+                answers.append((out, int(out.split()[-1])))
+        return answers
+
+    def test_ends_with_a_recursion_error(self) -> None:
+        for out, calls in self.run_chains(("main", "thread"), 10**9, 1000):
+            self.assertIn(" raised: RecursionError", out)
+            self.assertGreater(calls, 100)
+
+    def test_the_stack_is_full_before_python_stops_it(self) -> None:
+        """A thread with a small stack, or a higher sys.setrecursionlimit()."""
+        for out, calls in self.run_chains(("main", "thread", "524288"), 10**9, 10**6):
+            self.assertIn(" raised: RecursionError", out)
+            self.assertGreater(calls, 10)
+
+    def test_a_chain_that_ends_is_not_cut(self) -> None:
+        for out, calls in self.run_chains(("main", "thread"), 500, 1000):
+            self.assertNotIn("raised", out)
+            self.assertEqual(calls, 500)
 
 
 class AssignedToAHookTests(CallbackTest):
