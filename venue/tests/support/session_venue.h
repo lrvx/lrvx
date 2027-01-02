@@ -198,6 +198,7 @@ struct Endpoint
   Millis idleTimeout{30'000};
   SessionRateLimit rateLimit{SessionRateLimit::off()};
   SessionConfigHandler configVerb{};
+  SessionRateLimit requestLimit{sbeRequestLimit()};  // of SBE resends and snapshots
 };
 
 class Perimeter
@@ -235,7 +236,7 @@ class Perimeter
     gw->setSessionConfigVerb(makeSbeSessionConfigVerb());
     if constexpr (requires { gw->setSessionVerbs(makeSbeSessionVerbs(engine)); })
     {
-      gw->setSessionVerbs(makeSbeSessionVerbs(engine));
+      gw->setSessionVerbs(makeSbeSessionVerbs(engine, how.requestLimit));
     }
     return open(gw, how);
   }

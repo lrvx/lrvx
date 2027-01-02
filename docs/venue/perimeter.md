@@ -221,8 +221,26 @@ monotonic `seq`:
     about 2 us for an account with 10 open orders, 65 us with 1,000 and 0.6 ms
     with 10,000. It also walks every pending stop of the instrument, whoever
     owns it: with 100,000 of them the same account with 10 orders takes up to
-    0.9 ms. The rate limit counts order traffic only, so nothing but the one
-    waiting request per account holds back a client that keeps asking.
+    0.9 ms.
+
+    **The two requests are limited** to 50 in 10 seconds per account, resends
+    and snapshots together, counted apart from the account's orders. The count
+    belongs to the account, so connecting again does not reset it. A request
+    above the limit is answered with `Rejected{RateLimited}`, unsequenced (seq
+    0) and with order id 0, and nothing else is sent for it: ask again later.
+    There is no ban, but refusals wait in the same queue as live reports, so a
+    client that goes on without reading them is disconnected as a slow one.
+    Another limit is the second argument of
+    `makeSbeSessionVerbs(shard, limit)`, a `SessionRateLimit`; start from
+    `sbeRequestLimit()` to keep the ban off. The gateway's `setRateLimit(...)`
+    does not change it, and `SessionRateLimit::off()` turns it off.
+
+    **Two gateways over one `SessionRegistry` need one handler.** Keep what
+    `makeSbeSessionVerbs` returns and pass it to both. Every call makes a
+    handler that counts on its own and lets a snapshot of its own wait, so an
+    account with two handlers has twice the limit. Gateways with a registry
+    each need a handler each: a snapshot goes to the registry of the request
+    that waits.
 - **Session config on the wire (SBE `SetSessionConfig{codEnabled}`)**:
   per-session cancel-on-disconnect negotiation, handled at the gateway via
   `setSessionConfigVerb(makeSbeSessionConfigVerb())`. Fire-and-forget by
