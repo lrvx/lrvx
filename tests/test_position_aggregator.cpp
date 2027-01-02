@@ -186,6 +186,79 @@ TEST(NetModeFIFO, ClosesOldestFirst)
   EXPECT_DOUBLE_EQ(tracker.getPosition(100).toDouble(), 1.0);
 }
 
+TEST_F(NetModeTest, AChangeWithoutATradeComesOffTheLastLot)
+{
+  tracker.onOrderFilled(makeOrder(1, 100, Side::BUY, 100.0, 1.0));
+  tracker.onOrderFilled(makeOrder(2, 100, Side::BUY, 200.0, 1.0));
+
+  tracker.changeWithoutTrade(100, Quantity::fromDouble(-0.5), Price::fromDouble(300.0));
+  EXPECT_EQ(tracker.getPosition(100), Quantity::fromDouble(1.5));
+  EXPECT_EQ(tracker.getRealizedPnl(100), Price{});
+  tracker.onOrderFilled(makeOrder(3, 100, Side::SELL, 250.0, 1.0));
+  EXPECT_EQ(tracker.getRealizedPnl(100), Price::fromDouble(150.0));
+  EXPECT_EQ(tracker.getAverageEntryPrice(100), Price::fromDouble(200.0));
+}
+
+TEST_F(NetModeTest, AChangeWithoutATradeTakesAsManyLotsAsItNeeds)
+{
+  struct Case
+  {
+    double change, left, entry;
+  };
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    for (const Case& c : {Case{-1.0, 2.0, 100.0}, Case{-1.5, 1.5, 100.0}, Case{-3.0, 0.0, 0.0},
+                          Case{-3.5, -0.5, 300.0}, Case{3.0, 6.0, 166.66666666}, Case{0.0, 3.0, 133.33333333}})
+    {
+      SCOPED_TRACE(testing::Message() << c.change << (side == Side::BUY ? " of a long" : " of a short"));
+      const double sign = side == Side::BUY ? 1.0 : -1.0;
+      MultiModePositionTracker net{1};
+      int told = 0;
+      net.onPositionChange([&](SymbolId, const MultiModePositionTracker::PositionSnapshot&)
+                           { ++told; });
+      net.onOrderFilled(makeOrder(1, 100, side, 100.0, 2.0));
+      net.onOrderFilled(makeOrder(2, 100, side, 200.0, 1.0));
+      ASSERT_EQ(told, 2);
+
+      net.changeWithoutTrade(100, Quantity::fromDouble(sign * c.change), Price::fromDouble(300.0));
+      EXPECT_EQ(net.getPosition(100), Quantity::fromDouble(sign * c.left));
+      EXPECT_EQ(net.getRealizedPnl(100), Price{});
+      EXPECT_EQ(net.getAverageEntryPrice(100).value_or(Price{}), Price::fromDouble(c.entry));
+      EXPECT_EQ(told, c.change == 0.0 ? 2 : 3);
+    }
+  }
+}
+
+TEST_F(NetModeTest, AChangeWithoutATradeMayOpenAPosition)
+{
+  tracker.changeWithoutTrade(100, Quantity::fromDouble(-0.5), Price::fromDouble(300.0));
+  EXPECT_EQ(tracker.getPosition(100), Quantity::fromDouble(-0.5));
+  EXPECT_EQ(tracker.getAverageEntryPrice(100), Price::fromDouble(300.0));
+}
+
+TEST(PositionModes, OnlyANetPositionIsChangedWithoutATrade)
+{
+  for (const auto mode : {PositionAggregationMode::PER_SIDE, PositionAggregationMode::GROUPED})
+  {
+    MultiModePositionTracker tracker{1, mode};
+    EXPECT_THROW(tracker.changeWithoutTrade(100, Quantity::fromDouble(1.0), Price{}),
+                 std::logic_error);
+  }
+}
+
+TEST(NetModeAVERAGE, AChangeWithoutATradeKeepsTheAverage)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::NET, CostBasisMethod::AVERAGE};
+  tracker.onOrderFilled(makeOrder(1, 100, Side::BUY, 100.0, 1.0));
+  tracker.onOrderFilled(makeOrder(2, 100, Side::BUY, 200.0, 1.0));
+
+  tracker.changeWithoutTrade(100, Quantity::fromDouble(-0.5), Price::fromDouble(300.0));
+  EXPECT_EQ(tracker.getAverageEntryPrice(100), Price::fromDouble(150.0));
+  tracker.onOrderFilled(makeOrder(3, 100, Side::SELL, 250.0, 1.5));
+  EXPECT_EQ(tracker.getRealizedPnl(100), Price::fromDouble(150.0));
+  EXPECT_EQ(tracker.getPosition(100), Quantity{});
+}
+
 TEST(NetModeAVERAGE, UsesAveragePrice)
 {
   MultiModePositionTracker tracker{1, PositionAggregationMode::NET, CostBasisMethod::AVERAGE};

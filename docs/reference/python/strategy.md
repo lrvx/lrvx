@@ -458,7 +458,7 @@ runner.stop()
 | `correct_position(strategy, symbol, position, avg_entry_price=0.0)` | Replace what a strategy holds with the position of the account |
 | `drain()` | Wait until the strategies have been handed everything published so far, the market data kept during a `replace_strategy` included |
 | `replay_tape(path, simulator, *, tape_symbol_id=None, symbol=None, lock=None, after_event=None, on_start=None)` | Replay a `.lrvx` tape into the runner's strategies with a `SimulatedExecutor` standing in for the venue, through the loop `BacktestRunner.run_tape` uses: every trade and book event, in time order, reaches the simulator before the strategies. `on_start()` is called once the simulator has been reset and before its first event; `after_event()` after each event. On a threaded runner the replay waits after each event until the strategies have been handed it, so it fills where a synchronous replay does. The strategies' orders reach the simulator through the runner's executor (`set_executor`), an `lrvx.Executor` of yours that passes them on. Returns a dict of counts |
-| `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
+| `on_order_event(order_id, symbol, side, status, order_type='limit', fill_qty=0.0, fill_price=0.0, ts_ns=0, reject_reason='', is_maker=False, base_fee=0.0)` | Report one order event a venue sent. `PARTIALLY_FILLED` / `FILLED` reach the strategy's `on_fill(ctx, event)` and only `on_fill`; every other status reaches `on_order_update(ctx, event)` |
 
 An executor or a recorder attached while the runner is started gets its `on_start` at once, and the one it replaces its `on_stop`. Attaching the one that is there already changes nothing.
 
@@ -483,6 +483,12 @@ order's running totals. The strategy that issued the order receives the event (a
 strategy's id shifted left 32 bits, plus a counter), and the second leg of an OCO goes to the
 strategy of its first leg. An id no attached strategy issued goes to every strategy subscribed to the symbol
 and counts in no position.
+
+A spot exchange may take its fee out of the coins bought: of 1 BTC bought the account gets 0.999.
+Pass that fee of the fill as `base_fee=0.001`, and the position changes by 0.999 while `on_fill` still
+says that 1 BTC was traded. A rebate in the coin is negative. The entry price and the realized PnL do
+not count the fee. Leave it out when the fee is paid in another currency; with a status that is not a
+fill it is a `ValueError`. `CcxtBroker` passes it by itself.
 
 `seed_position(strategy, symbol, position, avg_entry_price=0.0)` sets what a strategy holds before
 any fill is reported: after a restart the account may not be flat, and no `on_order_event` will tell
