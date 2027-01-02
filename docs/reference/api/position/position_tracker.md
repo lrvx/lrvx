@@ -127,7 +127,10 @@ void onOrderEvent(const OrderEvent& ev) override;
 void setSizeSteps(SizeStepOf stepOf);
 ```
 
-`OrderEvent::baseFee` comes off the position when the tracker hears the whole event, from the bus or through `event.dispatchTo(tracker)`. With `setSizeSteps()`, what is left of a position after a sale and is less than one step counts as 0, because it cannot be sold.
+`OrderEvent::baseFee` comes off the position when the tracker hears the whole event, from the bus or through `event.dispatchTo(tracker)`. With `setSizeSteps()`, what is left of a position after a sale and is less than one step counts as 0, because it cannot be sold. The next part of the same order still sells it at its entry price: an order filled in parts realizes what it would in one fill. There are two exceptions, where the two can differ by up to the fee times the move of the price:
+
+- an order that closes the position or turns it over, and has a fee in the coin itself;
+- with `AVERAGE`, an order that adds to a position and has a fee in the coin.
 
 ## Example Usage
 
