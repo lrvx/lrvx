@@ -56,6 +56,13 @@ constexpr const char* kTradeFrame =
     R"({"channel":"trades","data":[{"coin":"BTC","side":"B","px":"100.5","sz":"0.1",)"
     R"("time":1700000000000}]})";
 
+// A trade made now: a started connector passes on none from before start().
+std::string tradeFrameNow()
+{
+  return R"({"channel":"trades","data":[{"coin":"BTC","side":"B","px":"100.5","sz":"0.1","time":)" +
+         std::to_string(nowUnixNanos().raw() / 1'000'000) + "}]}";
+}
+
 std::filesystem::path logDir()
 {
   return std::filesystem::temp_directory_path() / "lrvx_hl_stop_logs";
@@ -171,11 +178,11 @@ TEST(HyperliquidStop, FrameAfterStartedStopPublishesNothingAndRestartResumes)
 
   connector.start();
   connector.stop();
-  connector.handleMessage(kTradeFrame);
+  connector.handleMessage(tradeFrameNow());
   EXPECT_EQ(buses.settledTradeCount(), 0u) << "a frame after stop() must be dropped";
 
   connector.start();
-  connector.handleMessage(kTradeFrame);
+  connector.handleMessage(tradeFrameNow());
   EXPECT_EQ(buses.settledTradeCount(), 1u) << "start() must re-enable frame processing";
   connector.stop();
 }
