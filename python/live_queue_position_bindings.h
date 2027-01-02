@@ -36,6 +36,9 @@ inline void bindLiveQueuePositionEstimator(py::module_& m)
              double price, uint64_t order_id, double order_qty, double level_qty,
              int64_t ts_ns)
           {
+            requireFinite("on_order_placed", {{"price", price},
+                                              {"order_qty", order_qty},
+                                              {"level_qty_now", level_qty}});
             e.onOrderPlaced(symbol, static_cast<lrvx::Side>(side),
                             lrvx::Price::fromDouble(price), order_id,
                             lrvx::Quantity::fromDouble(order_qty),
@@ -50,6 +53,7 @@ inline void bindLiveQueuePositionEstimator(py::module_& m)
           [](lrvx::LiveQueuePositionEstimator& e, uint64_t order_id,
              double cumulative_fill, int64_t ts_ns)
           {
+            requireFinite("on_order_filled", {{"cumulative_fill", cumulative_fill}});
             e.onOrderFilled(order_id, lrvx::Quantity::fromDouble(cumulative_fill), ts_ns);
           },
           py::arg("order_id"), py::arg("cumulative_fill"), py::arg("ts_ns") = 0)
@@ -58,6 +62,7 @@ inline void bindLiveQueuePositionEstimator(py::module_& m)
           [](lrvx::LiveQueuePositionEstimator& e, uint32_t symbol, double price,
              double qty, int64_t ts_ns)
           {
+            requireFinite("on_trade", {{"price", price}, {"qty", qty}});
             e.onTrade(symbol, lrvx::Price::fromDouble(price),
                       lrvx::Quantity::fromDouble(qty), ts_ns);
           },
@@ -67,6 +72,7 @@ inline void bindLiveQueuePositionEstimator(py::module_& m)
           [](lrvx::LiveQueuePositionEstimator& e, uint32_t symbol, double price,
              double qty, int64_t ts_ns, bool is_hidden)
           {
+            requireFinite("on_trade_with_flag", {{"price", price}, {"qty", qty}});
             e.onTradeWithFlag(symbol, lrvx::Price::fromDouble(price),
                               lrvx::Quantity::fromDouble(qty), ts_ns, is_hidden);
           },
@@ -82,8 +88,9 @@ inline void bindLiveQueuePositionEstimator(py::module_& m)
                    lrvx::HiddenOrderPolicy::InferIfTradeExceedsVisible}});
              e.setHiddenOrderPolicy(p); }, py::arg("policy"))
       .def("on_level_update", [](lrvx::LiveQueuePositionEstimator& e, uint32_t symbol, uint8_t side, double price, double new_qty, int64_t ts_ns)
-           { e.onLevelUpdate(symbol, static_cast<lrvx::Side>(side),
-                             lrvx::Price::fromDouble(price),
+           {
+             requireFinite("on_level_update", {{"price", price}, {"new_qty", new_qty}});
+             e.onLevelUpdate(symbol, static_cast<lrvx::Side>(side), lrvx::Price::fromDouble(price),
                              lrvx::Quantity::fromDouble(new_qty), ts_ns); }, py::arg("symbol"), py::arg("side"), py::arg("price"), py::arg("new_qty"), py::arg("ts_ns") = 0)
       .def("snapshot", [](const lrvx::LiveQueuePositionEstimator& e, uint64_t order_id, int64_t now_ns) -> py::object
            {

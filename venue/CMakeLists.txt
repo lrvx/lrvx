@@ -167,7 +167,7 @@ endif()
     # were not on it, and two that were on it did not exist.
     set(LRVX_VENUE_PERIMETER_HEADERS
         socket_acceptor.h tcp_gateway.h ws_gateway.h tls_gateway.h udp_multicast.h
-        session.h session_registry.h cancel_on_disconnect.h fix_session.h
+        session.h session_registry.h cancel_on_disconnect.h connection_end.h fix_session.h
         md_distribution.h md_recovery.h control_server.h control_api.h
         metrics_server.h rest_json.h)
     set(LRVX_VENUE_ENGINE_TESTS "")
@@ -304,7 +304,7 @@ endif()
         PRIVATE LRVX_JOURNAL_WRITER="$<TARGET_FILE:venue_journal_writer>")
       add_dependencies(${test_name} venue_journal_writer)
     endif()
-    add_test(NAME ${test_name} COMMAND ${test_name})
+    lrvx_register_gtest(${test_name})
   endforeach()
 
   # Same two groups as at the end of tests/CMakeLists.txt: tests that assert

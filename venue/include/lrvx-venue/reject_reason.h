@@ -131,10 +131,15 @@ enum class CancelReason : uint8_t
   // whose residual has already traded (a reject after a print would be a lie)
   // and by the paths that lift an order off the book and put it back -- a peg
   // reprice, an amend, a last-look restore -- when the price it returns at has
-  // no level or the pool filled in between. Also the residual of a stop that
+  // no level or the pool filled in between. Also a peg that a moved price band
+  // left with no price that does not cross, and the residual of a stop that
   // fired and traded while its account was at its open-order cap. Appended --
   // the wire enum is append-only.
   BookRefused,
+  // an auction clears at a price above the one a perp sale reserved its margin
+  // at, and the account has nothing left to add for the rest of the order.
+  // Appended -- the wire enum is append-only.
+  InsufficientFunds,
 };
 
 const char* toString(RejectReason r) noexcept;

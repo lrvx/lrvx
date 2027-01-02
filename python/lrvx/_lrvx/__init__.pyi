@@ -8,7 +8,7 @@ import numpy.typing
 import typing
 from . import _heatmap as _heatmap
 from . import targets
-__all__: list[str] = ['_heatmap', 'ALL_OR_NOTHING', 'ATR', 'Account', 'AdlRanking', 'AggregatorEventFilter', 'AmmCurve', 'AutoCorrelation', 'BEST_EFFORT', 'BacktestResult', 'BacktestRunner', 'BarData', 'BarDispatchRecorder', 'BinCountAggregator', 'Binance', 'BinaryLogRecorderHook', 'Bollinger', 'BookAnchored', 'BookOnly', 'BookSnapshotBinAggregator', 'Bybit', 'CANCELLED', 'CCI', 'CHOP', 'CompositeBookMatrix', 'ConstantLatency', 'Correlation', 'Cross', 'DEMA', 'DataReader', 'DataWriter', 'DeltaBookEncoder', 'DeltaBookReplayer', 'EMA', 'EmpiricalLatency', 'Engine', 'EventTypeStatsAggregator', 'ExchangeCapabilities', 'ExecutionListener', 'Executor', 'ExponentialLatency', 'FAILED', 'FILLED', 'FIRE_ON_ANY', 'FeeSchedule', 'FeeTier', 'FeedClockPolicy', 'FillLiquidity', 'FootprintBar', 'FundingPayment', 'FundingSchedule', 'FundingTapeEntry', 'GaussianLatency', 'GridSearch', 'HMA', 'Highest', 'History', 'ISSUE_BLOCK_DECOMPRESSION_FAILED', 'ISSUE_BLOCK_MAGIC_INVALID', 'ISSUE_BLOCK_SIZE_MISMATCH', 'ISSUE_EVENT_COUNT_MISMATCH', 'ISSUE_FILE_NOT_FOUND', 'ISSUE_FILE_READ_ERROR', 'ISSUE_FILE_TRUNCATED', 'ISSUE_FRAME_CRC_MISMATCH', 'ISSUE_FRAME_SIZE_TOO_LARGE', 'ISSUE_FRAME_TRUNCATED', 'ISSUE_FRAME_TYPE_UNKNOWN', 'ISSUE_HEADER_CORRUPTED', 'ISSUE_INDEX_CRC_MISMATCH', 'ISSUE_INDEX_MAGIC_INVALID', 'ISSUE_INDEX_NOT_SORTED', 'ISSUE_INDEX_OUT_OF_BOUNDS', 'ISSUE_INVALID_FLAGS', 'ISSUE_INVALID_MAGIC', 'ISSUE_INVALID_VERSION', 'ISSUE_SEGMENT_RANGE_OVERLAP', 'ISSUE_TIMESTAMP_JUMP_TOO_LARGE', 'ISSUE_TIMESTAMP_OUT_OF_ORDER', 'IndicatorGraph', 'Isolated', 'KAMA', 'KillSwitch', 'Kurtosis', 'L3Book', 'LEADER_FOLLOWER', 'LatencyDistribution', 'LatencyModel', 'LatencySample', 'LegState', 'LiquidationEngine', 'LiveQueuePositionEstimator', 'Lowest', 'LrvxError', 'MACD', 'MarginMode', 'MarkImpactModel', 'MarketDataRecorderHook', 'MarketProfile', 'MergedTapeReader', 'MultiFeedClock', 'None_', 'OHLCBinAggregator', 'ONE_SIDED', 'ORDER_FLAG_IOC', 'ORDER_FLAG_POST_ONLY', 'ORDER_FLAG_REDUCE_ONLY', 'ORDER_TYPE_NAMES', 'OptionType', 'Order', 'OrderBook', 'OrderEventData', 'OrderEventKind', 'OrderGroup', 'OrderGroupPolicy', 'OrderGroupState', 'OrderJourneyTracer', 'OrderTracker', 'OrderValidator', 'PARTIALLY_FILLED', 'PENDING', 'PRICE_SCALE', 'ParkinsonVol', 'Partitioner', 'PeakAggregator', 'PnLTracker', 'PnlRatio', 'PoolReplay', 'PoolTape', 'PositionGroupTracker', 'PositionSize', 'PositionTracker', 'QUANTITY_SCALE', 'QUEUE_FULL', 'QUEUE_NONE', 'QUEUE_TOB', 'QuantileAggregator', 'REVERTING', 'RMA', 'ROC', 'RSI', 'RateLimitEndpointFamily', 'RateLimitPolicy', 'RiskManager', 'RogersSatchellVol', 'RollingZScore', 'Runner', 'SIGNAL_FLAG_ENTER', 'SIGNAL_FLAG_EXIT', 'SIGNAL_FLAG_REBALANCE', 'SLIPPAGE_FIXED_BPS', 'SLIPPAGE_FIXED_TICKS', 'SLIPPAGE_NONE', 'SLIPPAGE_VOLUME_IMPACT', 'SMA', 'SUBMITTED', 'ShannonEntropy', 'Signal', 'SignalBuilder', 'SimulatedClock', 'SimulatedExecutor', 'Skewness', 'Slope', 'Stats', 'Stochastic', 'StorageSink', 'Strategy', 'StreamingIndicatorGraph', 'Symbol', 'SymbolContext', 'SymbolRegistry', 'TEMA', 'TapeRef', 'TraceReader', 'TraceRecorder', 'TradeData', 'VOLUME_SCALE', 'VenueAvailability', 'VenueExecutor', 'VenueStack', 'VolSurface', 'VolumeBinAggregator', 'VolumeProfile', 'WAIT_FOR_ALL', 'WMA', 'WalkForwardRunner', 'adf', 'adx', 'aggregate_heikin_ashi_bars', 'aggregate_range_bars', 'aggregate_renko_bars', 'aggregate_tick_bars', 'aggregate_time_bars', 'aggregate_volume_bars', 'atr', 'autocorrelation', 'bar_returns', 'baw_price', 'binomial_price', 'bollinger', 'bootstrap_ci', 'bs_price', 'bs_price_discrete_dividends', 'bs_vega', 'build_surface_as_of', 'calibrate_svi', 'cci', 'chop', 'correlation', 'cost_of_carry', 'crossed_above', 'crossed_below', 'cvd', 'deflated_sharpe', 'dema', 'ema', 'export_data', 'extract_symbols', 'extract_time_range', 'forward_price', 'greeks', 'grid_neighborhood', 'highest', 'hma', 'hurst_dfa', 'i256_roundtrip', 'implied_percentile_in_cone', 'implied_vol', 'inspect', 'kama', 'kurtosis', 'last_error', 'list_indicators', 'lowest', 'macd', 'merge', 'merge_dir', 'obv', 'order_type_code', 'order_type_name', 'parkinson_vol', 'pbo_cscv', 'permutation_test', 'prices_to_double', 'profit_factor', 'quantities_to_double', 'realized_vol', 'recompress', 'rma', 'roc', 'rogers_satchell_vol', 'rolling_correlation', 'rolling_hurst', 'rolling_zscore', 'rsi', 'second_order_greeks', 'set_log_callback', 'shannon_entropy', 'skewness', 'slope', 'sma', 'split', 'stochastic', 'targets', 'tema', 'trade_pnl', 'u256_from_hex', 'u256_roundtrip', 'validate', 'validate_dataset', 'version', 'vol_cone', 'volumes_to_double', 'vwap', 'whites_reality_check', 'win_rate', 'wma']
+__all__: list[str] = ['_heatmap', 'ALL_OR_NOTHING', 'ATR', 'Account', 'AdlRanking', 'AggregatorEventFilter', 'AmmCurve', 'Aroon', 'AutoCorrelation', 'BEST_EFFORT', 'BacktestResult', 'BacktestRunner', 'BarData', 'BarDispatchRecorder', 'BinCountAggregator', 'Binance', 'BinaryLogRecorderHook', 'Bollinger', 'BookAnchored', 'BookOnly', 'BookSnapshotBinAggregator', 'Bybit', 'CANCELLED', 'CCI', 'CHOP', 'CMO', 'CompositeBookMatrix', 'ConstantLatency', 'Correlation', 'Cross', 'DEMA', 'DataReader', 'DataWriter', 'DeltaBookEncoder', 'DeltaBookReplayer', 'Donchian', 'EMA', 'EmpiricalLatency', 'Engine', 'EventTypeStatsAggregator', 'ExchangeCapabilities', 'ExecutionListener', 'Executor', 'ExponentialLatency', 'FAILED', 'FILLED', 'FIRE_ON_ANY', 'FeeSchedule', 'FeeTier', 'FeedClockPolicy', 'FillLiquidity', 'FootprintBar', 'FundingPayment', 'FundingSchedule', 'FundingTapeEntry', 'GaussianLatency', 'GridSearch', 'HMA', 'Highest', 'History', 'ISSUE_BLOCK_DECOMPRESSION_FAILED', 'ISSUE_BLOCK_MAGIC_INVALID', 'ISSUE_BLOCK_SIZE_MISMATCH', 'ISSUE_EVENT_COUNT_MISMATCH', 'ISSUE_FILE_NOT_FOUND', 'ISSUE_FILE_READ_ERROR', 'ISSUE_FILE_TRUNCATED', 'ISSUE_FRAME_CRC_MISMATCH', 'ISSUE_FRAME_SIZE_TOO_LARGE', 'ISSUE_FRAME_TRUNCATED', 'ISSUE_FRAME_TYPE_UNKNOWN', 'ISSUE_HEADER_CORRUPTED', 'ISSUE_INDEX_CRC_MISMATCH', 'ISSUE_INDEX_MAGIC_INVALID', 'ISSUE_INDEX_NOT_SORTED', 'ISSUE_INDEX_OUT_OF_BOUNDS', 'ISSUE_INVALID_FLAGS', 'ISSUE_INVALID_MAGIC', 'ISSUE_INVALID_VERSION', 'ISSUE_SEGMENT_RANGE_OVERLAP', 'ISSUE_TIMESTAMP_JUMP_TOO_LARGE', 'ISSUE_TIMESTAMP_OUT_OF_ORDER', 'Ichimoku', 'IndicatorGraph', 'Isolated', 'KAMA', 'Keltner', 'KillSwitch', 'Kurtosis', 'L3Book', 'LEADER_FOLLOWER', 'LatencyDistribution', 'LatencyModel', 'LatencySample', 'LegState', 'LiquidationEngine', 'LiveQueuePositionEstimator', 'Lowest', 'LrvxError', 'MACD', 'MarginMode', 'MarkImpactModel', 'MarketDataRecorderHook', 'MarketProfile', 'MergedTapeReader', 'MultiFeedClock', 'None_', 'OHLCBinAggregator', 'ONE_SIDED', 'ORDER_FLAG_IOC', 'ORDER_FLAG_POST_ONLY', 'ORDER_FLAG_REDUCE_ONLY', 'ORDER_TYPE_NAMES', 'OptionType', 'Order', 'OrderBook', 'OrderEventData', 'OrderEventKind', 'OrderGroup', 'OrderGroupPolicy', 'OrderGroupState', 'OrderJourneyTracer', 'OrderTracker', 'OrderValidator', 'PARTIALLY_FILLED', 'PENDING', 'PRICE_SCALE', 'ParkinsonVol', 'Partitioner', 'PeakAggregator', 'PnLTracker', 'PnlRatio', 'PoolReplay', 'PoolTape', 'PositionGroupTracker', 'PositionSize', 'PositionTracker', 'QUANTITY_SCALE', 'QUEUE_FULL', 'QUEUE_NONE', 'QUEUE_TOB', 'QuantileAggregator', 'REVERTING', 'RMA', 'ROC', 'RSI', 'RateLimitEndpointFamily', 'RateLimitPolicy', 'RiskManager', 'RogersSatchellVol', 'RollingZScore', 'Runner', 'SIGNAL_FLAG_ENTER', 'SIGNAL_FLAG_EXIT', 'SIGNAL_FLAG_REBALANCE', 'SLIPPAGE_FIXED_BPS', 'SLIPPAGE_FIXED_TICKS', 'SLIPPAGE_NONE', 'SLIPPAGE_VOLUME_IMPACT', 'SMA', 'SUBMITTED', 'ShannonEntropy', 'Signal', 'SignalBuilder', 'SimulatedClock', 'SimulatedExecutor', 'Skewness', 'Slope', 'Stats', 'Stochastic', 'StorageSink', 'Strategy', 'StreamingIndicatorGraph', 'Symbol', 'SymbolContext', 'SymbolRegistry', 'TEMA', 'TapeRef', 'TraceReader', 'TraceRecorder', 'TradeData', 'VOLUME_SCALE', 'VenueAvailability', 'VenueExecutor', 'VenueStack', 'VolSurface', 'VolumeBinAggregator', 'VolumeProfile', 'WAIT_FOR_ALL', 'WMA', 'WalkForwardRunner', 'adf', 'adx', 'aggregate_heikin_ashi_bars', 'aggregate_range_bars', 'aggregate_renko_bars', 'aggregate_tick_bars', 'aggregate_time_bars', 'aggregate_volume_bars', 'aroon', 'atr', 'autocorrelation', 'bar_returns', 'baw_price', 'binomial_price', 'bollinger', 'bootstrap_ci', 'bs_price', 'bs_price_discrete_dividends', 'bs_vega', 'build_surface_as_of', 'calibrate_svi', 'cci', 'chop', 'cmo', 'correlation', 'cost_of_carry', 'crossed_above', 'crossed_below', 'cvd', 'deflated_sharpe', 'dema', 'donchian', 'ema', 'export_data', 'extract_symbols', 'extract_time_range', 'forward_price', 'greeks', 'grid_neighborhood', 'highest', 'hma', 'hurst_dfa', 'i256_roundtrip', 'ichimoku', 'implied_percentile_in_cone', 'implied_vol', 'inspect', 'kama', 'keltner', 'kurtosis', 'last_error', 'list_indicators', 'lowest', 'macd', 'merge', 'merge_dir', 'obv', 'order_type_code', 'order_type_name', 'parkinson_vol', 'pbo_cscv', 'permutation_test', 'prices_to_double', 'profit_factor', 'quantities_to_double', 'realized_vol', 'recompress', 'rma', 'roc', 'rogers_satchell_vol', 'rolling_correlation', 'rolling_hurst', 'rolling_zscore', 'rsi', 'second_order_greeks', 'set_log_callback', 'shannon_entropy', 'skewness', 'slope', 'sma', 'split', 'stochastic', 'targets', 'tema', 'trade_pnl', 'u256_from_hex', 'u256_roundtrip', 'validate', 'validate_dataset', 'version', 'vol_cone', 'volumes_to_double', 'vwap', 'whites_reality_check', 'win_rate', 'wma']
 class ATR:
     def __init__(self, period: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
@@ -205,6 +205,33 @@ class AmmCurve:
         ...
     def token_count(self) -> int:
         ...
+class Aroon:
+    def __init__(self, period: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict:
+        ...
+    def reset(self) -> None:
+        ...
+    def update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex) -> float | None:
+        ...
+    @property
+    def count(self) -> int:
+        ...
+    @property
+    def down(self) -> float | None:
+        ...
+    @property
+    def oscillator(self) -> float | None:
+        ...
+    @property
+    def ready(self) -> bool:
+        ...
+    @property
+    def up(self) -> float | None:
+        ...
+    @property
+    def value(self) -> float | None:
+        ...
 class AutoCorrelation:
     def __init__(self, window: typing.SupportsInt | typing.SupportsIndex, lag: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
@@ -278,7 +305,7 @@ class BacktestRunner:
         """
     def end_session(self) -> typing.Any:
         """
-        Close the session (strategy on_stop) and return its stats dict.
+        Close the session (strategy on_stop) and return its stats dict, with the numbers run_tape has for the same trades. An open position is valued at the last session_trade of its symbol; session_book_snapshot does not move that price.
         """
     def equity_curve(self) -> typing.Any:
         """
@@ -573,6 +600,24 @@ class CHOP:
     @property
     def value(self) -> float | None:
         ...
+class CMO:
+    def __init__(self, period: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def compute(self, input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> numpy.typing.NDArray[numpy.float64]:
+        ...
+    def reset(self) -> None:
+        ...
+    def update(self, value: typing.SupportsFloat | typing.SupportsIndex) -> float | None:
+        ...
+    @property
+    def count(self) -> int:
+        ...
+    @property
+    def ready(self) -> bool:
+        ...
+    @property
+    def value(self) -> float | None:
+        ...
 class CompositeBookMatrix:
     """
     Cross-exchange composite order book. Tracks best bid/ask across up to 4 exchanges per symbol.
@@ -800,6 +845,33 @@ class DeltaBookReplayer:
     def reset(self, symbol_id: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     def reset_all(self) -> None:
+        ...
+class Donchian:
+    def __init__(self, period: typing.SupportsInt | typing.SupportsIndex = 20) -> None:
+        ...
+    def compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict:
+        ...
+    def reset(self) -> None:
+        ...
+    def update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex) -> float | None:
+        ...
+    @property
+    def count(self) -> int:
+        ...
+    @property
+    def lower(self) -> float | None:
+        ...
+    @property
+    def middle(self) -> float | None:
+        ...
+    @property
+    def ready(self) -> bool:
+        ...
+    @property
+    def upper(self) -> float | None:
+        ...
+    @property
+    def value(self) -> float | None:
         ...
 class EMA:
     def __init__(self, period: typing.SupportsInt | typing.SupportsIndex) -> None:
@@ -1279,6 +1351,36 @@ class History:
     @property
     def full(self) -> bool:
         ...
+class Ichimoku:
+    def __init__(self, tenkan_period: typing.SupportsInt | typing.SupportsIndex = 9, kijun_period: typing.SupportsInt | typing.SupportsIndex = 26, senkou_b_period: typing.SupportsInt | typing.SupportsIndex = 52) -> None:
+        ...
+    def compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict:
+        ...
+    def reset(self) -> None:
+        ...
+    def update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex) -> float | None:
+        ...
+    @property
+    def count(self) -> int:
+        ...
+    @property
+    def kijun(self) -> float | None:
+        ...
+    @property
+    def ready(self) -> bool:
+        ...
+    @property
+    def span_a(self) -> float | None:
+        ...
+    @property
+    def span_b(self) -> float | None:
+        ...
+    @property
+    def tenkan(self) -> float | None:
+        ...
+    @property
+    def value(self) -> float | None:
+        ...
 class IndicatorGraph:
     def __init__(self) -> None:
         ...
@@ -1330,6 +1432,33 @@ class KAMA:
         ...
     @property
     def ready(self) -> bool:
+        ...
+    @property
+    def value(self) -> float | None:
+        ...
+class Keltner:
+    def __init__(self, period: typing.SupportsInt | typing.SupportsIndex = 20, atr_period: typing.SupportsInt | typing.SupportsIndex = 10, multiplier: typing.SupportsFloat | typing.SupportsIndex = 2.0) -> None:
+        ...
+    def compute(self, high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> dict:
+        ...
+    def reset(self) -> None:
+        ...
+    def update(self, high: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, close: typing.SupportsFloat | typing.SupportsIndex) -> float | None:
+        ...
+    @property
+    def count(self) -> int:
+        ...
+    @property
+    def lower(self) -> float | None:
+        ...
+    @property
+    def middle(self) -> float | None:
+        ...
+    @property
+    def ready(self) -> bool:
+        ...
+    @property
+    def upper(self) -> float | None:
         ...
     @property
     def value(self) -> float | None:
@@ -1583,7 +1712,9 @@ class LiquidationEngine:
         Attach a SimulatedExecutor so liquidation orders route through it as market orders. A position has one at a time; what it traded is booked by the next on_mark of the symbol. Pass None to detach.
         """
     def set_insurance_fund_capital(self, capital: typing.SupportsFloat | typing.SupportsIndex) -> None:
-        ...
+        """
+        What the fund can pay. An infinite capital is a fund without a limit; a NaN raises ValueError and leaves the capital as it was.
+        """
     def set_liquidation_slippage_bps(self, bps: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     def set_mark_impact_model(self, model: typing.Any, weight: typing.SupportsFloat | typing.SupportsIndex = 0.3) -> None:
@@ -2799,6 +2930,10 @@ class Runner:
         """
     def attach_trace_recorder(self, recorder: typing.Any) -> None:
         ...
+    def correct_position(self, strategy: Strategy, symbol: typing.Any, position: typing.SupportsFloat | typing.SupportsIndex, avg_entry_price: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        Replace what `strategy` holds in `symbol` with the position of the account, after a time in which fills were not reported to this runner. `position` is signed (negative for a short) and `avg_entry_price` its average entry; with 0.0, a position of the same side keeps the entry it had. The realized PnL stays as it is and no callback runs. ValueError for a strategy that is not attached to this runner and for a position or an entry price that is not a finite number.
+        """
     def drain(self) -> None:
         """
         Return once every strategy has been handed everything published so far (trades, books, bars, order events, the market data kept during a replace_strategy) and whatever those callbacks published in turn. A synchronous runner has nothing queued but what a replace_strategy kept, and returns at once otherwise, as does a runner that is not started. Stop the feed first: while it publishes faster than the callbacks run, there is always something left to wait for. Never call it from a strategy callback.
@@ -3218,7 +3353,7 @@ class SimulatedExecutor:
         ...
     def submit_bracket(self, bracket_id: typing.SupportsInt | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex, entry_side: str, entry_type: str, entry_price: typing.SupportsFloat | typing.SupportsIndex, quantity: typing.SupportsFloat | typing.SupportsIndex, tp_side: str, tp_type: str, tp_price: typing.SupportsFloat | typing.SupportsIndex, stop_side: str, stop_type: str, stop_trigger_price: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """
-        Submit a native bracket order (entry + take-profit + stop). The simulator manages the state machine: what one exit trades comes off the other, and the one that closes the position cancels the other; cancelling cancels every live leg.
+        Submit a native bracket order (entry + take-profit + stop). The simulator manages the state machine: what one exit trades comes off the other, and the one that closes the position cancels the other; cancelling cancels every live leg. Each leg has one price: the limit of a limit or iceberg leg, the trigger of a stop_market / tp_market leg, and both for a stop_limit / tp_limit leg. entry_type: any order type but trailing_stop. tp_type: limit|iceberg|tp_market|tp_limit. stop_type: stop_market|stop_limit. Anything else raises ValueError.
         """
     def submit_iceberg(self, order_id: typing.SupportsInt | typing.SupportsIndex, side: str, price: typing.SupportsFloat | typing.SupportsIndex, total_quantity: typing.SupportsFloat | typing.SupportsIndex, visible_quantity: typing.SupportsFloat | typing.SupportsIndex, symbol: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
         """
@@ -4211,6 +4346,8 @@ def aggregate_volume_bars(timestamps: typing.Annotated[numpy.typing.ArrayLike, n
     """
     Aggregate trades into volume bars
     """
+def aroon(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> dict:
+    ...
 def atr(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]:
     ...
 def autocorrelation(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], window: typing.SupportsInt | typing.SupportsIndex, lag: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]:
@@ -4255,6 +4392,8 @@ def cci(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typi
     ...
 def chop(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex = 14) -> numpy.typing.NDArray[numpy.float64]:
     ...
+def cmo(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]:
+    ...
 def correlation(x: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], y: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> float:
     """
     Pearson correlation coefficient
@@ -4278,6 +4417,8 @@ def deflated_sharpe(returns: typing.Annotated[numpy.typing.ArrayLike, numpy.floa
     Deflated Sharpe ratio. `returns` is the selected strategy's per-period return series; `trial_sharpes` holds the per-period Sharpe ratio of every trial the selection ran over (None or fewer than two means no selection, so the expected maximum is 0 and dsr is the probabilistic Sharpe ratio against zero). Returns sharpe, skewness, kurtosis (3 for normal returns), expected_max_sharpe and dsr, the probability that the true Sharpe ratio exceeds the expected maximum of that many unskilled trials. NaN with fewer than two periods or a zero return variance.
     """
 def dema(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]:
+    ...
+def donchian(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex = 20) -> dict:
     ...
 def ema(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]:
     ...
@@ -4311,6 +4452,8 @@ def hurst_dfa(returns: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], 
     """
 def i256_roundtrip(value: int) -> int:
     ...
+def ichimoku(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], tenkan_period: typing.SupportsInt | typing.SupportsIndex = 9, kijun_period: typing.SupportsInt | typing.SupportsIndex = 26, senkou_b_period: typing.SupportsInt | typing.SupportsIndex = 52) -> dict:
+    ...
 def implied_percentile_in_cone(realized_samples: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], implied_vol: typing.SupportsFloat | typing.SupportsIndex) -> float:
     """
     Fraction of realized-vol samples at or below implied_vol (0..1). High = options rich vs realized history; low = cheap. NaN on empty samples.
@@ -4324,6 +4467,8 @@ def inspect(data_dir: str) -> dict:
     Inspect a data directory and return summary statistics
     """
 def kama(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex = 10) -> numpy.typing.NDArray[numpy.float64]:
+    ...
+def keltner(high: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], low: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], close: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex = 20, atr_period: typing.SupportsInt | typing.SupportsIndex = 10, multiplier: typing.SupportsFloat | typing.SupportsIndex = 2.0) -> dict:
     ...
 def kurtosis(input: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], period: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float64]:
     ...

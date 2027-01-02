@@ -106,14 +106,14 @@ class OrderTotals
     OrderId taker{};
     Quantity qty{};
   };
-  // A report of what is left of an order that has holds open. Quantity that
-  // comes back from a refused hold is reported ahead of the refusal, so only
-  // the next event says whether that hold is still to be counted.
+  // The cancel of an order that has holds open, which states what is left
+  // without them. Quantity that comes back from a refused hold is reported ahead
+  // of the refusal, so only the next event says whether that hold is still to be
+  // counted.
   struct Unsettled
   {
     OrderId id{};
     Quantity leaves{};
-    bool canceled{false};
   };
 
   template <class T>
@@ -128,11 +128,7 @@ class OrderTotals
     {
       fail(x.id, "OrderAccepted after OrderCanceled");
     }
-    unsettled_.push_back({x.id, x.leavesQty, false});
-    if (orders_[x.id].held.isZero())
-    {
-      settleAll();
-    }
+    remaining(x.id, x.leavesQty, Quantity{}, "OrderAccepted");
   }
 
   void read(const OrderTriggered& x)
@@ -197,7 +193,7 @@ class OrderTotals
   {
     total(x.id, x.cumQty, "OrderCanceled");
     orders_[x.id].canceled = true;
-    unsettled_.push_back({x.id, x.leavesQty, true});
+    unsettled_.push_back({x.id, x.leavesQty});
     if (orders_[x.id].held.isZero())
     {
       settleAll();
@@ -260,14 +256,11 @@ class OrderTotals
     for (const Unsettled& u : std::exchange(unsettled_, {}))
     {
       Order& o = orders_[u.id];
-      remaining(u.id, u.leaves, o.held, u.canceled ? "OrderCanceled" : "OrderAccepted");
-      if (u.canceled)
+      remaining(u.id, u.leaves, o.held, "OrderCanceled");
+      o.size = o.traded + o.held;  // a hold outlives the cancel of the rest of its order
+      if (o.held.isZero())
       {
-        o.size = o.traded + o.held;  // a hold outlives the cancel of the rest of its order
-        if (o.held.isZero())
-        {
-          close(u.id, "OrderCanceled");
-        }
+        close(u.id, "OrderCanceled");
       }
     }
   }

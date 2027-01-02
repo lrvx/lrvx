@@ -35,6 +35,10 @@ class StpState
   // is how a re-entering order keeps the control it was admitted with.
   STPMode modeOf(OrderId id) const
   {
+    if (modes_.empty())
+    {
+      return STPMode::None;
+    }
     auto it = modes_.find(id);
     return it == modes_.end() ? STPMode::None : it->second;
   }
@@ -50,11 +54,17 @@ class StpState
     }
     else
     {
-      modes_.erase(id);  // an id can be reused after the previous order left
+      forget(id);  // an id can be reused after the previous order left
     }
   }
 
-  void forget(OrderId id) { modes_.erase(id); }
+  void forget(OrderId id)
+  {
+    if (!modes_.empty())
+    {
+      modes_.erase(id);
+    }
+  }
 
   // Recovery: a RestoreOrderStp record. None is not stored, so a snapshot that
   // carries one leaves the table as it was.

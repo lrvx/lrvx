@@ -59,6 +59,7 @@ METRICS = "venue/include/lrvx-venue/metrics.h"
 CONTRACT = "test_venue_ladder_book_contract"
 INDEX = "test_venue_ladder_book_index"
 REASONS = "test_venue_reject_reasons"  # pre-existing, not part of this task
+LAST_LOOK = "test_venue_engine_last_look"  # a book refuses there on request
 BOTH = [CONTRACT, INDEX]
 
 
@@ -367,13 +368,17 @@ MUTATIONS: list[Mutation] = [
       }
       else
       {
-        trackResting(agg->id, agg->accountId, agg->stp);
-        sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price, out.leaves, true, Quantity{},
+        trackResting(agg->id, agg->accountId, agg->stp, agg->session);
+        releaseAboveRestingPrice(agg->id);
+        sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price,
+                            out.leaves + lastLook_.heldQtyFor(agg->id), true, rro.leaves,
                             agg->accountId, agg->clientOrderId, out.filled});
       }""",
         new="""      (void)restOnBook(agg->side, rro);
-      trackResting(agg->id, agg->accountId, agg->stp);
-      sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price, out.leaves, true, Quantity{},
+      trackResting(agg->id, agg->accountId, agg->stp, agg->session);
+      releaseAboveRestingPrice(agg->id);
+      sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price,
+                          out.leaves + lastLook_.heldQtyFor(agg->id), true, rro.leaves,
                           agg->accountId, agg->clientOrderId, out.filled});""",
     ),
     Mutation(
@@ -396,37 +401,16 @@ MUTATIONS: list[Mutation] = [
         new="    (void)restOnBook(re.side, ro);",
     ),
     Mutation(
-        name="peg-putback-ignores-the-refusal",
-        why="a peg whose price did not move is put back without checking, and is silently lost "
-            "if the book refuses",
-        file=PEGS,
-        old="""      if (restOnBook(ro->side, *ro) != RejectReason::None)
-      {
-        releaseReservation(id);
-        forgetOrder(id);
-        pegs_.erase(id);
-        sink_(OrderCanceled{id, cfg_.id, CancelReason::BookRefused, ro->accountId,
-                            ro->clientOrderId, ro->leaves + ro->hidden, ro->cumQty});
-      }
-      continue;""",
-        new="""      (void)restOnBook(ro->side, *ro);
-      continue;""",
-    ),
-    Mutation(
         name="peg-reprice-ignores-the-refusal",
         why="a peg target computed from a touch that ran past the band is a price with no "
             "level; the reprice reports OrderModified for an order the book dropped",
         file=PEGS,
-        old="""    if (restOnBook(nr.side, nr) != RejectReason::None)
-    {
-      releaseReservation(id);
-      forgetOrder(id);
-      pegs_.erase(id);
-      sink_(OrderCanceled{id, cfg_.id, CancelReason::BookRefused, nr.accountId, nr.clientOrderId,
-                          nr.leaves + nr.hidden, nr.cumQty});
-      continue;
-    }""",
-        new="    (void)restOnBook(nr.side, nr);",
+        old="""  if (restOnBook(o.side, o) != RejectReason::None)
+  {
+    dropPeg(o, CancelReason::BookRefused);
+    return;
+  }""",
+        new="  (void)restOnBook(o.side, o);",
     ),
     Mutation(
         name="last-look-maker-restore-ignores-the-refusal",
@@ -435,12 +419,12 @@ MUTATIONS: list[Mutation] = [
         file=LASTLOOK,
         old="""      if (!host.reinsertTail(ro->side, *ro))
       {
-        host.releaseHeldLeg(h.maker, h.qty);
-        host.publish(OrderCanceled{h.maker, symbol, CancelReason::BookRefused, h.makerAccount,
-                                   ro->clientOrderId, ro->leaves, h.makerCumQtyAtHold});
+        cancelRefused(host, h.maker, symbol, h.makerAccount, ro->clientOrderId,
+                      ro->leaves + ro->hidden, h.makerCumQtyAtHold);
         return;
       }""",
         new="      (void)host.reinsertTail(ro->side, *ro);",
+        targets=[LAST_LOOK],
     ),
     Mutation(
         name="last-look-taker-restore-ignores-the-refusal",
@@ -452,10 +436,8 @@ MUTATIONS: list[Mutation] = [
           // Nothing of this taker rests, so there is no accept to send: it
           // ends the way its TIF would have ended it, with its held buying
           // power released.
-          host.releaseHeldLeg(h.taker, h.qty);
-          endTaker(h.taker);
-          host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
-                                     h.takerClientOrderId, h.qty, h.takerCumQtyAtHold});
+          cancelRefused(host, h.taker, symbol, h.takerAccount, h.takerClientOrderId, h.qty,
+                        h.takerCumQtyAtHold);
           return;
         }""",
         new="        (void)host.reinsertTail(h.takerSide, rebuilt);",
@@ -493,9 +475,8 @@ MUTATIONS: list[Mutation] = [
         // the book and its node with it: the pool can have filled up while the
         // hold was open. Nothing to modify, so the owner is told the order is
         // gone.
-        host.releaseHeldLeg(h.maker, h.qty);
-        host.publish(OrderCanceled{h.maker, symbol, CancelReason::BookRefused, h.makerAccount,
-                                   h.makerClientOrderId, h.qty, h.makerCumQtyAtHold});
+        cancelRefused(host, h.maker, symbol, h.makerAccount, h.makerClientOrderId, h.qty,
+                      h.makerCumQtyAtHold);
         return;
       }""",
         new="      (void)host.reinsertTail(makerSide, rebuilt);",
@@ -507,13 +488,12 @@ MUTATIONS: list[Mutation] = [
         file=LASTLOOK,
         old="""        if (!host.reinsertTail(ro->side, *ro))
         {
-          host.releaseHeldLeg(h.taker, h.qty);
-          endTaker(h.taker);
-          host.publish(OrderCanceled{h.taker, symbol, CancelReason::BookRefused, h.takerAccount,
-                                     ro->clientOrderId, ro->leaves, h.takerCumQtyAtHold});
+          cancelRefused(host, h.taker, symbol, h.takerAccount, ro->clientOrderId,
+                        ro->leaves + ro->hidden, h.takerCumQtyAtHold);
           return;
         }""",
         new="        (void)host.reinsertTail(ro->side, *ro);",
+        targets=[LAST_LOOK],
     ),
     Mutation(
         name="amend-asks-neither-gate",

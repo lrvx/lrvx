@@ -66,9 +66,13 @@ inline void bindOrderGroup(py::module_& m)
       .def("parent_signal_id", &lrvx::OrderGroup::parentSignalId)
       .def("policy", &lrvx::OrderGroup::policy)
       .def("add_market_leg", [](PyOrderGroup& g, uint32_t symbol, uint8_t side, double qty)
-           { return g.addMarketLeg(symbol, side, lrvx::Quantity::fromDouble(qty)); }, py::arg("symbol"), py::arg("side"), py::arg("qty"))
+           {
+             requireFinite("add_market_leg", {{"qty", qty}});
+             return g.addMarketLeg(symbol, side, lrvx::Quantity::fromDouble(qty)); }, py::arg("symbol"), py::arg("side"), py::arg("qty"))
       .def("add_limit_leg", [](PyOrderGroup& g, uint32_t symbol, uint8_t side, double price, double qty)
-           { return g.addLimitLeg(symbol, side, lrvx::Price::fromDouble(price),
+           {
+             requireFinite("add_limit_leg", {{"price", price}, {"qty", qty}});
+             return g.addLimitLeg(symbol, side, lrvx::Price::fromDouble(price),
                                   lrvx::Quantity::fromDouble(qty)); }, py::arg("symbol"), py::arg("side"), py::arg("price"), py::arg("qty"))
       .def("leg_count", &lrvx::OrderGroup::legCount)
       .def("leg_state", [](const PyOrderGroup& g, size_t idx)
@@ -79,7 +83,9 @@ inline void bindOrderGroup(py::module_& m)
            { return g.leg(idx).orderId; }, py::arg("leg_index"))
       .def("record_submit", &lrvx::OrderGroup::recordSubmit, py::arg("leg_index"), py::arg("order_id"))
       .def("record_fill", [](PyOrderGroup& g, size_t idx, double cumulative_qty)
-           { g.recordFill(idx, lrvx::Quantity::fromDouble(cumulative_qty)); }, py::arg("leg_index"), py::arg("cumulative_qty"))
+           {
+             requireFinite("record_fill", {{"cumulative_qty", cumulative_qty}});
+             g.recordFill(idx, lrvx::Quantity::fromDouble(cumulative_qty)); }, py::arg("leg_index"), py::arg("cumulative_qty"))
       .def("record_cancel", &lrvx::OrderGroup::recordCancel, py::arg("leg_index"))
       .def("record_failure", &lrvx::OrderGroup::recordFailure, py::arg("leg_index"))
       .def("record_replace_accepted", &lrvx::OrderGroup::recordReplaceAccepted, py::arg("leg_index"), py::arg("new_order_id"))

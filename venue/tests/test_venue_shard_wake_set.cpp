@@ -430,17 +430,16 @@ TEST(VenueShardWakeSet, ASubmitInsideTheSleepWindowStillWakesTheDriver)
 // thing is due" -- and with only the net under it, "due in 5 ms" means woken
 // in 50.
 //
-// No publisher at all here: the deadline is the only thing that can end these
-// sleeps, and the wall clock is the assertion.
+// No publisher at all here and the net is ten seconds away: the deadline is the
+// only thing that can end these sleeps early.
 TEST(VenueShardWakeSet, ParkUntilWakesOnItsDeadlineWithNobodyPublishing)
 {
   WakeSet set;
+  set.setNetInterval(Driver::kFarNet);
   constexpr int kRounds = 32;
   constexpr int64_t kDeadlineMs = 5;
-  constexpr int64_t kNetMs = WakeSet::kDefaultNetInterval.count();
 
   int64_t worstMs = 0;
-  int64_t totalMs = 0;
   for (int i = 0; i < kRounds; ++i)
   {
     const auto t0 = steady_clock::now();
@@ -449,79 +448,25 @@ TEST(VenueShardWakeSet, ParkUntilWakesOnItsDeadlineWithNobodyPublishing)
                   { return false; });  // nothing is pending and nothing ever will be
     const auto took = duration_cast<milliseconds>(steady_clock::now() - t0);
     worstMs = took.count() > worstMs ? took.count() : worstMs;
-    totalMs += took.count();
     // It slept: a deadline is a ceiling on the sleep, not a way out of it.
     EXPECT_GE(took, milliseconds(kDeadlineMs - 1)) << "round " << i << " did not sleep";
+    ASSERT_LT(took, Driver::kFarNet / 2)
+        << "round " << i << " ignored the deadline and rode the net";
   }
-  const int64_t meanMs = totalMs / kRounds;
-
-  // A control series, right after, on the same machine: the same kRounds
-  // sleeping with no deadline of their own -- parkUntil(kNoDeadline, ...),
-  // which is what parkUnless() already is -- so the only bound left is the
-  // net. A shared macOS CI runner has been seen turning a 5 ms parkUntil into
-  // a 32 ms mean (worst 45 ms) while its own net sleeps average 77 ms against
-  // a nominal 50 ms -- the runner oversleeps whatever it is asked to wait for
-  // by about that much, deadline or net alike. A fixed millisecond ceiling on
-  // the deadline series cannot survive that; what the runner cannot move is
-  // the RATIO between a bounded sleep and an unbounded one measured back to
-  // back on it, and that is what this asserts instead.
-  int64_t totalNetMs = 0;
-  int64_t worstNetMs = 0;
-  for (int i = 0; i < kRounds; ++i)
-  {
-    const auto t0 = steady_clock::now();
-    set.parkUntil(WakeSet::kNoDeadline,
-                  []
-                  { return false; });
-    const auto took = duration_cast<milliseconds>(steady_clock::now() - t0);
-    totalNetMs += took.count();
-    worstNetMs = took.count() > worstNetMs ? took.count() : worstNetMs;
-  }
-  const int64_t meanNetMs = totalNetMs / kRounds;
-
-  std::printf(
-      "parkUntil(%lld ms), %d rounds: worst %lld ms, mean %lld ms (the net is %lld ms, "
-      "mean(net) %lld ms, worst(net) %lld ms)\n",
-      static_cast<long long>(kDeadlineMs), kRounds, static_cast<long long>(worstMs),
-      static_cast<long long>(meanMs), static_cast<long long>(kNetMs),
-      static_cast<long long>(meanNetMs), static_cast<long long>(worstNetMs));
-
-  // The mean against the control series' OWN mean on this same machine, not
-  // against a fixed millisecond budget. A sleep bounded by the net is bounded
-  // by it every round, deadline or no deadline -- that is exactly what the
-  // control series measures -- so a parkUntil() that silently ignored its
-  // deadline would land its mean right next to meanNetMs, same as the control
-  // series does by construction. A parkUntil() that honours its deadline
-  // lands well under it, on any machine: ~32 ms against ~77 ms (a ratio of
-  // 0.42) on the flaky macOS runner above, ~5 ms against ~50 ms (0.1) on a
-  // quiet one. 0.6 leaves wide margin on both those measurements.
-  EXPECT_LT(meanMs, meanNetMs * 6 / 10)
-      << "the deadline was ignored and the sleeps rode the net just like the control series";
-  // The worst round is no longer a mutation detector on its own -- the mean
-  // comparison above is that -- this is just a sanity bound so one wildly
-  // descheduled round does not pass silently while wrecking the printed
-  // numbers. Held against the control series' own WORST round, not its mean:
-  // a single round in either series can be descheduled for far longer than
-  // that series' average on a genuinely contended runner (another job's
-  // build, a neighbour's noisy container), and comparing worst-to-mean
-  // let exactly that kind of round in the deadline series fail against a
-  // mean that a symmetric bad round in the net series would not have moved
-  // as much. Worst-to-worst is the like-for-like comparison, still measured
-  // back to back on the same machine, with the same flat +10ms floor for a
-  // quiet machine where both series round to single-digit milliseconds.
-  EXPECT_LT(worstMs, worstNetMs + 10)
-      << "a round waited far longer than the control series' own worst round";
+  std::printf("parkUntil(%lld ms), %d rounds: worst %lld ms\n",
+              static_cast<long long>(kDeadlineMs), kRounds, static_cast<long long>(worstMs));
 }
 
 // A deadline already in the past is "look once and come straight back".
 TEST(VenueShardWakeSet, ParkUntilWithAPastDeadlineReturnsAtOnce)
 {
   WakeSet set;
+  set.setNetInterval(Driver::kFarNet);
   const auto t0 = steady_clock::now();
   set.parkUntil(monoNs() - 1'000'000'000,
                 []
                 { return false; });
-  EXPECT_LT(duration_cast<milliseconds>(steady_clock::now() - t0), milliseconds(20));
+  EXPECT_LT(steady_clock::now() - t0, Driver::kFarNet / 2);
 }
 
 // A submit still wins when it is the earlier of the two: the deadline is a
@@ -577,13 +522,12 @@ TEST(VenueShardWakeSet, TheCadenceExpiresAHoldWithNobodySubmitting)
   // From here nothing is submitted from outside: the expiry has to come from
   // the driver waking on its own cadence.
   const auto t0 = steady_clock::now();
-  const bool expired = spinPast(driver.sink(0).rejects, 0, milliseconds(500));
+  const bool expired = spinPast(driver.sink(0).rejects, 0, duration_cast<milliseconds>(Driver::kFarNet) / 2);
   const auto took = duration_cast<milliseconds>(steady_clock::now() - t0);
 
   std::printf("a hold expired by the driver's own 2 ms cadence after %lld ms\n",
               static_cast<long long>(took.count()));
   EXPECT_TRUE(expired) << "nothing expired the hold: the driver never woke on its cadence";
-  EXPECT_LT(took, milliseconds(40)) << "the expiry arrived on the net, not on the cadence";
   driver.shutdown();
 }
 

@@ -116,14 +116,29 @@ void MatchingEngine<Book>::decrementForStp(OrderId id, Quantity by)
                       trimmedTo < before.leaves ? trimmedTo : before.leaves});
 }
 
-// Every path that puts an order on the book comes through here, and the STP
-// mode is a required argument on purpose: a new rest path cannot compile
-// without saying what self-trade prevention the order carries.
 template <class Book>
-void MatchingEngine<Book>::trackResting(OrderId id, uint64_t account, STPMode stp)
+uint32_t MatchingEngine<Book>::sessionOf(OrderId id) const
+{
+  return sessions_.of(id);
+}
+
+template <class Book>
+bool MatchingEngine<Book>::hasSessionOrders() const noexcept
+{
+  return !sessions_.empty();
+}
+
+// Every path that puts an order on the book comes through here, and the STP
+// mode and the session are required arguments on purpose: a new rest path
+// cannot compile without saying what self-trade prevention the order carries
+// and which connection it goes with.
+template <class Book>
+void MatchingEngine<Book>::trackResting(OrderId id, uint64_t account, STPMode stp,
+                                        uint32_t session)
 {
   pub_.trackResting(id, account);
   stp_.track(id, stp);
+  sessions_.tie(id, session);
 }
 
 template <class Book>
@@ -133,24 +148,32 @@ void MatchingEngine<Book>::forgetOrder(OrderId id)
   // all; the STP mode and the rest of the per-order state are the engine's.
   if (pub_.forget(id))
   {
-    dropRecords(id);
+    // An order can end while last look holds a part of it. An accept of that
+    // part is still a trade of the order and decides its OCO group, so
+    // cleanupOrderIfDone() drops the records with the last hold.
+    if (!hasHoldsFor(id))
+    {
+      dropRecords(id);
+    }
   }
   else
   {
-    // A taker that last look holds whole is not tracked after a restore, and
-    // it can have been renamed.
-    forgetName(id);
+    // Not tracked, but a held part of the order can have kept its name and its
+    // session: from when it was tracked, or because it was held whole on entry.
+    forgetNameAndSession(id);
   }
 }
 
 // While a part of the order is held its owner can still call that part off, by
-// the name the order goes by. cleanupOrderIfDone() comes back for the name.
+// the name the order goes by, and the end of its connection still has to.
+// cleanupOrderIfDone() comes back for both.
 template <class Book>
-void MatchingEngine<Book>::forgetName(OrderId id)
+void MatchingEngine<Book>::forgetNameAndSession(OrderId id)
 {
-  if (names_.renamed(id) && !hasHoldsFor(id))
+  if ((names_.renamed(id) || sessions_.of(id) != 0) && !hasHoldsFor(id))
   {
     names_.forget(id);
+    sessions_.forget(id);
   }
 }
 
@@ -166,7 +189,7 @@ void MatchingEngine<Book>::dropRecords(OrderId id)
   pegs_.erase(id);
   stp_.forget(id);
   auctionMarket_.erase(id);
-  forgetName(id);
+  forgetNameAndSession(id);
 }
 
 // Free the reservation covering the quantity an order just lost. Any path
@@ -239,7 +262,38 @@ void MatchingEngine<Book>::onMassCancel(const MassCancel& mc)
   {
     return;
   }
+  if (mc.session != 0)
+  {
+    cancelSession(mc.session);
+    return;
+  }
   cancelAllForAccount(mc.accountId);
+}
+
+// The venue calls this for a connection that is gone. Nobody is left to ask
+// again, so neither the state of the instrument nor what the accounts are
+// allowed to send is looked at.
+template <class Book>
+void MatchingEngine<Book>::cancelSession(uint32_t session)
+{
+  // The holds first, all of them, as cancelAllForAccount does: a refused hold
+  // puts back what the pass below has to cancel.
+  lastLook_.rejectForOrders(lastLookHost_, [&](OrderId id)
+                            { return sessions_.belongs(id, session); });
+  for (OrderId id : sessions_.ordersOf(session))
+  {
+    if (auto ro = book_.cancel(id))
+    {
+      releaseReservation(id);
+      forgetOrder(id);
+      pub_.publishCanceled(id, CancelReason::UserRequested, ro->accountId, ro->clientOrderId,
+                           ro->leaves + ro->hidden, ro->cumQty);
+    }
+    else
+    {
+      cancelPendingStop(id, CancelReason::UserRequested);
+    }
+  }
 }
 
 }  // namespace lrvx::venue

@@ -20,6 +20,7 @@
 
 #include "lrvx-venue/decimal_wire.h"
 #include "lrvx-venue/messages.h"
+#include "lrvx-venue/symbol_scales.h"
 
 #include <cstdint>
 #include <optional>
@@ -37,15 +38,16 @@ class RestJson
   // ---- inbound: JSON body -> InboundCommand ----
   // Schema: {"action":"new|cancel|modify", ...fields}. See decode(sv, err)
   // for the strict field rules; this overload discards the error reason.
-  static std::optional<InboundCommand> decode(std::string_view json)
+  // Prices and quantities are read at the scale of the instrument in "symbol".
+  static std::optional<InboundCommand> decode(const SymbolScales& scales, std::string_view json)
   {
     const char* err = nullptr;
-    return decode(json, err);
+    return decode(scales, json, err);
   }
 
-  static std::optional<InboundCommand> decode(std::string_view json, const char*& err)
+  static std::optional<InboundCommand> decode(const SymbolScales& scales, std::string_view json,
+                                              const char*& err)
   {
-    static_assert(Price::Scale == Quantity::Scale, "shared fixed-point scale");
     err = nullptr;
 
     static thread_local simdjson::ondemand::parser parser;
@@ -95,23 +97,29 @@ class RestJson
       }
     }
 
+    if (!readDecimals(scales, f))
+    {
+      err = "bad decimal";
+      return std::nullopt;
+    }
     return assemble(f, err);
   }
 
   // ---- outbound: OutboundEvent -> JSON ----
-  static std::string encode(const OutboundEvent& ev)
+  static std::string encode(const SymbolScales& scales, const OutboundEvent& ev)
   {
     std::string out;
     out.reserve(160);
-    encode(ev, out);
+    encode(scales, ev, out);
     return out;
   }
 
-  static void encode(const OutboundEvent& ev, std::string& out)
+  static void encode(const SymbolScales& scales, const OutboundEvent& ev, std::string& out)
   {
     Writer w{out};
     if (const auto* a = std::get_if<OrderAccepted>(&ev))
     {
+      const SymbolScale scale = scales.of(a->symbol);
       w.str("type", "accepted");
       w.u64("id", a->id);
       // The submitter's own identifier, written only when there was one: a
@@ -121,29 +129,31 @@ class RestJson
         w.u64("clOrdId", a->clientOrderId);
       }
       w.str("side", a->side == Side::SELL ? "sell" : "buy");
-      w.fixed("price", a->price.raw());
-      w.fixed("leaves", a->leavesQty.raw());
+      w.fixed("price", a->price.raw(), scale.price);
+      w.fixed("leaves", a->leavesQty.raw(), scale.qty);
       w.boolean("onBook", a->restingOnBook);
     }
     else if (const auto* t = std::get_if<Trade>(&ev))
     {
+      const SymbolScale scale = scales.of(t->symbol);
       w.str("type", "trade");
       w.u64("tradeId", t->tradeId);
-      w.fixed("price", t->price.raw());
-      w.fixed("qty", t->quantity.raw());
+      w.fixed("price", t->price.raw(), scale.price);
+      w.fixed("qty", t->quantity.raw(), scale.qty);
       w.u64("maker", t->makerId);
       w.u64("taker", t->takerId);
     }
     else if (const auto* x = std::get_if<OrderExecuted>(&ev))
     {
+      const SymbolScale scale = scales.of(x->symbol);
       w.str("type", "executed");
       w.u64("id", x->id);
       if (x->clientOrderId != 0)
       {
         w.u64("clOrdId", x->clientOrderId);
       }
-      w.fixed("lastQty", x->lastQty.raw());
-      w.fixed("leaves", x->leavesQty.raw());
+      w.fixed("lastQty", x->lastQty.raw(), scale.qty);
+      w.fixed("leaves", x->leavesQty.raw(), scale.qty);
       w.boolean("complete", x->complete);
     }
     else if (const auto* c = std::get_if<OrderCanceled>(&ev))
@@ -174,60 +184,66 @@ class RestJson
     }
     else if (const auto* m = std::get_if<OrderModified>(&ev))
     {
+      const SymbolScale scale = scales.of(m->symbol);
       w.str("type", "modified");
       w.u64("id", m->id);
       if (m->clientOrderId != 0)
       {
         w.u64("clOrdId", m->clientOrderId);
       }
-      w.fixed("price", m->price.raw());
-      w.fixed("leaves", m->leavesQty.raw());
+      w.fixed("price", m->price.raw(), scale.price);
+      w.fixed("leaves", m->leavesQty.raw(), scale.qty);
     }
     else if (const auto* g = std::get_if<OrderTriggered>(&ev))
     {
+      const SymbolScale scale = scales.of(g->symbol);
       w.str("type", "triggered");
       w.u64("id", g->id);
-      w.fixed("refPrice", g->refPrice.raw());
+      w.fixed("refPrice", g->refPrice.raw(), scale.price);
     }
     else if (const auto* fh = std::get_if<FillHeld>(&ev))
     {
+      const SymbolScale scale = scales.of(fh->symbol);
       // Last look: heldId is the handle the maker answers with; the taker sees
       // which fill is in limbo, at what price and size.
       w.str("type", "fillHeld");
       w.u64("heldId", fh->heldId);
       w.u64("maker", fh->makerId);
       w.u64("taker", fh->takerId);
-      w.fixed("price", fh->price.raw());
-      w.fixed("qty", fh->qty.raw());
+      w.fixed("price", fh->price.raw(), scale.price);
+      w.fixed("qty", fh->qty.raw(), scale.qty);
     }
     else if (const auto* fr = std::get_if<FillRejected>(&ev))
     {
+      const SymbolScale scale = scales.of(fr->symbol);
       w.str("type", "fillRejected");
       w.u64("heldId", fr->heldId);
       w.u64("maker", fr->makerId);
       w.u64("taker", fr->takerId);
-      w.fixed("price", fr->price.raw());
-      w.fixed("qty", fr->qty.raw());
+      w.fixed("price", fr->price.raw(), scale.price);
+      w.fixed("qty", fr->qty.raw(), scale.qty);
     }
     else if (const auto* bu = std::get_if<BalanceUpdate>(&ev))
     {
+      const int64_t scale = scales.ofAsset(bu->asset);
       w.str("type", "balance");
       w.u64("account", bu->account);
       w.u64("asset", bu->asset);
-      w.fixed("available", bu->availableRaw);
-      w.fixed("reserved", bu->reservedRaw);
+      w.fixed("available", bu->availableRaw, scale);
+      w.fixed("reserved", bu->reservedRaw, scale);
       w.str("reason", bu->reason == BalanceReason::Deposit    ? "deposit"
                       : bu->reason == BalanceReason::Withdraw ? "withdraw"
                                                               : "withdrawRejected");
     }
     else if (const auto* pa = std::get_if<PositionAdjusted>(&ev))
     {
+      const SymbolScale scale = scales.of(pa->symbol);
       w.str("type", "positionAdjusted");
       w.u64("account", pa->account);
       w.u64("symbol", pa->symbol);
-      w.fixed("qtyDelta", pa->qtyDeltaRaw);
-      w.fixed("qtyAfter", pa->qtyAfterRaw);
-      w.fixed("entryAfter", pa->entryAfterRaw);
+      w.fixed("qtyDelta", pa->qtyDeltaRaw, scale.qty);
+      w.fixed("qtyAfter", pa->qtyAfterRaw, scale.qty);
+      w.fixed("entryAfter", pa->entryAfterRaw, scale.price);
       w.str("reason", adjustReasonName(pa->reason));
       w.str("note", noteText(pa->note).c_str());
     }
@@ -322,6 +338,9 @@ class RestJson
     Tok action, side, ordType, tif, stp;
     uint64_t id{0}, clientOrderId{0}, account{0};
     uint64_t symbol{0};
+    // A decimal says nothing until the instrument is known, and a JSON object
+    // may name it last. These point into the body decode() holds.
+    std::string_view qty, price, trigger, trail, visible;
     int64_t qtyRaw{0}, priceRaw{0}, triggerRaw{0}, trailRaw{0}, visibleRaw{0};
     bool postOnly{false}, reduceOnly{false};
   };
@@ -373,9 +392,7 @@ class RestJson
     return true;
   }
 
-  // Raw JSON number token -> fixed-point raw. Strict: unsigned decimal, at
-  // most Scale precision, no exponent, no leading '+'/'-', overflow rejected.
-  static bool readFixed(simdjson::ondemand::value& v, int64_t& out, const char*& err)
+  static bool readNumber(simdjson::ondemand::value& v, std::string_view& out, const char*& err)
   {
     simdjson::ondemand::json_type t;
     if (v.type().get(t) != simdjson::SUCCESS || t != simdjson::ondemand::json_type::number)
@@ -389,12 +406,26 @@ class RestJson
     {
       tok.remove_suffix(1);
     }
-    if (!decwire::parse(tok, out))
-    {
-      err = "bad decimal";
-      return false;
-    }
+    out = tok;
     return true;
+  }
+
+  // Raw JSON number tokens -> fixed-point raws. Strict: unsigned decimal, no
+  // more digits than the instrument carries, no exponent, no leading '+'/'-',
+  // overflow rejected.
+  static bool readDecimals(const SymbolScales& scales, Fields& f)
+  {
+    // A symbol too large to be one is refused by assemble().
+    const SymbolScale scale = f.symbol <= std::numeric_limits<SymbolId>::max()
+                                  ? scales.of(static_cast<SymbolId>(f.symbol))
+                                  : SymbolScale{};
+    const auto read = [&](uint32_t bit, std::string_view tok, int64_t& out, int64_t at)
+    { return (f.seen & bit) == 0 || decwire::parse(tok, out, at); };
+    return read(kQty, f.qty, f.qtyRaw, scale.qty) &&
+           read(kPrice, f.price, f.priceRaw, scale.price) &&
+           read(kTrigger, f.trigger, f.triggerRaw, scale.price) &&
+           read(kTrailingOffset, f.trail, f.trailRaw, scale.price) &&
+           read(kVisible, f.visible, f.visibleRaw, scale.qty);
   }
 
   static bool readField(std::string_view key, simdjson::ondemand::value value, Fields& f,
@@ -418,11 +449,11 @@ class RestJson
     }
     if (key == "qty")
     {
-      return mark(f, kQty, err) && readFixed(value, f.qtyRaw, err);
+      return mark(f, kQty, err) && readNumber(value, f.qty, err);
     }
     if (key == "price")
     {
-      return mark(f, kPrice, err) && readFixed(value, f.priceRaw, err);
+      return mark(f, kPrice, err) && readNumber(value, f.price, err);
     }
     if (key == "ordType")
     {
@@ -446,15 +477,15 @@ class RestJson
     }
     if (key == "trigger")
     {
-      return mark(f, kTrigger, err) && readFixed(value, f.triggerRaw, err);
+      return mark(f, kTrigger, err) && readNumber(value, f.trigger, err);
     }
     if (key == "trailingOffset")
     {
-      return mark(f, kTrailingOffset, err) && readFixed(value, f.trailRaw, err);
+      return mark(f, kTrailingOffset, err) && readNumber(value, f.trail, err);
     }
     if (key == "visible")
     {
-      return mark(f, kVisible, err) && readFixed(value, f.visibleRaw, err);
+      return mark(f, kVisible, err) && readNumber(value, f.visible, err);
     }
     if (key == "account")
     {
@@ -699,10 +730,10 @@ class RestJson
       o.append(v ? "true" : "false");
     }
 
-    void fixed(const char* k, int64_t raw)
+    void fixed(const char* k, int64_t raw, int64_t scale)
     {
       key(k);
-      decwire::append(o, raw);
+      decwire::append(o, raw, scale);
     }
 
     void finish() { o.push_back('}'); }

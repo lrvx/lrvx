@@ -19,6 +19,18 @@
 namespace lrvx
 {
 
+/// REPLACED belongs here: onReplaced() writes it on the superseded order,
+/// which works no longer. Leaving it out kept every amended order "active" for
+/// the life of the process, so activeOrderCount() counted dead orders and
+/// pruneTerminal() could not reclaim them.
+inline constexpr bool isTerminalStatus(OrderEventStatus status) noexcept
+{
+  return status == OrderEventStatus::FILLED || status == OrderEventStatus::CANCELED ||
+         status == OrderEventStatus::REJECTED || status == OrderEventStatus::EXPIRED ||
+         status == OrderEventStatus::REPLACED ||
+         status == OrderEventStatus::REJECTED_RATE_LIMIT || status == OrderEventStatus::REVERTED;
+}
+
 struct OrderState
 {
   Order localOrder;
@@ -34,16 +46,7 @@ struct OrderState
   /// puts a new one under it.
   uint64_t generation{0};
 
-  /// REPLACED belongs here: onReplaced() writes it on the superseded order,
-  /// which works no longer. Leaving it out kept every amended order "active" for
-  /// the life of the process, so activeOrderCount() counted dead orders and
-  /// pruneTerminal() could not reclaim them.
-  bool isTerminal() const noexcept
-  {
-    return status == OrderEventStatus::FILLED || status == OrderEventStatus::CANCELED ||
-           status == OrderEventStatus::REJECTED || status == OrderEventStatus::EXPIRED ||
-           status == OrderEventStatus::REPLACED;
-  }
+  bool isTerminal() const noexcept { return isTerminalStatus(status); }
 };
 
 /// What to publish of an event that OrderTracker::onVenueEvent() was given.
@@ -63,6 +66,8 @@ struct VenueReport
   Action action{Action::Publish};
   /// The id that the order has here now; nullopt when it is not one of these.
   std::optional<OrderId> id;
+  /// The order had the id before, and another has it now.
+  bool isOfEarlierOrder{false};
   /// The event is the first sign that the venue has carried out a replace:
   /// REPLACED with these two goes out before the event.
   std::optional<std::pair<Order, Order>> replaced;

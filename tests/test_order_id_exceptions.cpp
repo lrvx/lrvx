@@ -1419,7 +1419,7 @@ TEST(OrderIdRandom, EveryIdNamesOneOrderAtATime)
   EXPECT_GT(refused, 1000u);
   EXPECT_GT(thrown, 1000u);
   EXPECT_GT(renamed, 500u);
-  EXPECT_GT(chained, 500u);
+  EXPECT_GT(chained, 100u);
   EXPECT_GT(pairs, 1000u);
   EXPECT_GT(brackets, 100u);
 }

@@ -26,7 +26,7 @@ modes per estimator instance.
 |-----------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `ignore` (default)                | Every trade deducts visible queue — the estimator's original behaviour.                                                                                                                       |
 | `trust_trade_flag`                | Caller passes `is_hidden` flag on the trade. Flagged trades do not deduct queue or feed the proportional-shrink path; instead they accumulate into `hidden_volume_seen`.            |
-| `infer_if_trade_exceeds_visible`  | When the reported trade volume exceeds the last-cached visible level total at that price, the excess is attributed to hidden flow; the visible portion deducts queue normally.    |
+| `infer_if_trade_exceeds_visible`  | When the reported trade volume exceeds what the level at that price still shows and what is left of your orders there, the part above what the level shows is attributed to hidden flow; the rest deducts queue normally.    |
 
 `hidden_volume_seen` is a cumulative diagnostic on the snapshot —
 not subtracted from queue-ahead. Use it to size your confidence in
@@ -58,17 +58,19 @@ the estimator on venues with active hidden flow.
 | Deribit options        | No                                                  |
 
 For venues without a flag, `infer_if_trade_exceeds_visible` is the
-fallback. The trade-vs-visible delta is a conservative under-
-attributor (uses the smaller of bid/ask cached visible), so it
-under-counts rather than over-counts hidden flow.
+fallback. A trade is compared with what the level still shows: its last
+known total less the trades reported since. A trade that goes on into your
+own orders there, which the total given at placement leaves out, counts as
+their fill, not as hidden flow. A total that is already used up gives nothing
+to compare with, and the trade then counts as visible.
 
 ## Notes
 
 - Hidden-attributed deductions do not penalise confidence — the
   estimator knows it was a hidden fill, not a cancellation race.
-- The estimator caches level totals via `on_order_placed` and
+- The estimator learns level totals from `on_order_placed` and
   `on_level_update`. For inference mode to work, the caller must
-  feed level-update events; without them, the cached visible total
-  stays at the placement-time value.
+  feed level-update events; without them the total is the one given at
+  placement, less the trades.
 - `hidden_volume_seen` is per-order: it accumulates only for orders
   resting at the price level the trade hit.

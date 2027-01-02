@@ -31,6 +31,7 @@ LRVX_INDICATOR(Slope,             slope,               SingleInput,  (size_t len
 LRVX_INDICATOR(Skewness,          skewness,            SingleInput,  (size_t period))
 LRVX_INDICATOR(Kurtosis,          kurtosis,            SingleInput,  (size_t period))
 LRVX_INDICATOR(ROC,               roc,                 SingleInput,  (size_t period))
+LRVX_INDICATOR(CMO,               cmo,                 SingleInput,  (size_t period))
 LRVX_INDICATOR(RollingZScore,     rolling_zscore,      SingleInput,  (size_t period))
 LRVX_INDICATOR(ShannonEntropy,    shannon_entropy,     SingleInput,  (size_t period, size_t bins))
 LRVX_INDICATOR(AutoCorrelation,   autocorrelation,     SingleInput,  (size_t window, size_t lag))
@@ -42,8 +43,12 @@ LRVX_INDICATOR(ATR,               atr,                 BarInput,     (size_t per
 LRVX_INDICATOR(CCI,               cci,                 BarInput,     (size_t period))
 LRVX_INDICATOR(CHOP,              chop,                BarInput,     (size_t period))
 LRVX_INDICATOR(Stochastic,        stochastic,          BarInput,     (size_t k_period, size_t d_period))
+LRVX_INDICATOR(Keltner,           keltner,             BarInput,     (size_t period, size_t atr_period, double multiplier))
 
 // ---- High/Low only -------------------------------------------------------
+LRVX_INDICATOR(Aroon,             aroon,               HighLowInput, (size_t period))
+LRVX_INDICATOR(Donchian,          donchian,            HighLowInput, (size_t period))
+LRVX_INDICATOR(Ichimoku,          ichimoku,            HighLowInput, (size_t tenkan_period, size_t kijun_period, size_t senkou_b_period))
 LRVX_INDICATOR(ParkinsonVol,      parkinson_vol,       HighLowInput, (size_t period))
 
 // ---- OHLC ---------------------------------------------------------------

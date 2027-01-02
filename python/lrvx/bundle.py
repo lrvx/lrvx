@@ -382,6 +382,25 @@ class _SessionTrace:
                                    else FillLiquidity.TAKER))
 
 
+@contextlib.contextmanager
+def _closing_trace(rec: Any) -> Iterator[None]:
+    """Ends the trace ``rec``, if there is one, with the run inside the block.
+
+    A run that raises closes it as well: left open, it would write its files
+    whenever it is freed, and the caller has removed their directory by then.
+    What the run raised is what comes out, even if closing fails too."""
+    try:
+        yield
+    except BaseException:
+        if rec is not None:
+            with contextlib.suppress(Exception):
+                rec.close()
+        raise
+    if rec is not None:
+        rec.set_run_ended_ns(time.time_ns())
+        rec.close()
+
+
 def _run_in_backtest_session(
     strategy_path: Path,
     tape_path: Path,
@@ -475,20 +494,18 @@ def _run_in_backtest_session(
         trade_count += 1
 
     listener = Listener()
-    with trace.noting_cancel_alls(strat_cls):
-        runner.set_strategy(_make_strategy(strat_cls, sym))
-        runner.add_execution_listener(listener)
-        runner.begin_session(trace.signal)
-        replay_tape(tape_path, on_trade=on_trade)
-        runner.end_session()
-    trace.fills(final=True)
-    if trace.error is not None:
-        raise RuntimeError(
-            f"bundle trace {lrvxrun_out}: a record could not be written: "
-            f"{type(trace.error).__name__}: {trace.error}") from trace.error
-    if rec is not None:
-        rec.set_run_ended_ns(time.time_ns())
-        rec.close()
+    with _closing_trace(rec):
+        with trace.noting_cancel_alls(strat_cls):
+            runner.set_strategy(_make_strategy(strat_cls, sym))
+            runner.add_execution_listener(listener)
+            runner.begin_session(trace.signal)
+            replay_tape(tape_path, on_trade=on_trade)
+            runner.end_session()
+        trace.fills(final=True)
+        if trace.error is not None:
+            raise RuntimeError(
+                f"bundle trace {lrvxrun_out}: a record could not be written: "
+                f"{type(trace.error).__name__}: {trace.error}") from trace.error
 
     fills = [
         {
@@ -704,13 +721,8 @@ def _run_strategy_against_tape(
             except Exception as e:
                 trace_errors.append(e)
 
-    runner = lrvx.Runner(registry, on_signal=on_signal)
-    runner.add_strategy(_make_strategy(StratCls, int(sym)))
-    runner.start()
-
     from lrvx.tape import replay_tape
 
-    tape_sym = _tape_symbol(tape_path, int(sym), symbol_name)
     delivered = [0]
     fills_traced = [0]
 
@@ -752,22 +764,24 @@ def _run_strategy_against_tape(
         trace_new_fills()
         delivered[0] += 1
 
-    replay_tape(tape_path, on_trade=on_trade)
-    n = delivered[0]
-    runner.stop()
-
-    fills = sim.fills_list()
-    total_qty = sum(float(f["quantity"]) for f in fills)
-
-    if rec is not None:
+    with _closing_trace(rec):
+        runner = lrvx.Runner(registry, on_signal=on_signal)
+        runner.add_strategy(_make_strategy(StratCls, int(sym)))
+        runner.start()
+        tape_sym = _tape_symbol(tape_path, int(sym), symbol_name)
+        replay_tape(tape_path, on_trade=on_trade)
+        runner.stop()
         if trace_errors:
             raise RuntimeError(
                 f"bundle trace {lrvxrun_out}: a signal or order event could "
                 f"not be written: {type(trace_errors[0]).__name__}: "
                 f"{trace_errors[0]}") from trace_errors[0]
         trace_new_fills()
-        rec.set_run_ended_ns(time.time_ns())
-        rec.close()
+
+    n = delivered[0]
+    fills = sim.fills_list()
+    total_qty = sum(float(f["quantity"]) for f in fills)
+
     # The JSON summary identifies a fill by (symbol, side, price,
     # quantity), as it always has; order and fill ids are compared in the
     # trace of a bundle whose manifest has lrvxrun_records_comparable.

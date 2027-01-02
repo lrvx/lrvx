@@ -269,7 +269,7 @@ void test_fix_fuzz()
     // Truncations.
     for (size_t len = 0; len <= base.size(); ++len)
     {
-      auto d = FixCodec::decode(base.substr(0, len));
+      auto d = FixCodec::decode(SymbolScales{}, base.substr(0, len));
       (void)d;
     }
     // Corruptions + random junk.
@@ -289,7 +289,7 @@ void test_fix_fuzz()
       {
         c.push_back(static_cast<char>(rng.next() & 0xFF));
       }
-      auto d = FixCodec::decode(c);
+      auto d = FixCodec::decode(SymbolScales{}, c);
       (void)d;
     }
   }
@@ -303,7 +303,7 @@ void test_fix_fuzz()
       const uint32_t c = rng.next() % 40;
       s.push_back(c == 0 ? '\x01' : static_cast<char>('0' + (c % 74)));
     }
-    auto d = FixCodec::decode(s);
+    auto d = FixCodec::decode(SymbolScales{}, s);
     (void)d;
   }
   CHECK(true);
@@ -327,7 +327,7 @@ void test_rest_fuzz()
     const std::string base(seed);
     for (size_t len = 0; len <= base.size(); ++len)
     {
-      auto d = RestJson::decode(base.substr(0, len));
+      auto d = RestJson::decode(SymbolScales{}, base.substr(0, len));
       (void)d;
     }
     for (int i = 0; i < 100000; ++i)
@@ -341,7 +341,7 @@ void test_rest_fuzz()
           c[rng.next() % c.size()] ^= static_cast<char>(rng.next() & 0x7F);
         }
       }
-      auto d = RestJson::decode(c);
+      auto d = RestJson::decode(SymbolScales{}, c);
       (void)d;
     }
   }
@@ -355,7 +355,7 @@ void test_rest_fuzz()
     {
       s.push_back(alphabet[rng.next() % 27]);
     }
-    auto d = RestJson::decode(s);
+    auto d = RestJson::decode(SymbolScales{}, s);
     (void)d;
   }
   CHECK(true);

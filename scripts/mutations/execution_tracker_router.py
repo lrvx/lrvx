@@ -100,20 +100,14 @@ MUTATIONS: list[Mutation] = [
 
     Mutation(
         name="rate-limiter-refill-zero-guard-removed",
-        why="drops the early return in refill() for refillRate == 0; nsPerToken()'s own "
-            "ns>0?ns:1 fallback keeps this from dividing by zero, so instead of crashing "
+        why="lets the time of a limiter with refillRate == 0 run; nsPerToken() is 1 there, so "
             "the bucket silently starts refilling on a rate that is supposed to never refill",
         file=RATE_LIMITER,
         target="test_rate_limiter_zero_refill",
         build="build",
         edits=[Edit(
-            old="""    if (_refillRate == 0)
-    {
-      return;
-    }
-
-    auto now = Clock::now();""",
-            new="""    auto now = Clock::now();""",
+            old="    return _refillRate == 0 ? 0 : Duration(Clock::now().time_since_epoch()).count();",
+            new="    return Duration(Clock::now().time_since_epoch()).count();",
         )],
     ),
     Mutation(
@@ -125,13 +119,8 @@ MUTATIONS: list[Mutation] = [
         target="test_rate_limiter_zero_refill",
         build="build-release",
         edits=[Edit(
-            old="""    if (_refillRate == 0)
-    {
-      return;
-    }
-
-    auto now = Clock::now();""",
-            new="""    auto now = Clock::now();""",
+            old="    return _refillRate == 0 ? 0 : Duration(Clock::now().time_since_epoch()).count();",
+            new="    return Duration(Clock::now().time_since_epoch()).count();",
         )],
     ),
     Mutation(
@@ -154,39 +143,39 @@ MUTATIONS: list[Mutation] = [
     ),
     Mutation(
         name="rate-limiter-nsPerToken-clamp-removed",
-        why="drops the ns>0?ns:1 fallback in nsPerToken() that guards a refillRate above "
-            "1e9 (rate faster than one token per nanosecond) from a second division by zero. "
-            "ADVERSARIAL: both guards in refill()/timeUntilAvailable() already return before "
-            "nsPerToken() is ever called with refillRate == 0, and none of the five acceptance "
-            "files construct a limiter with refillRate > 1e9, so this clamp is never exercised",
+        why="drops the lower bound of 1 in nsPerToken(): a refillRate above 1e9 (a rate faster "
+            "than one token per nanosecond) gives a period of 0, and available() divides by it",
         file=RATE_LIMITER,
         target="test_rate_limiter_zero_refill",
         build="build",
         edits=[Edit(
-            old="    return ns > 0 ? ns : 1;",
-            new="    return ns;",
+            old="    return _refillRate == 0 ? 1 : std::max<int64_t>(kNanosPerSecond / _refillRate, 1);",
+            new="    return _refillRate == 0 ? 1 : kNanosPerSecond / _refillRate;",
         )],
-        expect_survive=True,
     ),
     Mutation(
-        name="rate-limiter-tokensToAdd-cap-removed",
-        why="drops the explicit tokensToAdd cap at _capacity before the cast. "
-            "ADVERSARIAL: the cap is redundant against every value the acceptance tests can "
-            "produce, because the assignment a few lines down already clamps through "
-            "std::min<uint64_t>(current + tokensToAdd, capacity) -- the same bound applied "
-            "one statement later",
+        name="rate-limiter-idle-time-kept",
+        why="counts from when the bucket was full and not from now, so the time that a full "
+            "bucket was idle adds tokens beyond the capacity",
         file=RATE_LIMITER,
-        target="test_rate_limiter_zero_refill",
+        target="test_rate_limiter",
         build="build",
         edits=[Edit(
-            old="""    int64_t tokensToAdd = elapsed.count() / perToken;
-    if (tokensToAdd > static_cast<int64_t>(_capacity))
-    {
-      tokensToAdd = static_cast<int64_t>(_capacity);
-    }""",
-            new="""    int64_t tokensToAdd = elapsed.count() / perToken;""",
+            old="std::max(fullAt, now) + tokens * nsPerToken()",
+            new="fullAt + tokens * nsPerToken()",
         )],
-        expect_survive=True,
+    ),
+    Mutation(
+        name="rate-limiter-taken-without-compare",
+        why="takes the tokens with a plain store: two threads that see the same bucket both "
+            "pass and one of them is not counted",
+        file=RATE_LIMITER,
+        target="test_rate_limiter",
+        build="build",
+        edits=[Edit(
+            old="if (_fullAt.compare_exchange_weak(fullAt, next, std::memory_order_acq_rel))",
+            new="if (_fullAt.store(next, std::memory_order_release); true)",
+        )],
     ),
 
     # ---- order tracker: terminal status and capacity bound ---------------------

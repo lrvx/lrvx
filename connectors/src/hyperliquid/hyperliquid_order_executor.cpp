@@ -857,7 +857,7 @@ HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(
       _info(std::move(info)),
       _lifeline(std::make_shared<Lifeline>())
 {
-  setUp(std::move(options), true);
+  setUp(std::move(options));
 }
 
 template <typename Policies>
@@ -891,7 +891,7 @@ HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(LegacySetup setup
   }
   options.rateLimit = std::move(setup.rateLimit);
   options.timeout = std::move(setup.timeout);
-  setUp(std::move(options), false);
+  setUp(std::move(options));
 }
 
 template <typename Policies>
@@ -964,24 +964,13 @@ HyperliquidOrderExecutorT<Policies>::HyperliquidOrderExecutorT(
 }
 
 template <typename Policies>
-void HyperliquidOrderExecutorT<Policies>::setUp(HyperliquidExecutorOptions options,
-                                                bool defaultPolicies)
+void HyperliquidOrderExecutorT<Policies>::setUp(HyperliquidExecutorOptions options)
 {
   _ledger = options.ledger ? std::move(options.ledger) : std::make_shared<HyperliquidOrderLedger>();
 
-  if (options.rateLimit)
-  {
-    _policies.rateLimit.init(std::move(*options.rateLimit));
-  }
-  else if (defaultPolicies)
-  {
-    _policies.rateLimit.init(RateLimitConfig{});
-  }
-  if (options.timeout || defaultPolicies)
-  {
-    _policies.timeout.init(options.timeout ? std::move(*options.timeout) : OrderTimeoutConfig{});
-    _policies.timeout.start();
-  }
+  _policies.rateLimit.init(options.rateLimit ? std::move(*options.rateLimit) : RateLimitConfig{});
+  _policies.timeout.init(options.timeout ? std::move(*options.timeout) : OrderTimeoutConfig{});
+  _policies.timeout.start();
   options.rateLimit.reset();
   options.timeout.reset();
   _options = std::move(options);
@@ -1908,7 +1897,7 @@ void HyperliquidOrderExecutorT<Policies>::publishCancelRejected(const Hyperliqui
   OrderEvent ev;
   ev.status = OrderEventStatus::REJECTED;
   ev.order = order;
-  ev.rejectReason = "cancel rejected: " + reason;
+  ev.rejectReason = std::string(kCancelRejectedPrefix) + reason;
   ev.publishNs = nowMonoNanos();
   _orderBus->publish(std::move(ev));
 }
@@ -2026,6 +2015,7 @@ void HyperliquidOrderExecutorT<Policies>::publishFill(const HyperliquidLedgerOrd
   ev.order.filledQuantity = cumulative;
   ev.fillQty = fillQty;
   ev.fillPrice = fillPrice;
+  ev.isOfEarlierOrder = _ledger->isIdPassedOn(order);
   ev.publishNs = nowMonoNanos();
   _orderBus->publish(std::move(ev));
 }
@@ -2107,8 +2097,7 @@ bool HyperliquidOrderExecutorT<Policies>::registerOrder(HyperliquidLedgerOrder& 
   const std::optional<OrderId> key = _ledger->registerOrder(cloid, order);
   if (!key)
   {
-    publishRejection(order, "order id " + std::to_string(order.id) +
-                                " is already registered in the order ledger");
+    publishRejection(order, kRejectDuplicateOrderId);
     return false;
   }
   order.key = *key;

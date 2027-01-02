@@ -88,4 +88,108 @@ TEST(MeteoraDlmmCurveTest, BalancesAndApply)
   EXPECT_LT(p.activeId(), 0);  // the X-in walk moved the active bin down
 }
 
+// Issue #1086: three swaps in the same second must keep the reference from the
+// first swap once the active bin moves, instead of decaying volatility on every
+// swap against a stale lastUpdateTimestamp.
+TEST(MeteoraDlmmCurveTest, SameSecondSwapsKeepReference)
+{
+  DlmmFeeParams pms = params();
+  std::vector<DlmmBin> wide;
+  for (int32_t id = -40; id <= 40; ++id)
+  {
+    wide.push_back({id, D("1000000000"), D("1000000000")});
+  }
+  const uint64_t now = 1798611600;
+  DlmmVolatility vol;
+  vol.lastUpdateTimestamp = now - 100;
+
+  MeteoraDlmmCurve pool(0, 25, wide, pms, vol, now);
+  const char* expectedOut[] = {"4962075068", "4895913841", "4825790264"};
+  const uint32_t expectedVol[] = {40000u, 90000u, 140000u};
+  for (int k = 0; k < 3; ++k)
+  {
+    EXPECT_EQ(pool.applySwap(0, 1, D("5000000000")).toDec(), expectedOut[k]);
+    EXPECT_EQ(pool.volatility().volatilityAccumulator, expectedVol[k]);
+    EXPECT_EQ(pool.volatility().lastUpdateTimestamp, now);
+  }
+}
+
+// Mainnet SOL/USDC pool 5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6 (2026-12-30):
+// swaps staying in one bin do not advance lastUpdateTimestamp, so volatility keeps
+// decaying until a swap crosses into the next bin.
+TEST(MeteoraDlmmCurveTest, MainnetSingleBinDecayMatchesChain)
+{
+  DlmmFeeParams pms;
+  pms.baseFactor = 10000;
+  pms.baseFeePowerFactor = 0;
+  pms.variableFeeControl = 120000;
+  pms.filterPeriod = 30;
+  pms.decayPeriod = 600;
+  pms.reductionFactor = 5000;
+  pms.maxVolatilityAccumulator = 300000;
+
+  std::vector<DlmmBin> b;
+  for (int32_t id = -7026; id <= -7023; ++id)
+  {
+    b.push_back({id, D("1000000000"), D("1000000000")});
+  }
+
+  DlmmVolatility vol;
+  vol.indexReference = -7025;
+  vol.volatilityAccumulator = 19453;
+  vol.volatilityReference = 19453;
+  vol.lastUpdateTimestamp = 1798611457;
+
+  MeteoraDlmmCurve pool(-7025, 4, b, pms, vol, 1798611457);
+
+  struct Row
+  {
+    uint64_t ts;
+    std::size_t inIdx;
+    std::size_t outIdx;
+    const char* amountIn;
+    int32_t activeAfter;
+    uint32_t volAfter;
+    uint64_t lastUpdateAfter;
+  };
+  const Row rows[] = {
+      {1798611533, 0, 1, "1000000", -7025, 9726u, 1798611457},
+      {1798611533, 0, 1, "1000000", -7025, 4863u, 1798611457},
+      {1798611548, 0, 1, "1000000", -7025, 2431u, 1798611457},
+      {1798611549, 0, 1, "1000000", -7025, 1215u, 1798611457},
+      {1798611601, 1, 0, "90000000", -7024, 10607u, 1798611601},
+  };
+
+  for (const auto& r : rows)
+  {
+    pool.setTime(r.ts);
+    const u256 quoted = pool.amountOut(r.inIdx, r.outIdx, D(r.amountIn));
+    const u256 applied = pool.applySwap(r.inIdx, r.outIdx, D(r.amountIn));
+    EXPECT_EQ(applied.toDec(), quoted.toDec());
+    EXPECT_EQ(pool.activeId(), r.activeAfter);
+    EXPECT_EQ(pool.volatility().volatilityAccumulator, r.volAfter);
+    EXPECT_EQ(pool.volatility().lastUpdateTimestamp, r.lastUpdateAfter);
+  }
+}
+
+TEST(MeteoraDlmmCurveTest, SetTimeIgnoresEarlierAndAmountOutDoesNotMutate)
+{
+  MeteoraDlmmCurve p = pool();
+  const uint64_t startTs = p.timestamp();
+  p.setTime(startTs - 500);
+  EXPECT_EQ(p.timestamp(), startTs);
+  p.setTime(startTs + 120);
+  EXPECT_EQ(p.timestamp(), startTs + 120);
+
+  const DlmmVolatility beforeVol = p.volatility();
+  const int32_t beforeActive = p.activeId();
+  const auto beforeBal = p.balances();
+  (void)p.amountOut(0, 1, D("2500000000"));
+  EXPECT_EQ(p.activeId(), beforeActive);
+  EXPECT_EQ(p.balances(), beforeBal);
+  EXPECT_EQ(p.volatility().volatilityAccumulator, beforeVol.volatilityAccumulator);
+  EXPECT_EQ(p.volatility().volatilityReference, beforeVol.volatilityReference);
+  EXPECT_EQ(p.volatility().lastUpdateTimestamp, beforeVol.lastUpdateTimestamp);
+}
+
 }  // namespace

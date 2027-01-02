@@ -14,7 +14,6 @@
  * The requests are the bytes a client sends and the answers the bytes it gets
  * back, one line each, as in test_venue_order_names.cpp.
  */
-#include "lrvx-venue/cancel_on_disconnect.h"
 #include "lrvx-venue/event_hash.h"
 #include "lrvx-venue/fix_codec.h"
 #include "lrvx-venue/fix_session.h"
@@ -255,7 +254,7 @@ std::string noCancel(const Order& o, uint64_t orig, RejectReason why)
 // that makes none.
 std::string line(const OutboundEvent& e)
 {
-  const std::string msg = FixCodec::encode(e);
+  const std::string msg = FixCodec::encode(SymbolScales{}, e);
   if (msg.empty())
   {
     return {};
@@ -372,7 +371,7 @@ struct Desk
     Reports out;
     for (const auto& e : events)
     {
-      wire += readable(FixCodec::encode(e));
+      wire += readable(FixCodec::encode(SymbolScales{}, e));
       if (std::string s = line(e); !s.empty())
       {
         out.push_back(std::move(s));
@@ -384,7 +383,7 @@ struct Desk
   Reports fix(const Fields& f)
   {
     std::string reason;
-    const std::optional<InboundCommand> c = FixCodec::decode(message(f), &reason);
+    const std::optional<InboundCommand> c = FixCodec::decode(SymbolScales{}, message(f), &reason);
     return c ? send(*c) : Reports{"not decoded: " + reason};
   }
   Reports enter(uint64_t name, Side side, double price, double quantity, uint64_t account = OWNER)
@@ -634,7 +633,7 @@ TYPED_TEST(VenueRequestNames, ARefusalSaysIn102WhetherTheOrderIsUnknownOrTheName
   const auto code = [&](const Fields& request)
   {
     d.fix(request);
-    auto tags = parse(FixCodec::encode(d.events.back()));
+    auto tags = parse(FixCodec::encode(SymbolScales{}, d.events.back()));
     return tags[35] + " 434=" + tags[434] + " 102=" + tags[102] + " " + tags[58];
   };
   EXPECT_EQ(code(cancelRequest(77, OWNER)), "9 434=1 102=1 UnknownOrder");
@@ -661,7 +660,7 @@ TEST(VenueRequestNamesCodec, EveryOtherReasonOfARefusalIs99In102)
       const char* code = why == RejectReason::UnknownOrder             ? "1"
                          : why == RejectReason::DuplicateClientOrderId ? "6"
                                                                        : "99";
-      EXPECT_EQ(parse(FixCodec::encode(CancelRejected{A, SYM, why, OWNER, replace}))[102], code) << i;
+      EXPECT_EQ(parse(FixCodec::encode(SymbolScales{}, CancelRejected{A, SYM, why, OWNER, replace}))[102], code) << i;
     }
   }
 }
@@ -726,7 +725,7 @@ TYPED_TEST(VenueRequestNames, ACancelThatCallsItselfWhatItCallsTheOrderIsAnswere
   Desk<TypeParam> plain;
   plain.enter(A, Side::SELL, 100, 10);
   plain.enter(3, Side::BUY, 100, 4, TAKER);
-  EXPECT_EQ(said(plain, A), "8=FIX.4.4|9=37|35=8|37=1|11=1|150=4|39=4|151=6|14=4|10=082|");
+  EXPECT_EQ(said(plain, A), "8=FIX.4.4|9=42|35=8|37=1|11=1|55=1|150=4|39=4|151=6|14=4|10=039|");
   EXPECT_EQ(said(plain, A), "8=FIX.4.4|9=53|35=9|37=1|11=1|41=1|39=8|434=1|102=1|58=UnknownOrder|10=226|");
   for (const uint64_t orig : {A, B})
   {
@@ -734,7 +733,7 @@ TYPED_TEST(VenueRequestNames, ACancelThatCallsItselfWhatItCallsTheOrderIsAnswere
     Desk<TypeParam> d;
     d.enter(A, Side::SELL, 100, 10);
     d.replace(A, B, 100, 9);
-    EXPECT_EQ(said(d, orig), "8=FIX.4.4|9=40|35=8|37=1|11=1001|150=4|39=4|151=9|14=0|10=220|");
+    EXPECT_EQ(said(d, orig), "8=FIX.4.4|9=45|35=8|37=1|11=1001|55=1|150=4|39=4|151=9|14=0|10=186|");
   }
 }
 
@@ -815,18 +814,10 @@ std::vector<Taken<Book>> takenOff()
     { return Reports{canceled(o, leaves, 0, why)}; }; };
   const auto massCancel = [](D& d)
   { return d.send(MassCancel{OWNER, SYM, {}}); };
+  // The connection the order came through, and what its end is to the engine.
+  constexpr uint32_t CONNECTION = 7;
   const auto disconnect = [](D& d)
-  {
-    DisconnectCanceller session(true);
-    for (const auto& [ts, c] : d.sent)
-    {
-      session.track(c);
-    }
-    Reports all;
-    session.flush([&](const InboundCommand& c, const DisconnectCanceller::Responder&, int64_t)
-                  { all = d.send(c); });
-    return all;
-  };
+  { return d.send(MassCancel{OWNER, SYM, CONNECTION}); };
   const auto quote = [](D& d, double size, uint64_t name)
   {
     Quote q;
@@ -883,7 +874,9 @@ std::vector<Taken<Book>> takenOff()
        },
        [](const Order& o)
        { return Reports{canceled(o, 9, 0, CancelReason::SelfTradePrevention), accepted({3, 3}, 5, 100)}; }},
-      {"a lost connection", plain, disconnect, because(CancelReason::UserRequested)},
+      {"a lost connection", order([](NewOrder& o)
+                                  { o.session = CONNECTION; }),
+       disconnect, because(CancelReason::UserRequested)},
       {"a new quote in its place", [=](D& d)
        { quote(d, 10, 300); }, [=](D& d)
        { return quote(d, 0, 301); },
@@ -1444,14 +1437,14 @@ TYPED_TEST(VenueRequestNames, TheNameOfAnOrderIsTakenUntilTheMakerHasAnsweredFor
 TYPED_TEST(VenueRequestNames, AResentAnswerNamesTheRequestAndTheOrderAsTheFirstOneDid)
 {
   Desk<TypeParam> d;
-  FixSessionHost host;
+  FixSessionHost host{SymbolScales{}};
   SessionRegistry registry;
   std::vector<std::map<int, std::string>> read;
   const auto writer = registry.attach(
       OWNER,
       [&](const OutboundEvent& e, uint64_t seq, int64_t ts, std::vector<uint8_t>& out)
       {
-        const std::string m = FixCodec::encode(e, seq, "VENUE", "CLIENT", FixSession::sendingTime(ts));
+        const std::string m = FixCodec::encode(SymbolScales{}, e, seq, "VENUE", "CLIENT", FixSession::sendingTime(ts));
         out.assign(m.begin(), m.end());
         return !m.empty();
       },
@@ -1461,7 +1454,7 @@ TYPED_TEST(VenueRequestNames, AResentAnswerNamesTheRequestAndTheOrderAsTheFirstO
         return true;
       },
       [] {});
-  FixConnection session(host, registry, OWNER, 1);
+  FixConnection session(host, registry, OWNER, writer, 1);
   uint64_t seq = 0;
   const auto say = [&](Fields f)
   {
@@ -1469,7 +1462,7 @@ TYPED_TEST(VenueRequestNames, AResentAnswerNamesTheRequestAndTheOrderAsTheFirstO
     const std::string msg = message(f);
     if (session.onFrame(msg, 1) == FixConnection::Verdict::App)
     {
-      d.send(*FixCodec::decode(msg));
+      d.send(*FixCodec::decode(SymbolScales{}, msg));
       for (const auto& e : d.events)
       {
         registry.route(e);

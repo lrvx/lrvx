@@ -397,7 +397,7 @@ void test_multi_collateral()
   Ledger led;
   led.deposit(1, BTC_ASSET, amountOf(Volume::fromDouble(1.0)));  // 1 BTC, zero USD
 
-  CollateralSchedule sched;
+  CollateralSchedule sched{SymbolScales{}};
   sched.configure(USD, px(1.0).raw(), /*haircut*/ 0);
   sched.configure(BTC_ASSET, px(30000).raw(), /*haircut*/ 2000);  // 20% -> 24000 credit
 
@@ -430,7 +430,7 @@ void test_collateral_liquidation()
   const Amount initBtc = led.total(1, BTC_ASSET) + led.total(2, BTC_ASSET) + led.total(VENUE, BTC_ASSET);
   const Amount initUsd = led.total(1, USD) + led.total(2, USD) + led.total(VENUE, USD);
 
-  CollateralSchedule sched;
+  CollateralSchedule sched{SymbolScales{}};
   sched.configure(USD, px(1.0).raw(), 0);
   sched.configure(BTC_ASSET, px(30000).raw(), 0);  // 0 haircut -> clean math
 

@@ -510,11 +510,13 @@ TEST(RejectAtomicity, AModifyOnAFullyHeldOutMakerIsValidatedNotDeclaredUnknown)
   }
   ASSERT_NE(heldId, 0u);
   ASSERT_EQ(eng.openHolds(), 1u);
-  // Held out: absent from the book, and from the account snapshot too --
-  // that snapshot reads the book. Only the tracking index still knows the
-  // order is live, which is exactly why existence cannot come from book_.
+  // Held out: absent from the book, but live, and the owner's snapshot lists
+  // it. That is exactly why existence cannot come from book_.
   ASSERT_EQ(eng.book().find(1), nullptr);
-  ASSERT_TRUE(eng.snapshotAccount(1).openOrders.empty());
+  const auto open = eng.snapshotAccount(1).openOrders;
+  ASSERT_EQ(open.size(), 1u);
+  ASSERT_EQ(open[0].id, 1u);
+  ASSERT_EQ(open[0].leaves, qty(5));
 
   cap.clear();
   eng.submit(InboundCommand{ModifyOrder{1, SYM, {}, px(100), Quantity{}, 1}}, 3);
@@ -697,7 +699,9 @@ struct QuotingMaker
   Cap cap;
   MatchingEngine<MatchingBook> eng;
 
-  explicit QuotingMaker(const SymbolConfig& c = cfg()) : eng(c, cap.sink())
+  explicit QuotingMaker(const SymbolConfig& c = cfg(),
+                        MatchPolicy policy = MatchPolicy::PriceTimeFifo)
+      : eng(c, cap.sink(), {}, policy)
   {
     Quote q;
     q.bidId = 10;
@@ -994,6 +998,58 @@ TEST(RejectAtomicity, AReduceOnlyQuoteIntoAHaltedInstrumentLeavesTheOldOneRestin
   expectRefusedWhole(m, q, RejectReason::Halted, "reduce-only, no position");
 }
 
+// The size of a reduce-only side is the position's when it is larger than what is
+// left to close, down to nothing. The rest of the side is the quote's own.
+TEST(RejectAtomicity, AReduceOnlySideThePositionCutsIsRefusedWholeForItsOtherFaults)
+{
+  SymbolConfig c = perpCfg();
+  c.luldBps = 500;  // +/- 5%
+  c.luldHaltNs = DurationNs{1000};
+  c.lastLookWindowNs = DurationNs{1000};
+  using R = RejectReason;
+  struct Case
+  {
+    const char* fault;
+    R why;
+    void (*spoil)(Quote&);
+  };
+  const Case cases[] = {
+      {"bid off tick", R::TickSizeViolation, [](Quote& q)
+       { q.bidPrice = px(98.005); }},
+      {"ask off tick", R::TickSizeViolation, [](Quote& q)
+       { q.askPrice = px(102.005); }},
+      {"ask above the band", R::InvalidPrice, [](Quote& q)
+       { q.askPrice = px(1001); }},
+      {"the ask names a stop", R::DuplicateOrderId, [](Quote& q)
+       { q.askId = 12; }},
+      {"ask outside the volatility band", R::LuldBreach, [](Quote& q)
+       { q.bidPrice = px(93); q.askPrice = px(94); }},
+      {"last look on a pro-rata book", R::LastLookUnsupported, [](Quote& q)
+       { q.lastLook = true; }},
+  };
+  for (const double position : {0.0, 3.0})
+  {
+    for (const Case& k : cases)
+    {
+      SCOPED_TRACE("position " + std::to_string(position));
+      QuotingMaker m(c, MatchPolicy::ProRata);
+      m.eng.submit(InboundCommand{limit(1, Side::SELL, 100, 3, 2)}, 2);
+      m.eng.submit(InboundCommand{limit(2, Side::BUY, 100, 3, position > 0 ? 1 : 3)}, 3);
+      ASSERT_EQ(m.eng.positionQty(1), qty(position).raw());
+      NewOrder stop = limit(12, Side::BUY, 0, 1, 1);
+      stop.type = OrderType::STOP_MARKET;
+      stop.triggerPrice = px(150);
+      m.eng.submit(InboundCommand{stop}, 4);
+
+      Quote q = m.replacement(501);
+      q.reduceOnly = true;
+      q.bidQty = q.askQty = qty(5);
+      k.spoil(q);
+      expectRefusedWhole(m, q, k.why, k.fault);
+    }
+  }
+}
+
 // ---- what depends on the moment refuses one side ----------------------------
 
 // A post-only side that would cross is not posted; the other is, and neither
@@ -1082,6 +1138,28 @@ TEST(RejectAtomicity, AReduceOnlySideCutBelowTheMinimumIsRefusedOnItsOwn)
   eng.submit(InboundCommand{q}, 6);
   EXPECT_TRUE(cap.rejected(11, RejectReason::InvalidQuantity));
   EXPECT_FALSE(eng.book().contains(11));
+}
+
+// To close whatever there is, a side may name more than the venue takes.
+TEST(RejectAtomicity, AReduceOnlySideLargerThanAnOrderMayBeClosesThePosition)
+{
+  SymbolConfig c = perpCfg();
+  c.lotSize = qty(1);
+  c.maxOrderQty = qty(100);
+  for (const double asked : {4.5, 1000.0})
+  {
+    SCOPED_TRACE(asked);
+    QuotingMaker m(c);
+    m.eng.submit(InboundCommand{limit(1, Side::SELL, 100, 3, 2)}, 2);
+    m.eng.submit(InboundCommand{limit(2, Side::BUY, 100, 3, 1)}, 3);
+    Quote q = m.replacement(501);
+    q.reduceOnly = true;
+    q.bidQty = Quantity{};
+    q.askQty = qty(asked);
+    m.eng.submit(InboundCommand{q}, 4);
+    EXPECT_EQ(restingOf(m.eng.book(), 11).price, px(102));
+    EXPECT_EQ(restingOf(m.eng.book(), 11).leaves, qty(3));
+  }
 }
 
 // ---- a ladder is refused rung by rung ---------------------------------------

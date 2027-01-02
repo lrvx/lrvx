@@ -318,6 +318,15 @@ lrvx.BacktestResult(
 | `mark_price(symbol, price)` | `None` | The price an open position in `symbol` is valued at; the last call wins. A symbol never marked is valued at its last fill |
 | `open_positions()` | `ndarray` | Positions still open as a `PyOpenPosition` structured array, ascending symbol id |
 
+Money and quantity hold up to about 92.2 billion. Past that the constructor and
+the methods above raise `OverflowError` naming the number that does not fit (the
+initial capital, the size of a fill, the value of a position, the equity), and so
+does a run of `BacktestRunner`. Count the money or the quantity in thousands for a larger
+account or a quote currency with large numbers.
+
+A NaN is refused with `ValueError` that names it: the initial capital, a fee rate once it is
+used, the price or the quantity of `record_fill`, the price of `mark_price`.
+
 ### `stats()` keys
 
 The [`Stats`](engine.md#stats) object returned by `Engine.run()` is a different, smaller set, but the key names are the same.
@@ -374,7 +383,10 @@ It is the same when no trade has closed: `total_fees` is the entry fee and
 
 The open position is valued in `unrealized_pnl`: `(mark - entry) * quantity`
 for a long and `(entry - mark) * quantity` for a short, summed over symbols,
-with `entry` the average entry price and no exit fee. `final_equity` is
+with `entry` the average entry price and no exit fee. An average is shown
+rounded down to 1e-8 and the PnL, here and in `trades()`, is counted from the
+exact one: for a large position in a cheap coin it can differ from the same
+formula on the shown price by up to 1e-8 per coin. `final_equity` is
 `initial_capital + net_pnl + unrealized_pnl`. A `BacktestResult` built by hand
 has no market data, so give it the mark with `mark_price(symbol, price)`; a
 symbol never marked is valued at its last fill. `open_positions()` lists each

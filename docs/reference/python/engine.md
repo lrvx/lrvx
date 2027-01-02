@@ -55,7 +55,8 @@ engine.load_ohlcv({
 | `volume` | `float64[]` | Volume |
 
 A missing key raises `LrvxError(code="E_KEY_001")`; a column whose length differs from the
-timestamps raises `LrvxError(code="E_LEN_001")`. A refused call adds no symbol.
+timestamps raises `LrvxError(code="E_LEN_001")`, and a NaN or an infinite value raises
+`LrvxError(code="E_VAL_002")` with its column and row. A refused call adds no symbol.
 
 #### `load_df(df, symbol='')`
 
@@ -64,6 +65,8 @@ Load bars from a pandas DataFrame with `open`, `high`, `low`, `close`, `volume` 
 ```python
 engine.load_df(df, symbol="BTCUSDT")
 ```
+
+A bar with no price is refused as in `load_ohlcv`. Call `df.dropna()` or `df.ffill()` first.
 
 #### `resample(symbol, target, interval, label='start')`
 

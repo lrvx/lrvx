@@ -238,7 +238,7 @@ MUTATIONS: list[Mutation] = [
         old='      if (req.present("entry"))\n'
             "      {\n"
             "        Price entry{};\n"
-            '        if (!req.nonNegativeField("entry", entry))\n'
+            '        if (!req.nonNegativeField("entry", entry, req.scaleOf(sym).price))\n'
             "        {\n"
             '          return err("bad_field");\n'
             "        }\n"
@@ -246,7 +246,7 @@ MUTATIONS: list[Mutation] = [
             "      }",
         new="      {\n"
             "        Price entry{};\n"
-            '        (void)req.decimalField("entry", entry);\n'
+            '        (void)req.decimalField("entry", entry, req.scaleOf(sym).price);\n'
             "        if (entry.raw() < 0)\n"
             "        {\n"
             '          return err("bad_field");\n'
@@ -266,11 +266,11 @@ MUTATIONS: list[Mutation] = [
             "name one that contradicts [the position]'), but the negative-value guard is the "
             "only thing enforcing that -- and no acceptance test ever sends a negative qty",
         file=CONTROL_API,
-        old='        if (!req.nonNegativeField("qty", q))\n'
+        old='        if (!req.nonNegativeField("qty", q, req.scaleOf(sym).qty))\n'
             "        {\n"
             '          return err("bad_field");\n'
             "        }",
-        new='        if (!req.decimalField("qty", q))\n'
+        new='        if (!req.decimalField("qty", q, req.scaleOf(sym).qty))\n'
             "        {\n"
             '          return err("bad_field");\n'
             "        }",
@@ -428,14 +428,13 @@ MUTATIONS: list[Mutation] = [
     ),
     Mutation(
         name="registry-offered-in-reverse-stream-order",
-        why="recover() still applies every record to the engine in stream order, but offers "
+        why="replay() still applies every record to the engine in stream order, but offers "
             "them to the registry in REVERSE order. Each of the four control-plane records the "
             "acceptance test journals is an absolute set, not an increment, so replaying them "
             "backward into the registry produces a different final configuration than the one "
             "the WAL actually describes",
         file=SEQUENCED_SHARD,
-        old="      const auto records = Journal::loadTimed(path);\n"
-            "      replaying_ = true;\n"
+        old="      replaying_ = true;\n"
             "      for (const auto& [ts, cmd] : records)\n"
             "      {\n"
             "        engine_.submit(cmd, ts);\n"
@@ -450,8 +449,7 @@ MUTATIONS: list[Mutation] = [
             "    }\n"
             "\n"
             "    // Apply a snapshot file",
-        new="      const auto records = Journal::loadTimed(path);\n"
-            "      replaying_ = true;\n"
+        new="      replaying_ = true;\n"
             "      for (const auto& [ts, cmd] : records)\n"
             "      {\n"
             "        engine_.submit(cmd, ts);\n"

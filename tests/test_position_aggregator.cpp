@@ -19,6 +19,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "lrvx/execution/multi_execution_listener.h"
@@ -26,6 +27,8 @@
 #include "lrvx/position/position_group.h"
 #include "lrvx/position/position_reconciler.h"
 #include "lrvx/position/published_positions.h"
+
+#include "support/cost_model.h"
 
 using namespace lrvx;
 
@@ -530,6 +533,55 @@ TEST_F(GroupedModeTest, ClosePositionFlagNoTagDoesNotCreate)
   EXPECT_EQ(tracker.groups().openPositionCount(), before);
 }
 
+TEST(SetPosition, TakesThePlaceOfWhatIsHeldAndRealizesNothing)
+{
+  constexpr SymbolId kHeld = 1;
+  for (const auto mode : {PositionAggregationMode::NET, PositionAggregationMode::PER_SIDE,
+                          PositionAggregationMode::GROUPED})
+  {
+    for (const double position : {4.0, -4.0, 0.0})
+    {
+      SCOPED_TRACE(testing::Message() << static_cast<int>(mode) << " to " << position);
+      MultiModePositionTracker tracker{1, mode};
+      tracker.openLong(kHeld, Price::fromDouble(100.0), Quantity::fromDouble(3.0));
+      tracker.closeLong(kHeld, Price::fromDouble(110.0), Quantity::fromDouble(1.0));
+      tracker.openLong(kHeld, Price::fromDouble(130.0), Quantity::fromDouble(1.0));
+      tracker.openShort(kHeld, Price::fromDouble(140.0), Quantity::fromDouble(0.5));
+      tracker.openLong(kHeld + 1, Price::fromDouble(7.0), Quantity::fromDouble(2.0));
+      const Price realized = tracker.getRealizedPnl(kHeld);
+      ASSERT_GT(realized.toDouble(), 0.0);
+      // So that the finished pair of before is not what is read after.
+      ASSERT_FALSE(tracker.positionSnapshot(kHeld).position.isZero());
+      std::vector<std::pair<SymbolId, Quantity>> heard;
+      tracker.onPositionChange(
+          [&](SymbolId symbol, const MultiModePositionTracker::PositionSnapshot& snap)
+          { heard.emplace_back(symbol, snap.netQty()); });
+
+      tracker.setPosition(kHeld, Quantity::fromDouble(position), Price::fromDouble(120.0));
+
+      std::vector expected{std::pair{kHeld, Quantity::fromDouble(position)}};
+      EXPECT_EQ(heard, expected);
+      const auto now = tracker.positionSnapshot(kHeld);
+      EXPECT_EQ(now.position, Quantity::fromDouble(position));
+      EXPECT_EQ(now.avgEntryPrice,
+                position != 0.0 ? std::optional(Price::fromDouble(120.0)) : std::nullopt);
+      EXPECT_EQ(tracker.getLongPosition(kHeld), Quantity::fromDouble(std::max(position, 0.0)));
+      EXPECT_EQ(tracker.getShortPosition(kHeld), Quantity::fromDouble(std::max(-position, 0.0)));
+      EXPECT_EQ(tracker.getRealizedPnl(kHeld), realized);
+      EXPECT_EQ(tracker.getPosition(kHeld + 1), Quantity::fromDouble(2.0));
+
+      tracker.setPosition(kHeld, Quantity{}, Price{});
+      tracker.setPosition(kHeld, Quantity{}, Price{});
+      if (position != 0.0)
+      {
+        expected.emplace_back(kHeld, Quantity{});
+      }
+      EXPECT_EQ(heard, expected);
+      EXPECT_EQ(tracker.getRealizedPnl(kHeld), realized);
+    }
+  }
+}
+
 TEST(PositionGroupTrackerTest, OpenAndClosePosition)
 {
   PositionGroupTracker gt;
@@ -566,6 +618,44 @@ TEST(PositionGroupTrackerTest, ContractMultiplierPartialClose)
   auto* pos = gt.getPosition(pid);
   ASSERT_NE(pos, nullptr);
   EXPECT_NEAR(pos->realizedPnl.toDouble(), 800.0, 0.01);  // 4 * 20 * 10
+}
+
+TEST(PositionGroupTrackerTest, ContractMultiplierBelowOne)
+{
+  constexpr int64_t kCoin = Quantity::Scale;
+  constexpr int64_t kDollar = Price::Scale;
+  struct Case
+  {
+    int64_t entry;
+    int64_t exit;
+    int64_t quantity;
+    double multiplier;
+    int64_t pnl;
+  };
+  const Case cases[] = {
+      // 0.33 * 0.1
+      {1000 * kDollar, 1001 * kDollar, 33 * kCoin / 100, 0.1, 3'300'000},
+      {1001 * kDollar, 1000 * kDollar, 33 * kCoin / 100, 0.1, -3'300'000},
+      // Half of 3 raws, rounded toward zero.
+      {100, 103, kCoin, 0.5, 1},
+      {103, 100, kCoin, 0.5, -1},
+  };
+  for (const Case& c : cases)
+  {
+    for (const Side side : {Side::BUY, Side::SELL})
+    {
+      SCOPED_TRACE((side == Side::BUY ? "long from " : "short from ") + std::to_string(c.entry) +
+                   " to " + std::to_string(c.exit));
+      PositionGroupTracker gt;
+      const PositionId pid = gt.openPosition(1, 100, side, Price::fromRaw(c.entry),
+                                             Quantity::fromRaw(c.quantity), c.multiplier);
+      gt.closePosition(pid, Price::fromRaw(c.exit));
+
+      const int64_t expected = side == Side::BUY ? c.pnl : -c.pnl;
+      EXPECT_EQ(gt.getPosition(pid)->realizedPnl.raw(), expected);
+      EXPECT_EQ(gt.totalRealizedPnl().raw(), expected);
+    }
+  }
 }
 
 TEST(PositionGroupTrackerTest, PartialClosePosition)
@@ -2289,8 +2379,8 @@ TEST(PositionBetweenFillsTest, ALongAndAShortOfOneSizeStillHaveAnEntryPrice)
   }
 }
 
-// The average is worked out again from rounded numbers, so it can move though
-// the quantity does not.
+// What was asked before the fill must not be the answer after it, though there
+// is nothing in the fill that moves the average.
 TEST(PositionBetweenFillsTest, AFillOfNothingCountsAsAFill)
 {
   for (const PositionAggregationMode mode :
@@ -2342,6 +2432,419 @@ TEST(PositionBetweenFillsTest, GroupedFollowsWhatIsDoneThroughTheGroups)
   tracker.lockedGroups()->closePosition(first, Price::fromDouble(110.0));
   expect(0.0, std::nullopt);
 }
+
+// ---------------------------------------------------------------------------
+// The average entry price counts every fill in full, in each of the modes.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+constexpr int64_t kMillion = 100'000'000'000'000;  // coins, in raws
+
+Order rawOrder(OrderId id, Side side, int64_t price, int64_t quantity, bool reduceOnly = false,
+               uint16_t tag = 0)
+{
+  Order order = makeOrder(id, 100, side, 0.0, 0.0, reduceOnly, false, tag);
+  order.price = Price::fromRaw(price);
+  order.quantity = Quantity::fromRaw(quantity);
+  return order;
+}
+
+Side oppositeOf(Side side) { return side == Side::BUY ? Side::SELL : Side::BUY; }
+
+constexpr std::array<PositionAggregationMode, 3> kModes{PositionAggregationMode::NET,
+                                                        PositionAggregationMode::PER_SIDE,
+                                                        PositionAggregationMode::GROUPED};
+
+std::string nameOf(PositionAggregationMode mode)
+{
+  return mode == PositionAggregationMode::NET        ? "net"
+         : mode == PositionAggregationMode::PER_SIDE ? "per side"
+                                                     : "grouped";
+}
+
+}  // namespace
+
+// A million coins at 0.00001234 and a thousand times as many at 0.00001300,
+// parts of one order. 1 * 1234 + 1000 * 1300 = 1001 * 1299 + 935.
+TEST(ExactAverageTest, SmallFillsMoveTheAverageOfACheapCoin)
+{
+  for (const PositionAggregationMode mode : kModes)
+  {
+    for (const Side side : {Side::BUY, Side::SELL})
+    {
+      SCOPED_TRACE(nameOf(mode) + (side == Side::BUY ? ", long" : ", short"));
+      MultiModePositionTracker tracker{1, mode, CostBasisMethod::AVERAGE};
+      tracker.onOrderPartiallyFilled(rawOrder(1, side, 1234, kMillion),
+                                     Quantity::fromRaw(kMillion));
+      for (int i = 0; i < 1000; ++i)
+      {
+        tracker.onOrderPartiallyFilled(rawOrder(1, side, 1300, kMillion),
+                                       Quantity::fromRaw(kMillion));
+      }
+      EXPECT_EQ(rawOf(tracker.getAverageEntryPrice(100)), 1299);
+      EXPECT_EQ(tracker.getLongAvgEntry(100).raw(), side == Side::BUY ? 1299 : 0);
+      EXPECT_EQ(tracker.getShortAvgEntry(100).raw(), side == Side::BUY ? 0 : 1299);
+
+      // 1001 * 2000 - 1301234 = 700766 raws for each million.
+      tracker.onOrderFilled(rawOrder(2, oppositeOf(side), 2000, 1001 * kMillion, true));
+      EXPECT_EQ(tracker.getPosition(100).raw(), 0);
+      EXPECT_EQ(tracker.getRealizedPnl(100).raw(),
+                side == Side::BUY ? 700'766'000'000 : -700'766'000'000);
+    }
+  }
+}
+
+// One raw of a coin at 0.00001234 costs less than a raw of money.
+TEST(ExactAverageTest, TheAverageOfSeveralLotsIsRoundedOnce)
+{
+  for (const PositionAggregationMode mode : kModes)
+  {
+    for (const CostBasisMethod method : {CostBasisMethod::FIFO, CostBasisMethod::LIFO})
+    {
+      for (const Side side : {Side::BUY, Side::SELL})
+      {
+        SCOPED_TRACE(nameOf(mode) + (method == CostBasisMethod::FIFO ? ", fifo" : ", lifo") +
+                     (side == Side::BUY ? ", long" : ", short"));
+        MultiModePositionTracker tracker{1, mode, method};
+        tracker.onOrderFilled(rawOrder(1, side, 1234, 1));
+        tracker.onOrderFilled(rawOrder(2, side, 1237, 1));
+        EXPECT_EQ(rawOf(tracker.getAverageEntryPrice(100)), 1235);
+      }
+    }
+  }
+}
+
+// The long has cost 5134 for each million, 2 more than 4 * 1283. The short was
+// sold for 3902, 2 more than 3 * 1300.
+TEST(ExactAverageTest, ALongAndAShortKeepTheirCostsApart)
+{
+  MultiModePositionTracker tracker{1, PositionAggregationMode::PER_SIDE, CostBasisMethod::AVERAGE};
+  const auto at = [](int64_t price)
+  { return Price::fromRaw(price); };
+  const auto millions = [](int64_t count)
+  { return Quantity::fromRaw(count * kMillion); };
+
+  tracker.openLong(100, at(1234), millions(1));
+  tracker.openShort(100, at(1300), millions(1));
+  tracker.openLong(100, at(1300), millions(3));
+  tracker.openShort(100, at(1301), millions(2));
+  EXPECT_EQ(tracker.getLongAvgEntry(100).raw(), 1283);
+  EXPECT_EQ(tracker.getShortAvgEntry(100).raw(), 1300);
+
+  tracker.closeLong(100, at(1300), millions(2));
+  int64_t realized = 33'000'000;  // 2600 - 2567
+  EXPECT_EQ(tracker.getRealizedPnl(100).raw(), realized);
+
+  tracker.closeShort(100, at(1290), millions(1));
+  realized += 10'666'666;  // 1300 + 2 / 3 - 1290
+  EXPECT_EQ(tracker.getRealizedPnl(100).raw(), realized);
+
+  tracker.closeLong(100, at(1300), millions(2));
+  realized += 33'000'000;
+  EXPECT_EQ(tracker.getRealizedPnl(100).raw(), realized);
+
+  tracker.closeShort(100, at(1290), millions(2));
+  realized += 21'333'333;  // 2600 + 4 / 3 - 2580
+  EXPECT_EQ(tracker.getRealizedPnl(100).raw(), realized);
+
+  // Both are flat now, and the next ones have nothing of the old ones.
+  tracker.openLong(100, at(1283), millions(1));
+  tracker.openShort(100, at(1300), millions(1));
+  tracker.closeLong(100, at(1283), millions(1));
+  tracker.closeShort(100, at(1300), millions(1));
+  EXPECT_EQ(tracker.getRealizedPnl(100).raw(), realized);
+}
+
+TEST(ExactAverageTest, AnOrderFilledInPartsIsClosedAtItsWholeCost)
+{
+  for (const Side side : {Side::BUY, Side::SELL})
+  {
+    for (const int64_t multiplier : {1, 50})
+    {
+      SCOPED_TRACE((side == Side::BUY ? "long, multiplier " : "short, multiplier ") +
+                   std::to_string(multiplier));
+      const int64_t sign = side == Side::BUY ? 1 : -1;
+      MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+      const auto part = [&](int64_t price, int64_t millions)
+      {
+        tracker.onOrderPartiallyFilled(rawOrder(1, side, price, 0, false, 7),
+                                       Quantity::fromRaw(millions * kMillion));
+      };
+      PositionGroupTracker& groups = tracker.groups();
+
+      // 5134 for each million, 2 more than 4 * 1283.
+      part(1234, 1);
+      part(1300, 3);
+      const IndividualPosition& position = *groups.getPositionByOrder(1);
+      groups.getPositionByOrder(1)->contractMultiplier = static_cast<double>(multiplier);
+      const GroupId group = position.groupId;
+      EXPECT_EQ(position.entryPrice.raw(), 1283);
+      EXPECT_EQ(groups.groupUnrealizedPnl(group, Price::fromRaw(1300)).raw(), sign * 66'000'000);
+      EXPECT_EQ(groups.groupUnrealizedPnl(group, Price::fromRaw(1200)).raw(), sign * -334'000'000);
+
+      groups.partialClose(position.positionId, Quantity::fromRaw(2 * kMillion),
+                          Price::fromRaw(1300));
+      EXPECT_EQ(position.entryPrice.raw(), 1283);
+      EXPECT_EQ(position.realizedPnl.raw(), sign * 33'000'000 * multiplier);
+      EXPECT_EQ(groups.groupUnrealizedPnl(group, Price::fromRaw(1300)).raw(), sign * 33'000'000);
+
+      // 2567 are left, and with the next part it is 3857 = 3 * 1285 + 2.
+      part(1290, 1);
+      EXPECT_EQ(position.entryPrice.raw(), 1285);
+      EXPECT_EQ(groups.groupUnrealizedPnl(group, Price::fromRaw(1300)).raw(), sign * 43'000'000);
+
+      groups.closePosition(position.positionId, Price::fromRaw(1300));
+      EXPECT_EQ(groups.groupUnrealizedPnl(group, Price::fromRaw(1300)).raw(), 0);
+      EXPECT_EQ(position.realizedPnl.raw(), sign * 76'000'000 * multiplier);
+      EXPECT_EQ(groups.groupRealizedPnl(group).raw(), sign * 76'000'000 * multiplier);
+      EXPECT_EQ(tracker.getRealizedPnl(100).raw(), sign * 76'000'000 * multiplier);
+    }
+  }
+}
+
+// Each coin brings 2^53 + 1 raws, a number a double does not hold.
+TEST(ExactAverageTest, EveryModeRealizesALargePnlToTheRaw)
+{
+  constexpr int64_t kCoin = Quantity::Scale;
+  constexpr int64_t kExit = 9'007'199'254'740'994;
+  for (const PositionAggregationMode mode : kModes)
+  {
+    for (const Side side : {Side::BUY, Side::SELL})
+    {
+      SCOPED_TRACE(nameOf(mode) + (side == Side::BUY ? ", long" : ", short"));
+      const int64_t sign = side == Side::BUY ? 1 : -1;
+
+      MultiModePositionTracker whole{1, mode, CostBasisMethod::AVERAGE};
+      whole.onOrderFilled(rawOrder(1, side, 1, kCoin));
+      whole.onOrderFilled(rawOrder(2, oppositeOf(side), kExit, kCoin, true));
+      EXPECT_EQ(whole.getPosition(100).raw(), 0);
+      EXPECT_EQ(whole.getRealizedPnl(100).raw(), sign * 9'007'199'254'740'993);
+
+      MultiModePositionTracker parts{1, mode, CostBasisMethod::AVERAGE};
+      parts.onOrderFilled(rawOrder(1, side, 1, 3 * kCoin));
+      parts.onOrderFilled(rawOrder(2, oppositeOf(side), kExit, kCoin, true));
+      EXPECT_EQ(parts.getPosition(100).raw(), sign * 2 * kCoin);
+      EXPECT_EQ(parts.getRealizedPnl(100).raw(), sign * 9'007'199'254'740'993);
+      parts.onOrderFilled(rawOrder(3, oppositeOf(side), kExit, 2 * kCoin, true));
+      EXPECT_EQ(parts.getPosition(100).raw(), 0);
+      EXPECT_EQ(parts.getRealizedPnl(100).raw(), sign * 27'021'597'764'222'979);
+    }
+  }
+}
+
+#if LRVX_HAS_NATIVE_INT128
+
+namespace
+{
+
+// Runs `steps(sizes, rng)` for numbers of every size, each with several seeds.
+template <class Steps>
+void forEverySize(const Steps& steps)
+{
+  for (const test_cost::FillSizes& sizes : test_cost::kFillSizes)
+  {
+    for (uint64_t seed = 1; seed <= 20; ++seed)
+    {
+      SCOPED_TRACE(std::string(sizes.name) + ", seed " + std::to_string(seed));
+      std::mt19937_64 rng(seed);
+      steps(sizes, rng);
+      if (::testing::Test::HasFatalFailure())
+      {
+        return;
+      }
+    }
+  }
+}
+
+template <class Model>
+void expectNetToAgree(CostBasisMethod method, const Model& start)
+{
+  forEverySize(
+      [&](const test_cost::FillSizes& sizes, std::mt19937_64& rng)
+      {
+        MultiModePositionTracker tracker{1, PositionAggregationMode::NET, method};
+        Model model = start;
+        test_cost::PositionCost size;
+        int64_t realized = 0;
+        for (OrderId id = 1; id <= 300; ++id)
+        {
+          const test_cost::CostFill next = test_cost::someFill(rng, sizes, size);
+          size.fill(next.side, next.price, next.quantity);
+          realized += model.fill(next.side, next.price, next.quantity);
+          tracker.onOrderFilled(rawOrder(id, next.side, next.price, next.quantity));
+
+          const auto snap = tracker.snapshot(100);
+          const int64_t position = model.position();
+          ASSERT_EQ(snap.longQty.raw(), std::max<int64_t>(position, 0)) << "fill " << id;
+          ASSERT_EQ(snap.shortQty.raw(), std::max<int64_t>(-position, 0)) << "fill " << id;
+          ASSERT_EQ(snap.longAvgEntry.raw(), position > 0 ? model.average() : 0) << "fill " << id;
+          ASSERT_EQ(snap.shortAvgEntry.raw(), position < 0 ? model.average() : 0) << "fill " << id;
+          ASSERT_EQ(snap.realizedPnl.raw(), realized) << "fill " << id;
+          ASSERT_EQ(tracker.getAverageEntryPrice(100).value_or(Price{}).raw(), model.average())
+              << "fill " << id;
+        }
+      });
+}
+
+// A long and a short in turn, each against a model that knows nothing of the
+// other.
+template <class Model>
+void expectSidesToAgree(CostBasisMethod method, const Model& start)
+{
+  forEverySize(
+      [&](const test_cost::FillSizes& sizes, std::mt19937_64& rng)
+      {
+        MultiModePositionTracker tracker{1, PositionAggregationMode::PER_SIDE, method};
+        Model longs = start;
+        Model shorts = start;
+        int64_t realized = 0;
+        for (OrderId id = 1; id <= 300; ++id)
+        {
+          const bool isLong = rng() % 2 == 0;
+          Model& model = isLong ? longs : shorts;
+          const int64_t held = std::abs(model.position());
+          const int64_t price =
+              test_cost::somePrice(rng, sizes, held == 0 ? sizes.price : model.average());
+          int64_t quantity = test_cost::someUpTo(rng, sizes.quantity);
+          const bool closes =
+              held != 0 && (rng() % 5 < 2 || held > test_cost::kLargest / 2 - quantity);
+          if (closes)
+          {
+            quantity = rng() % 8 == 0 ? held : std::min(quantity, held);
+          }
+          const Side opening = isLong ? Side::BUY : Side::SELL;
+          const Side side = closes ? oppositeOf(opening) : opening;
+          realized += model.fill(side, price, quantity);
+          tracker.onOrderFilled(rawOrder(id, side, price, quantity, closes));
+
+          ASSERT_EQ(tracker.getLongPosition(100).raw(), longs.position()) << "fill " << id;
+          ASSERT_EQ(tracker.getShortPosition(100).raw(), -shorts.position()) << "fill " << id;
+          ASSERT_EQ(tracker.getLongAvgEntry(100).raw(), longs.average()) << "fill " << id;
+          ASSERT_EQ(tracker.getShortAvgEntry(100).raw(), shorts.average()) << "fill " << id;
+          ASSERT_EQ(tracker.getRealizedPnl(100).raw(), realized) << "fill " << id;
+        }
+      });
+}
+
+}  // namespace
+
+TEST(ExactAverageTest, NetIsTheWholeCostOfThePosition)
+{
+  expectNetToAgree(CostBasisMethod::AVERAGE, test_cost::PositionCost{});
+}
+
+TEST(ExactAverageTest, NetClosesLotsAtTheirOwnPrices)
+{
+  expectNetToAgree(CostBasisMethod::FIFO, test_cost::PositionLots{.newestFirst = false});
+  expectNetToAgree(CostBasisMethod::LIFO, test_cost::PositionLots{.newestFirst = true});
+}
+
+TEST(ExactAverageTest, EachSideIsTheWholeCostOfItsPosition)
+{
+  expectSidesToAgree(CostBasisMethod::AVERAGE, test_cost::PositionCost{});
+}
+
+TEST(ExactAverageTest, EachSideClosesLotsAtTheirOwnPrices)
+{
+  expectSidesToAgree(CostBasisMethod::FIFO, test_cost::PositionLots{.newestFirst = false});
+  expectSidesToAgree(CostBasisMethod::LIFO, test_cost::PositionLots{.newestFirst = true});
+}
+
+// Four orders on both sides are filled in parts, and reduce-only orders close
+// what is on the other side, the oldest position first. All of them have one
+// tag, so their group holds every position there is.
+TEST(ExactAverageTest, EachGroupedOrderIsTheWholeCostOfItsPosition)
+{
+  struct Open
+  {
+    OrderId order;
+    bool isLong;
+    test_cost::HeldCost lot;
+  };
+
+  forEverySize(
+      [](const test_cost::FillSizes& sizes, std::mt19937_64& rng)
+      {
+        MultiModePositionTracker tracker{1, PositionAggregationMode::GROUPED};
+        PositionGroupTracker& groups = tracker.groups();
+        std::vector<Open> open;
+        int64_t realized = 0;
+        const int64_t most = sizes.quantity / 4;
+        for (int step = 0; step < 300; ++step)
+        {
+          SCOPED_TRACE("step " + std::to_string(step));
+          const OrderId id = 1 + rng() % 4;
+          const bool isLong = id % 2 == 0;
+          const auto same =
+              std::find_if(open.begin(), open.end(), [&](const Open& each)
+                           { return each.order == id; });
+          const int64_t near = same == open.end() ? sizes.price : same->lot.average();
+          const int64_t price = test_cost::somePrice(rng, sizes, near);
+          int64_t quantity = test_cost::someUpTo(rng, most);
+          int64_t held = 0;
+          for (const Open& each : open)
+          {
+            held += each.isLong == isLong ? each.lot.held : 0;
+          }
+
+          if (held != 0 && (rng() % 5 < 2 || held > test_cost::kLargest / 2 - quantity))
+          {
+            quantity = rng() % 8 == 0 ? held : std::min(quantity, held);
+            tracker.onOrderFilled(rawOrder(1000 + static_cast<OrderId>(step),
+                                           isLong ? Side::SELL : Side::BUY, price, quantity, true,
+                                           rng() % 2 == 0 ? 7 : 0));
+            for (Open& each : open)
+            {
+              const int64_t closed = each.isLong == isLong ? std::min(quantity, each.lot.held) : 0;
+              const auto won = static_cast<int64_t>(each.lot.wonBy(closed, price));
+              realized += isLong ? won : -won;
+              each.lot.close(closed);
+              quantity -= closed;
+            }
+            std::erase_if(open, [](const Open& each)
+                          { return each.lot.held == 0; });
+          }
+          else
+          {
+            tracker.onOrderPartiallyFilled(
+                rawOrder(id, isLong ? Side::BUY : Side::SELL, price, 0, false, 7),
+                Quantity::fromRaw(quantity));
+            if (same == open.end())
+            {
+              open.push_back({id, isLong, {}});
+              open.back().lot.add(quantity, price);
+            }
+            else
+            {
+              same->lot.add(quantity, price);
+            }
+          }
+
+          ASSERT_EQ(groups.openPositionCount(100), open.size());
+          ASSERT_EQ(tracker.getRealizedPnl(100).raw(), realized);
+          const int64_t mark = test_cost::somePrice(rng, sizes, sizes.price);
+          int64_t unrealized = 0;
+          for (const Open& each : open)
+          {
+            const IndividualPosition* position = groups.getPositionByOrder(each.order);
+            ASSERT_NE(position, nullptr);
+            ASSERT_EQ(position->quantity.raw(), each.lot.held);
+            ASSERT_EQ(position->entryPrice.raw(), each.lot.average());
+            const auto won = static_cast<int64_t>(each.lot.wonBy(each.lot.held, mark));
+            unrealized += each.isLong ? won : -won;
+          }
+          if (!open.empty())
+          {
+            const GroupId group = groups.getPositionByOrder(open.front().order)->groupId;
+            ASSERT_EQ(groups.groupUnrealizedPnl(group, Price::fromRaw(mark)).raw(), unrealized);
+          }
+        }
+      });
+}
+
+#endif  // LRVX_HAS_NATIVE_INT128
 
 namespace
 {

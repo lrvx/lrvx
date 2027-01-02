@@ -22,7 +22,8 @@ namespace lrvx
 /// A signal that went nowhere: a pre-trade gate said no, it was a Modify of an
 /// order that is not on record, or the executor does not implement the call it
 /// needs. The emit that produced it returned an order id all the same, so this
-/// is how its caller learns.
+/// is how its caller learns at once. The strategy is told with an order event
+/// after the callback it emitted from, see refused_order.h.
 struct SignalRefusal
 {
   /// A refused Modify that was put to the gates carries the symbol and side of
