@@ -847,7 +847,7 @@ It applies a snapshot (optional) and then the segments, in order, into a fresh
 engine, and returns the events whose sequencer timestamps fall inside the
 window -- both ends included -- optionally narrowed to one account.
 
-Two properties are what make the extract usable as evidence rather than as a
+Three properties are what make the extract usable as evidence rather than as a
 plausible story.
 
 **The digest covers the whole replayed stream, not the window.** It is the
@@ -862,9 +862,55 @@ answer: an operator settling a dispute must never be handed a short history
 that looks complete. This is the same refusal recovery makes, for the same
 reason.
 
-An event that names no single account -- a public print names two sides and
-belongs to neither -- is attributed to nobody, so an account filter never
-returns another party's business.
+**The engine is wired like the venue's.** The journal holds the commands, not
+what the venue bound to its engine in code. Without the ledger, the fee tiers
+and the rest of it, an order the venue refused for lack of funds rests in the
+replay. The wiring goes into the last argument, which runs once on the fresh
+engine, before the first record:
+
+```cpp
+Ledger ledger;  // yours, and empty: the history fills it
+const auto r = replayWindow<MatchingBook>(
+    cfg, snapshot, segments, q,
+    [&](MatchingEngine<MatchingBook>& e)
+    {
+      e.setLedger(&ledger, kVenueAccount);
+      e.setFeeSchedule(fees);
+    });
+```
+
+Everything that was set before the venue's `start()` belongs there. Balances
+that were put into the live ledger directly, and not by a `Deposit`, are in no
+record: put them into this one too. With the same wiring the events and the
+digest are the live run's.
+
+Without that argument a history that moves money is refused with a
+`std::runtime_error`. A wiring that binds no ledger is taken at its word. Money
+that came into the live ledger without a `Deposit` is not in the history, so the
+refusal does not see it. Nor does it see a credit check (`setCreditCheck`) or
+market maker protection (`setMmp`), which work without a ledger: no command
+sets them, and only the protection is in a snapshot. So pass the wiring
+whenever the venue had a ledger or either of these.
+
+An account filter returns an event to every account it concerns, by the rule
+the sessions deliver reports by (`accountsOf()` in
+`lrvx-venue/event_accounts.h`): a last-look `FillHeld` or `FillRejected`
+belongs to the maker and to the taker. The public print names two sides and is
+attributed to nobody, so a filter never returns another party's business.
+
+The command line takes the same wiring as flags:
+
+| Flag | Meaning |
+|---|---|
+| `--ledger` | bind a ledger, as a venue that holds its clients' money does |
+| `--venue-account N` | the account fees are credited to; needs `--ledger` |
+| `--fee-tier MINNOTIONAL:MAKERBPS:TAKERBPS` | one tier of the fee schedule, repeatable; needs `--ledger` |
+| `--no-ledger` | the venue ran without a ledger |
+
+With neither `--ledger` nor `--no-ledger` a history that moves money is refused
+with exit code 3. The flags cover a spot instrument with the default assets and
+scales; for anything else call `replayWindow()` from a program that wires the
+engine the way the venue does.
 
 The instrument parameters must match the engine that wrote the journal. Raw
 fixed-point state read back under other scales is silently reinterpreted,

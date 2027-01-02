@@ -14,9 +14,15 @@
 
 #include <gtest/gtest.h>
 
+#include <simdjson.h>
+
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
 #include <vector>
 
 using namespace lrvx;
@@ -424,4 +430,139 @@ TEST(Gateway, EngineSuite)
   test_rest_json();
   std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
   EXPECT_EQ(g_failures, 0);
+}
+
+// ---- a JSON report says what it is ----
+
+namespace
+{
+
+std::string jsonOf(const OutboundEvent& e) { return RestJson::encode(SymbolScales{}, e); }
+
+// The "type" of a report, empty when the text is no object or has none.
+std::string typeOf(const std::string& json)
+{
+  simdjson::dom::parser parser;
+  const simdjson::padded_string text(json);
+  simdjson::dom::element doc;
+  std::string_view type;
+  if (parser.parse(text).get(doc) != simdjson::SUCCESS ||
+      doc["type"].get(type) != simdjson::SUCCESS)
+  {
+    return {};
+  }
+  return std::string(type);
+}
+
+template <size_t... I>
+std::vector<OutboundEvent> oneOfEach(std::index_sequence<I...>)
+{
+  return {OutboundEvent{std::in_place_index<I>}...};
+}
+
+}  // namespace
+
+TEST(JsonReport, EveryEventNamesItsType)
+{
+  for (const OutboundEvent& e :
+       oneOfEach(std::make_index_sequence<std::variant_size_v<OutboundEvent>>{}))
+  {
+    EXPECT_NE(typeOf(jsonOf(e)), "") << "event " << e.index() << " is written as " << jsonOf(e);
+  }
+}
+
+TEST(JsonReport, LiquidationTellsABankruptcyFromADeleveraging)
+{
+  Liquidation l;
+  l.account = 5;
+  l.symbol = 3;
+  l.qty = qty(2.5);
+  l.price = px(91.25);
+  l.bankrupt = true;
+  EXPECT_EQ(jsonOf(l),
+            R"({"type":"liquidation","account":5,"symbol":3,"qty":2.5,"price":91.25,)"
+            R"("bankrupt":true,"adl":false})");
+  l.bankrupt = false;
+  l.adl = true;
+  EXPECT_EQ(jsonOf(l),
+            R"({"type":"liquidation","account":5,"symbol":3,"qty":2.5,"price":91.25,)"
+            R"("bankrupt":false,"adl":true})");
+}
+
+TEST(JsonReport, AFeeIsSignedAndARebateIsNegative)
+{
+  FeeCharged f;
+  f.id = 7001;
+  f.symbol = 3;
+  f.fee = Volume::fromRaw(25'000'001);
+  f.account = 5;
+  EXPECT_EQ(jsonOf(f),
+            R"({"type":"feeCharged","id":7001,"account":5,"symbol":3,"fee":0.25000001,)"
+            R"("maker":false})");
+  f.fee = Volume::fromRaw(-1'500'000);
+  f.maker = true;
+  EXPECT_EQ(jsonOf(f),
+            R"({"type":"feeCharged","id":7001,"account":5,"symbol":3,"fee":-0.015,"maker":true})");
+}
+
+TEST(JsonReport, MarketMakerProtectionNamesTheAccountItFiredFor)
+{
+  MmpTriggered m;
+  m.accountId = 5;
+  m.symbol = 3;
+  EXPECT_EQ(jsonOf(m), R"({"type":"mmpTriggered","account":5,"symbol":3})");
+}
+
+TEST(JsonReport, EveryTradingStatusAndReasonHasAName)
+{
+  const std::pair<TradingStatus, std::string> statuses[] = {
+      {TradingStatus::Trading, "trading"},
+      {TradingStatus::Halted, "halted"},
+      {TradingStatus::LuldPause, "luldPause"},
+      {TradingStatus::AuctionPreOpen, "auctionPreOpen"},
+      {TradingStatus::AuctionUncross, "auctionUncross"},
+      {TradingStatus::Closed, "closed"},
+      {TradingStatus::Delisted, "delisted"},
+      {static_cast<TradingStatus>(200), "unknown"},
+  };
+  const std::pair<TradingStatusReason, std::string> reasons[] = {
+      {TradingStatusReason::None, "none"},
+      {TradingStatusReason::Administrative, "administrative"},
+      {TradingStatusReason::LuldBreach, "luldBreach"},
+      {TradingStatusReason::LuldPauseElapsed, "luldPauseElapsed"},
+      {TradingStatusReason::Auction, "auction"},
+      {TradingStatusReason::Session, "session"},
+      {static_cast<TradingStatusReason>(200), "unknown"},
+  };
+  for (const auto& [status, statusName] : statuses)
+  {
+    for (const auto& [reason, reasonName] : reasons)
+    {
+      EXPECT_EQ(jsonOf(TradingStatusChanged{3, status, reason, 1'798'848'000'123'456'789}),
+                R"({"type":"tradingStatus","symbol":3,"status":")" + statusName +
+                    R"(","reason":")" + reasonName + R"(","until":1798848000123456789})");
+    }
+  }
+  EXPECT_EQ(jsonOf(TradingStatusChanged{3, TradingStatus::Halted,
+                                        TradingStatusReason::Administrative, 0}),
+            R"({"type":"tradingStatus","symbol":3,"status":"halted","reason":"administrative",)"
+            R"("until":0})");
+}
+
+TEST(JsonReport, AFundingRateIsADecimalAndCanBeNegative)
+{
+  DerivativesUpdated d;
+  d.symbol = 3;
+  d.mark = px(91.25);
+  d.fundingRateRaw = fundingRateRawOf(0.0003);
+  d.nextFundingNs = SeqNanos{1'798'848'000'000'000'000};
+  d.openInterest = qty(12.5);
+  EXPECT_EQ(jsonOf(d),
+            R"({"type":"derivatives","symbol":3,"mark":91.25,"fundingRate":0.0003,)"
+            R"("nextFunding":1798848000000000000,"openInterest":12.5})");
+  d.fundingRateRaw = -1;
+  d.nextFundingNs = SeqNanos{};
+  EXPECT_EQ(jsonOf(d),
+            R"({"type":"derivatives","symbol":3,"mark":91.25,"fundingRate":-0.00000001,)"
+            R"("nextFunding":0,"openInterest":12.5})");
 }

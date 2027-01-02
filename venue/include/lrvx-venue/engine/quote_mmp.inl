@@ -37,6 +37,12 @@ void MatchingEngine<Book>::onQuote(const Quote& q)
                         q.clientOrderId});
     return;
   }
+  if (quoteIdTaken(q.bidId, q.accountId) || quoteIdTaken(q.askId, q.accountId))
+  {
+    sink_(OrderRejected{q.bidId, q.symbol, RejectReason::DuplicateOrderId, q.accountId,
+                        q.clientOrderId});
+    return;
+  }
   applyQuote(q, /*clOrdIdChecked=*/false);
 }
 
@@ -61,6 +67,18 @@ void MatchingEngine<Book>::onQuoteLadder(const QuoteLadder& l)
   if (l.symbol != cfg_.id)
   {
     sink_(OrderRejected{l.bidIdBase, l.symbol, RejectReason::UnknownSymbol, l.accountId,
+                        l.clientOrderId});
+    return;
+  }
+  // A side is half a block wide, so its two ends say whether any rung is in the
+  // block of another account.
+  constexpr OrderId kLastRung = kQuoteLadderLevels - 1;
+  if (quoteIdTaken(l.bidIdBase, l.accountId) ||
+      quoteIdTaken(l.bidIdBase + kLastRung, l.accountId) ||
+      quoteIdTaken(l.askIdBase, l.accountId) ||
+      quoteIdTaken(l.askIdBase + kLastRung, l.accountId))
+  {
+    sink_(OrderRejected{l.bidIdBase, l.symbol, RejectReason::DuplicateOrderId, l.accountId,
                         l.clientOrderId});
     return;
   }

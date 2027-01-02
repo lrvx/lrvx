@@ -114,11 +114,12 @@ class EventBus : public ISubsystem
   static_assert(CapacityPow2 > 0, "Capacity must be > 0");
   static_assert((CapacityPow2 & (CapacityPow2 - 1)) == 0, "Capacity must be power of 2");
   static constexpr size_t Mask = CapacityPow2 - 1;
+
+ public:
   // Upper bound on how many contiguous published events a consumer delivers
   // before publishing its progress (see the worker loop batch effect).
   static constexpr size_t kMaxConsumeRun = 1024;
 
- public:
   using Listener = typename ListenerType<Event>::type;
 
 #if LRVX_CPU_AFFINITY_ENABLED

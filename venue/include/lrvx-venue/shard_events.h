@@ -54,6 +54,11 @@ struct InboundCommandEvent
   // depth in time units, which no counter here exposed before.
   int64_t recvMonoNs = 0;
   int64_t ingressMonoNs = 0;
+
+  // An event without a command: it wakes the matching thread for a query
+  // (SequencedShard::query) and is neither journaled nor applied.
+  static constexpr int64_t kQueryMark = INT64_MIN;
+  bool isQueryMark() const noexcept { return ingressMonoNs == kQueryMark; }
 };
 
 // ---- outbound: engine events fanned out to exec-report / market-data / ... ----

@@ -735,6 +735,36 @@ std::vector<Report> reportsAt(const PriceRaws& p, const QtyRaws& q)
   all.push_back({"position adjusted", adjusted, "",
                  R"({"type":"positionAdjusted","account":5,"symbol":1,"qtyDelta":-40,)"
                  R"("qtyAfter":700,"entryAfter":12.75,"reason":"manual","note":""})"});
+
+  Liquidation liquidation;
+  liquidation.account = 5;
+  liquidation.symbol = kSymbol;
+  liquidation.qty = Quantity::fromRaw(q.q40);
+  liquidation.price = Price::fromRaw(p.p12_25);
+  all.push_back({"liquidation", liquidation, "",
+                 R"({"type":"liquidation","account":5,"symbol":1,"qty":40,"price":12.25,)"
+                 R"("bankrupt":false,"adl":false})"});
+
+  // Money and rates have a scale of their own, whatever the instrument's are.
+  FeeCharged fee;
+  fee.id = 7001;
+  fee.symbol = kSymbol;
+  fee.fee = Volume::fromRaw(-kMoneyScale / 4);
+  fee.maker = true;
+  fee.account = 5;
+  all.push_back({"fee", fee, "",
+                 R"({"type":"feeCharged","id":7001,"account":5,"symbol":1,"fee":-0.25,)"
+                 R"("maker":true})"});
+
+  DerivativesUpdated derivatives;
+  derivatives.symbol = kSymbol;
+  derivatives.mark = Price::fromRaw(p.p12_75);
+  derivatives.fundingRateRaw = kFundingRateScale / 10'000;
+  derivatives.nextFundingNs = SeqNanos{28'800};
+  derivatives.openInterest = Quantity::fromRaw(q.q700);
+  all.push_back({"derivatives", derivatives, "",
+                 R"({"type":"derivatives","symbol":1,"mark":12.75,"fundingRate":0.0001,)"
+                 R"("nextFunding":28800,"openInterest":700})"});
   return all;
 }
 

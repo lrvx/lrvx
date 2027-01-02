@@ -199,13 +199,30 @@ monotonic `seq`:
   `restingOnBook=0` for pending stops; an order that last look holds whole is
   an open order) terminated by
   `SnapshotEnd{position, lastSeq}`, built from
-  `MatchingEngine::snapshotAccount`. Snapshot frames are unsequenced (seq 0)
+  `MatchingEngine::snapshotAccount` on the matching thread, between two
+  commands. Snapshot frames are unsequenced (seq 0)
   and deliberately NOT in the resend log -- a resend replays what was
   originally sequenced; a point-in-time snapshot replayed there would be
   stale. `SnapshotEnd.lastSeq` (schema v2, trailing field) carries the
   stream's last assigned outbound seq, so the client resumes gap detection
-  from the exact point. Wired via
-  `setSessionVerbs(makeSbeSessionVerbs(engine))`.
+  from the exact point. A report still on its way from the matching thread to
+  the registry is in the snapshot already and arrives behind it with the next
+  number, so a client applies reports above `lastSeq` to orders it may have
+  seen in that state; `lastSeq` is never ahead of the snapshot. One request of
+  an account waits for the matching thread at a time: those that come meanwhile
+  get one answer together, taken after the last of them. Wired via
+  `setSessionVerbs(makeSbeSessionVerbs(shard))`. The shard must outlive the
+  gateway, and the registry must live until the shard has stopped. The overload
+  that takes an engine is for one matched on the thread that reads the
+  connection, or under a lock of the caller's; it throws for the engine of a
+  `SequencedShard`.
+
+    **A snapshot pauses matching.** On an Apple M-series machine it takes
+    about 2 us for an account with 10 open orders, 65 us with 1,000 and 0.6 ms
+    with 10,000. It also walks every pending stop of the instrument, whoever
+    owns it: with 100,000 of them the same account with 10 orders takes up to
+    0.9 ms. The rate limit counts order traffic only, so nothing but the one
+    waiting request per account holds back a client that keeps asking.
 - **Session config on the wire (SBE `SetSessionConfig{codEnabled}`)**:
   per-session cancel-on-disconnect negotiation, handled at the gateway via
   `setSessionConfigVerb(makeSbeSessionConfigVerb())`. Fire-and-forget by
@@ -666,6 +683,20 @@ matching** — `MetricsServer` runs its sampler on the connection thread that
 answered the scrape, which is exactly what the section above instructs. No
 other accessor carries that permission; `hasHold()` / `forEachHold()` state
 their own consumer-thread rule and mean it.
+
+Everything else is read through the shard:
+
+```cpp
+shard.query([&](const MatchingEngine<MatchingBook>& e) { /* matching thread */ });
+```
+
+The function runs on the matching thread between two commands, after
+everything submitted before the call and, under group commit, after the
+barrier. `query()` does not wait for it. Matching is paused meanwhile, so copy
+out what is needed and format it elsewhere. It returns false when the shard has
+failed, has not been started or has been stopped, and a query still waiting
+then is dropped without running. Nothing of this reaches the journal or the
+digest.
 
 The first two hand back a **snapshot by value**, taken under
 `engine::SnapshotLock` (`venue/include/lrvx-venue/engine/snapshot_lock.h`) --

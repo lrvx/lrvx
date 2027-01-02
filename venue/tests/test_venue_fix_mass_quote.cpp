@@ -24,12 +24,18 @@
  *  - session: MassQuote/QuoteCancel/QuoteStatusReport and the quotes-only
  *    admission profile over a real TCP socket, the FixConnection/GatewaySession/
  *    TcpGateway pipeline end to end.
+ *
+ * And the ids a ladder rests under: they follow from the account and the
+ * symbol, so anybody can work them out, and no other account may use them.
  */
 #include "lrvx-venue/event_hash.h"
 #include "lrvx-venue/fix_codec.h"
 #include "lrvx-venue/fix_session.h"
 #include "lrvx-venue/matching_book.h"
 #include "lrvx-venue/matching_engine.h"
+#include "lrvx-venue/rest_json.h"
+#include "lrvx-venue/sbe_order_entry_codec.h"
+#include "lrvx-venue/session.h"
 #include "lrvx-venue/session_registry.h"
 #include "lrvx-venue/tcp_gateway.h"
 #include "lrvx/util/transport.h"
@@ -41,10 +47,14 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -815,6 +825,684 @@ TEST(FixMassQuoteSession, QuoteStatusReportTextCarriesTheCodecsReason)
 
   c.close();
   gw->stop();
+}
+
+// ---- the ids of a ladder are its account's, whether it has quoted or not ----
+
+constexpr uint64_t OTHER = 8;
+constexpr OrderId kBlock = 2 * OrderId{kQuoteLadderLevels};
+
+OrderId blockOf(uint64_t account, SymbolId symbol = SYM)
+{
+  return FixCodec::quoteLadderIdBase(account, symbol);
+}
+
+NewOrder orderOf(uint64_t account, OrderId id, OrderType type = OrderType::LIMIT)
+{
+  NewOrder o;
+  o.id = id;
+  o.symbol = SYM;
+  o.side = Side::BUY;
+  o.type = type;
+  o.quantity = qty(1);
+  o.accountId = account;
+  const bool stops = type == OrderType::STOP_MARKET || type == OrderType::STOP_LIMIT ||
+                     type == OrderType::TAKE_PROFIT_MARKET || type == OrderType::TAKE_PROFIT_LIMIT;
+  if (stops)
+  {
+    o.triggerPrice = px(type == OrderType::STOP_MARKET || type == OrderType::STOP_LIMIT ? 120 : 80);
+  }
+  if (type == OrderType::LIMIT || type == OrderType::STOP_LIMIT ||
+      type == OrderType::TAKE_PROFIT_LIMIT)
+  {
+    o.price = px(90);
+  }
+  if (type == OrderType::TRAILING_STOP)
+  {
+    o.trailingOffset = px(5);
+  }
+  return o;
+}
+
+Quote quoteOf(uint64_t account, OrderId bidId, OrderId askId)
+{
+  Quote q;
+  q.bidId = bidId;
+  q.askId = askId;
+  q.symbol = SYM;
+  q.bidPrice = px(90);
+  q.bidQty = qty(1);
+  q.askPrice = px(110);
+  q.askQty = qty(1);
+  q.accountId = account;
+  return q;
+}
+
+QuoteLadder ladderOf(uint64_t account, OrderId bidIdBase, OrderId askIdBase)
+{
+  QuoteLadder l = expectedLadder(account, 0, SYM, kQuoteLadderLevels);
+  l.bidIdBase = bidIdBase;
+  l.askIdBase = askIdBase;
+  return l;
+}
+
+struct Intrusion
+{
+  const char* what;
+  InboundCommand command;
+};
+
+// Everything `account` can send that puts an order under an id of `block`.
+std::vector<Intrusion> intrusionsInto(OrderId block, uint64_t account)
+{
+  constexpr OrderId kFree = 900;
+  constexpr OrderId kHalf = kQuoteLadderLevels;
+  return {
+      {"limit", orderOf(account, block)},
+      {"market", orderOf(account, block, OrderType::MARKET)},
+      {"stop market", orderOf(account, block, OrderType::STOP_MARKET)},
+      {"stop limit", orderOf(account, block, OrderType::STOP_LIMIT)},
+      {"take profit market", orderOf(account, block, OrderType::TAKE_PROFIT_MARKET)},
+      {"take profit limit", orderOf(account, block, OrderType::TAKE_PROFIT_LIMIT)},
+      {"trailing stop", orderOf(account, block, OrderType::TRAILING_STOP)},
+      {"quote, both ids", quoteOf(account, block, block + kHalf)},
+      {"quote, the bid id", quoteOf(account, block, kFree)},
+      {"quote, the ask id", quoteOf(account, kFree, block + kHalf)},
+      {"ladder, both sides", ladderOf(account, block, block + kHalf)},
+      {"ladder, the bids", ladderOf(account, block, kFree)},
+      {"ladder, the asks", ladderOf(account, kFree, block + kHalf)},
+      {"ladder, its first bid", ladderOf(account, block + kBlock - 1, kFree)},
+      {"ladder, its last bid", ladderOf(account, block - (kHalf - 1), kFree)},
+      {"ladder, its first ask", ladderOf(account, kFree, block + kBlock - 1)},
+      {"ladder, its last ask", ladderOf(account, kFree, block - (kHalf - 1))},
+  };
+}
+
+bool hasNothing(const Venue& v, uint64_t account)
+{
+  const auto s = v.eng.snapshotAccount(account);
+  return s.openOrders.empty() && s.pendingStops.empty();
+}
+
+// What a refusal of `c` names: the id and the client's own name for it. For a
+// quote or a ladder the id is the bid's, whichever side was at fault.
+std::pair<OrderId, uint64_t> namesOf(const InboundCommand& c)
+{
+  if (const auto* q = std::get_if<Quote>(&c))
+  {
+    return {q->bidId, q->clientOrderId};
+  }
+  if (const auto* l = std::get_if<QuoteLadder>(&c))
+  {
+    return {l->bidIdBase, l->clientOrderId};
+  }
+  const auto& o = std::get<NewOrder>(c);
+  return {o.id, o.clientOrderId};
+}
+
+// Refused, and for nothing but the id.
+::testing::AssertionResult refusedForItsId(Venue& v, const InboundCommand& c, uint64_t account)
+{
+  v.events.clear();
+  v.push(c);
+  if (v.events.empty())
+  {
+    return ::testing::AssertionFailure() << "no answer";
+  }
+  for (const OutboundEvent& e : v.events)
+  {
+    const auto* r = std::get_if<OrderRejected>(&e);
+    if (r == nullptr)
+    {
+      return ::testing::AssertionFailure() << "taken: an event of kind " << e.index();
+    }
+    if (r->reason != RejectReason::DuplicateOrderId)
+    {
+      return ::testing::AssertionFailure() << "refused with " << toString(r->reason);
+    }
+    if (r->account != account)
+    {
+      return ::testing::AssertionFailure() << "account " << r->account << " is told";
+    }
+    if (std::pair{r->id, r->clientOrderId} != namesOf(c))
+    {
+      return ::testing::AssertionFailure()
+             << "the refusal names order " << r->id << ", clientOrderId " << r->clientOrderId;
+    }
+  }
+  return ::testing::AssertionSuccess();
+}
+
+// Whether an order of `account` is taken under this id and rests.
+::testing::AssertionResult restsUnder(Venue& v, OrderId id, uint64_t account)
+{
+  v.events.clear();
+  v.push(InboundCommand{orderOf(account, id)});
+  if (const auto* r = v.events.empty() ? nullptr : std::get_if<OrderRejected>(&v.events.front()))
+  {
+    return ::testing::AssertionFailure() << "refused with " << toString(r->reason);
+  }
+  if (v.eng.book().find(id) == nullptr)
+  {
+    return ::testing::AssertionFailure() << "not in the book";
+  }
+  return ::testing::AssertionSuccess();
+}
+
+// The whole ladder rests under the ids of its block, at the prices quoted.
+void expectWholeLadder(const Venue& v, uint64_t account)
+{
+  const QuoteLadder want = expectedLadder(account, 0, SYM, kQuoteLadderLevels);
+  EXPECT_EQ(v.eng.snapshotAccount(account).openOrders.size(), kBlock);
+  for (uint8_t i = 0; i < kQuoteLadderLevels; ++i)
+  {
+    const auto bid = v.eng.book().find(want.bidIdBase + i);
+    const auto ask = v.eng.book().find(want.askIdBase + i);
+    ASSERT_TRUE(bid && ask) << "level " << int{i} << " is not there";
+    EXPECT_EQ(bid->accountId, account);
+    EXPECT_EQ(ask->accountId, account);
+    EXPECT_EQ(bid->price, want.level[i].bidPrice);
+    EXPECT_EQ(ask->price, want.level[i].askPrice);
+  }
+}
+
+void quoteWholeLadder(Venue& v, uint64_t account)
+{
+  v.push(*FixCodec::decode(SymbolScales{}, massQuoteMsg(account, 0, SYM, kQuoteLadderLevels)));
+}
+
+void expectQuoteCancelTakesItDown(Venue& v, uint64_t account)
+{
+  v.events.clear();
+  v.push(*FixCodec::decode(SymbolScales{}, quoteCancelMsg(account, SYM)));
+  EXPECT_EQ(v.events.size(), kBlock);
+  for (const OutboundEvent& e : v.events)
+  {
+    EXPECT_TRUE(std::holds_alternative<OrderCanceled>(e)) << "an event of kind " << e.index();
+  }
+  EXPECT_TRUE(hasNothing(v, account));
+}
+
+TEST(QuoteIdBlock, IsRefusedToAnotherAccountBeforeTheMakerQuotes)
+{
+  for (const Intrusion& i : intrusionsInto(blockOf(ACCT), OTHER))
+  {
+    SCOPED_TRACE(i.what);
+    Venue v;
+    EXPECT_TRUE(refusedForItsId(v, i.command, OTHER));
+    EXPECT_TRUE(hasNothing(v, OTHER));
+    quoteWholeLadder(v, ACCT);
+    expectWholeLadder(v, ACCT);
+    expectQuoteCancelTakesItDown(v, ACCT);
+  }
+}
+
+TEST(QuoteIdBlock, IsRefusedToAnotherAccountWhileTheLadderStands)
+{
+  for (const Intrusion& i : intrusionsInto(blockOf(ACCT), OTHER))
+  {
+    SCOPED_TRACE(i.what);
+    Venue v;
+    quoteWholeLadder(v, ACCT);
+    EXPECT_TRUE(refusedForItsId(v, i.command, OTHER));
+    EXPECT_TRUE(hasNothing(v, OTHER));
+    expectWholeLadder(v, ACCT);
+    expectQuoteCancelTakesItDown(v, ACCT);
+  }
+}
+
+TEST(QuoteIdBlock, IsSixteenIdsFromTheFirstToTheLast)
+{
+  // 0 is the account of a trusted line that names none.
+  for (const uint64_t owner : {ACCT, uint64_t{0}})
+  {
+    SCOPED_TRACE("the block of account " + std::to_string(owner));
+    Venue v;
+    for (OrderId n = 0; n < kBlock; ++n)
+    {
+      EXPECT_TRUE(refusedForItsId(v, InboundCommand{orderOf(OTHER, blockOf(owner) + n)}, OTHER))
+          << "id " << n << " of the block";
+    }
+    EXPECT_TRUE(restsUnder(v, blockOf(owner) - 1, OTHER));
+    EXPECT_TRUE(restsUnder(v, blockOf(owner) + kBlock, OTHER));
+  }
+}
+
+TEST(QuoteIdBlock, OfTheLastAccountIsTheLastOne)
+{
+  Venue v;
+  const OrderId last = blockOf(FixCodec::kQuoteAccountLimit - 1);
+  EXPECT_TRUE(refusedForItsId(v, InboundCommand{orderOf(OTHER, last)}, OTHER));
+  EXPECT_TRUE(refusedForItsId(v, InboundCommand{orderOf(OTHER, last + kBlock - 1)}, OTHER));
+  // Where the block of the next account would be if there were one.
+  const OrderId beyond = last + (OrderId{1} << 32) * kBlock;
+  EXPECT_TRUE(restsUnder(v, beyond, OTHER));
+  EXPECT_TRUE(restsUnder(v, beyond + kBlock - 1, OTHER));
+}
+
+TEST(QuoteIdBlock, IsFoundOnAnInstrumentWithTheLargestNumber)
+{
+  constexpr SymbolId kLargest = 0xFFFFFFFFu;
+  SymbolConfig c = cfg();
+  c.id = kLargest;
+  std::vector<OutboundEvent> events;
+  MatchingEngine<MatchingBook> eng(c, [&](const OutboundEvent& e)
+                                   { events.push_back(e); });
+  NewOrder o = orderOf(OTHER, blockOf(ACCT, kLargest) + kBlock - 1);
+  o.symbol = kLargest;
+  eng.submit(InboundCommand{o}, 1);
+  ASSERT_EQ(events.size(), 1u);
+  const auto* r = std::get_if<OrderRejected>(&events.front());
+  ASSERT_NE(r, nullptr);
+  EXPECT_EQ(r->reason, RejectReason::DuplicateOrderId);
+  o.id += 1;  // of the next account, on the instrument numbered 0
+  eng.submit(InboundCommand{o}, 2);
+  EXPECT_NE(eng.book().find(o.id), nullptr);
+}
+
+TEST(QuoteIdBlock, IsOpenToItsOwnAccount)
+{
+  for (const Intrusion& i : intrusionsInto(blockOf(ACCT), ACCT))
+  {
+    SCOPED_TRACE(i.what);
+    Venue v;
+    v.push(i.command);
+    for (const OutboundEvent& e : v.events)
+    {
+      EXPECT_FALSE(std::holds_alternative<OrderRejected>(e));
+    }
+  }
+}
+
+TEST(QuoteIdBlock, OfAnotherInstrumentIsNotRefused)
+{
+  for (const SymbolId symbol : {SymbolId{0}, SYM + 1, SymbolId{0xFFFFFFFF}})
+  {
+    for (const Intrusion& i : intrusionsInto(blockOf(ACCT, symbol), OTHER))
+    {
+      // A ladder longer than the block reaches into the one next to it.
+      if (std::string_view(i.what).find("its ") != std::string_view::npos)
+      {
+        continue;
+      }
+      SCOPED_TRACE(std::string(i.what) + " on instrument " + std::to_string(symbol));
+      Venue v;
+      v.push(i.command);
+      for (const OutboundEvent& e : v.events)
+      {
+        EXPECT_FALSE(std::holds_alternative<OrderRejected>(e));
+      }
+    }
+  }
+}
+
+TEST(QuoteIdBlock, DoesNotReachIdsThatOnlyLookLarge)
+{
+  Venue v;
+  const std::pair<const char*, OrderId> ids[] = {
+      {"one", 1},
+      {"sixteen", 16},
+      {"the last before any block", blockOf(0, 0) - 1},
+      {"milliseconds", 1'798'848'000'123},
+      {"microseconds", 1'798'848'000'123'456},
+      {"nanoseconds", 1'798'848'000'123'456'789},
+      {"the largest", std::numeric_limits<OrderId>::max()},
+  };
+  for (const auto& [what, id] : ids)
+  {
+    EXPECT_TRUE(restsUnder(v, id, OTHER)) << what;
+  }
+}
+
+TEST(QuoteIdBlock, ARefusedQuoteLeavesTheOnesItWouldReplace)
+{
+  const Intrusion replacements[] = {
+      {"quote, the ask id", quoteOf(OTHER, 900, blockOf(ACCT))},
+      {"quote, the bid id", quoteOf(OTHER, blockOf(ACCT), 901)},
+      {"ladder, the asks", ladderOf(OTHER, 900, blockOf(ACCT))},
+      {"ladder, its last bid", ladderOf(OTHER, blockOf(ACCT) - (kQuoteLadderLevels - 1), 901)},
+  };
+  for (const Intrusion& i : replacements)
+  {
+    SCOPED_TRACE(i.what);
+    Venue v;
+    Quote standing = quoteOf(OTHER, 900, 901);
+    standing.bidPrice = px(91);
+    standing.askPrice = px(109);
+    v.push(InboundCommand{standing});
+    ASSERT_EQ(v.eng.restingOrderCount(), 2u);
+
+    EXPECT_TRUE(refusedForItsId(v, i.command, OTHER));
+    EXPECT_EQ(v.eng.restingOrderCount(), 2u);
+    const auto bid = v.eng.book().find(900);
+    const auto ask = v.eng.book().find(901);
+    ASSERT_TRUE(bid && ask);
+    EXPECT_EQ(bid->price, px(91));
+    EXPECT_EQ(ask->price, px(109));
+  }
+}
+
+// The name given to what was refused can be given again.
+TEST(QuoteIdBlock, ARefusalDoesNotUseUpTheClientsName)
+{
+  constexpr uint64_t kName = 4711;
+  NewOrder badOrder = orderOf(OTHER, blockOf(ACCT));
+  NewOrder badStop = orderOf(OTHER, blockOf(ACCT), OrderType::STOP_MARKET);
+  Quote badQuote = quoteOf(OTHER, blockOf(ACCT), 901);
+  QuoteLadder badLadder = ladderOf(OTHER, blockOf(ACCT), 901);
+  badOrder.clientOrderId = kName;
+  badStop.clientOrderId = kName;
+  badQuote.clientOrderId = kName;
+  badLadder.clientOrderId = kName;
+  for (const Intrusion& i : std::vector<Intrusion>{
+           {"limit", badOrder}, {"stop", badStop}, {"quote", badQuote}, {"ladder", badLadder}})
+  {
+    SCOPED_TRACE(i.what);
+    Venue v;
+    EXPECT_TRUE(refusedForItsId(v, i.command, OTHER));
+    NewOrder good = orderOf(OTHER, 900);
+    good.clientOrderId = kName;
+    v.push(InboundCommand{good});
+    EXPECT_NE(v.eng.book().find(900), nullptr);
+  }
+}
+
+// A file written before is read as it is.
+TEST(QuoteIdBlock, ASnapshotIsRestoredWhateverIdsItHolds)
+{
+  Venue v;
+  RestoreOrder o;
+  o.id = blockOf(ACCT);
+  o.accountId = OTHER;
+  o.price = px(90);
+  o.leaves = qty(1);
+  o.side = Side::BUY;
+  v.eng.applySnapshotRecord(InboundCommand{o}, 1);
+  EXPECT_NE(v.eng.book().find(blockOf(ACCT)), nullptr);
+}
+
+std::string fixOrderMsg(uint64_t account, OrderId id, bool stop)
+{
+  std::string b = field(35, "D") + field(1, std::to_string(account)) +
+                  field(11, std::to_string(id)) + field(55, std::to_string(SYM)) + field(54, "1") +
+                  field(38, "1");
+  return stop ? b + field(40, "3") + field(99, "120") : b + field(40, "2") + field(44, "90");
+}
+
+std::string jsonOrderMsg(uint64_t account, OrderId id, bool stop)
+{
+  return R"({"action":"new","id":)" + std::to_string(id) + R"(,"symbol":1,"side":"buy","qty":1,)" +
+         (stop ? R"("ordType":"stop","trigger":120)" : R"("ordType":"limit","price":90)") +
+         R"(,"account":)" + std::to_string(account) + "}";
+}
+
+std::optional<InboundCommand> throughSbe(const InboundCommand& c)
+{
+  std::vector<uint8_t> frame;
+  SbeOrderEntryCodec::encode(c, frame);
+  return SbeOrderEntryCodec::decode(frame.data(), frame.size());
+}
+
+TEST(QuoteIdBlock, IsRefusedThroughEveryDecoder)
+{
+  const OrderId id = blockOf(ACCT) + 3;
+  const std::pair<const char*, std::optional<InboundCommand>> received[] = {
+      {"FIX limit", FixCodec::decode(SymbolScales{}, fixOrderMsg(OTHER, id, false))},
+      {"FIX stop", FixCodec::decode(SymbolScales{}, fixOrderMsg(OTHER, id, true))},
+      {"JSON limit", RestJson::decode(SymbolScales{}, jsonOrderMsg(OTHER, id, false))},
+      {"JSON stop", RestJson::decode(SymbolScales{}, jsonOrderMsg(OTHER, id, true))},
+      {"SBE limit", throughSbe(InboundCommand{orderOf(OTHER, id)})},
+      {"SBE stop", throughSbe(InboundCommand{orderOf(OTHER, id, OrderType::STOP_MARKET)})},
+      {"SBE ladder", throughSbe(InboundCommand{ladderOf(OTHER, 900, id)})},
+  };
+  for (const auto& [what, command] : received)
+  {
+    SCOPED_TRACE(what);
+    ASSERT_TRUE(command.has_value()) << "not decoded";
+    Venue v;
+    EXPECT_TRUE(refusedForItsId(v, *command, OTHER));
+    quoteWholeLadder(v, ACCT);
+    expectWholeLadder(v, ACCT);
+  }
+}
+
+// Two connections: one takes the ids of the other's ladder first.
+TEST(QuoteIdBlock, AnotherSessionCannotTakeTheMakersLevels)
+{
+  FixVenue v;
+  auto makerGateway = v.gateway(ACCT);
+  auto otherGateway = v.gateway(OTHER);
+  const int makerPort = makerGateway->start(0, v.handler());
+  const int otherPort = otherGateway->start(0, v.handler());
+  ASSERT_GT(makerPort, 0);
+  ASSERT_GT(otherPort, 0);
+  FixClient maker;
+  FixClient other;
+  ASSERT_TRUE(maker.connectTo(makerPort));
+  ASSERT_TRUE(other.connectTo(otherPort));
+  Fields f;
+  maker.admin("A", {{108, "30"}, {141, "Y"}});
+  ASSERT_TRUE(maker.readType("A", f));
+  other.admin("A", {{108, "30"}, {141, "Y"}});
+  ASSERT_TRUE(other.readType("A", f));
+
+  for (const OrderId id : {blockOf(ACCT), blockOf(ACCT) + kBlock - 1})
+  {
+    other.order(id, "1", "90", "1");
+    ASSERT_TRUE(other.readType("8", f));
+    EXPECT_EQ(f[39], "8") << "taken under an id of the maker";
+    EXPECT_EQ(f[58], "DuplicateOrderId");
+  }
+  EXPECT_EQ(v.openOrders(OTHER), 0u);
+
+  maker.appMessage(massQuoteMsg(ACCT, 1, SYM, kQuoteLadderLevels));
+  ASSERT_TRUE(maker.readType("AI", f));
+  EXPECT_EQ(f[297], "0");
+  for (OrderId n = 0; n < kBlock; ++n)
+  {
+    ASSERT_TRUE(maker.readType("8", f));
+    EXPECT_EQ(f[150], "0") << f[58];
+  }
+  EXPECT_EQ(v.openOrders(ACCT), kBlock);
+
+  other.order(blockOf(ACCT), "1", "90", "1");
+  ASSERT_TRUE(other.readType("8", f));
+  EXPECT_EQ(f[39], "8");
+  EXPECT_EQ(v.openOrders(ACCT), kBlock);
+
+  maker.appMessage(quoteCancelMsg(ACCT, SYM));
+  ASSERT_TRUE(maker.readType("AI", f));
+  EXPECT_EQ(f[297], "0");
+  for (OrderId n = 0; n < kBlock; ++n)
+  {
+    ASSERT_TRUE(maker.readType("8", f));
+    EXPECT_EQ(f[150], "4");
+  }
+  EXPECT_EQ(v.openOrders(ACCT), 0u);
+
+  maker.close();
+  other.close();
+  makerGateway->stop();
+  otherGateway->stop();
+}
+
+// ---- a ladder that names no account is the session's ----
+
+std::optional<InboundCommand> admitted(GatewaySession& session, const std::vector<uint8_t>& frame)
+{
+  SessionReject reason{};
+  auto command = session.handle(frame.data(), frame.size(), 1, reason);
+  EXPECT_EQ(reason, SessionReject::None);
+  return command;
+}
+
+std::optional<InboundCommand> admitted(GatewaySession& session, const std::string& message)
+{
+  return admitted(session, std::vector<uint8_t>(message.begin(), message.end()));
+}
+
+GatewaySession fixSessionOf(uint64_t account)
+{
+  GatewaySession s(
+      account,
+      [](const uint8_t* p, size_t n)
+      { return FixCodec::decode(SymbolScales{}, std::string(reinterpret_cast<const char*>(p), n)); },
+      RateLimitPolicy{});
+  s.authenticate(true);
+  return s;
+}
+
+TEST(UnnamedLadder, RestsInTheBlockOfTheSessionsAccount)
+{
+  for (const uint64_t account : {ACCT, FixCodec::kQuoteAccountLimit - 1})
+  {
+    // Account (1) of the MassQuote and of the QuoteCancel.
+    for (const auto& [quoted, canceled] : {std::pair<uint64_t, uint64_t>{0, 0},
+                                           std::pair<uint64_t, uint64_t>{0, account},
+                                           std::pair<uint64_t, uint64_t>{account, 0}})
+    {
+      SCOPED_TRACE("account " + std::to_string(account) + ", quoted as " + std::to_string(quoted) +
+                   ", canceled as " + std::to_string(canceled));
+      GatewaySession session = fixSessionOf(account);
+      const auto quote = admitted(session, massQuoteMsg(quoted, 1, SYM, kQuoteLadderLevels));
+      const auto cancel = admitted(session, quoteCancelMsg(canceled, SYM));
+      ASSERT_TRUE(quote && cancel);
+      for (const InboundCommand& c : {*quote, *cancel})
+      {
+        const auto& l = std::get<QuoteLadder>(c);
+        EXPECT_EQ(l.accountId, account);
+        EXPECT_EQ(l.bidIdBase, blockOf(account));
+        EXPECT_EQ(l.askIdBase, blockOf(account) + kQuoteLadderLevels);
+      }
+
+      Venue v;
+      v.push(*quote);
+      ASSERT_NO_FATAL_FAILURE(expectWholeLadder(v, account));
+      v.push(*cancel);
+      EXPECT_TRUE(hasNothing(v, account));
+    }
+  }
+}
+
+// An SBE client chooses the ids itself: small ones, or the time in nanoseconds.
+TEST(UnnamedLadder, KeepsIdsTheClientChose)
+{
+  for (const OrderId bid : {OrderId{900}, OrderId{1'798'848'000'000'000'000}})
+  {
+    const OrderId ask = bid + 50;
+    SCOPED_TRACE("bids from " + std::to_string(bid));
+    GatewaySession session(
+        ACCT, [](const uint8_t* p, size_t n)
+        { return SbeOrderEntryCodec::decode(p, n); },
+        RateLimitPolicy{});
+    session.authenticate(true);
+    std::vector<uint8_t> frame;
+    SbeOrderEntryCodec::encode(InboundCommand{ladderOf(0, bid, ask)}, frame);
+    const auto command = admitted(session, frame);
+    ASSERT_TRUE(command.has_value());
+    const auto& l = std::get<QuoteLadder>(*command);
+    EXPECT_EQ(l.accountId, ACCT);
+    EXPECT_EQ(l.bidIdBase, bid);
+    EXPECT_EQ(l.askIdBase, ask);
+
+    Venue v;
+    v.push(*command);
+    for (OrderId n = 0; n < kQuoteLadderLevels; ++n)
+    {
+      EXPECT_NE(v.eng.book().find(bid + n), nullptr);
+      EXPECT_NE(v.eng.book().find(ask + n), nullptr);
+    }
+  }
+}
+
+TEST(UnnamedLadder, IsRefusedToAnAccountThatHasNoBlock)
+{
+  for (const uint64_t account : {FixCodec::kQuoteAccountLimit, FixCodec::kQuoteAccountLimit + ACCT})
+  {
+    SCOPED_TRACE("account " + std::to_string(account));
+    GatewaySession session = fixSessionOf(account);
+    const auto command = admitted(session, massQuoteMsg(0, 1, SYM, kQuoteLadderLevels));
+    ASSERT_TRUE(command.has_value());
+    Venue v;
+    EXPECT_TRUE(refusedForItsId(v, *command, account));
+    EXPECT_TRUE(hasNothing(v, account));
+  }
+}
+
+TEST(UnnamedLadder, IsQuotedAndCanceledOverAConnection)
+{
+  FixVenue v;
+  auto gw = v.gateway(ACCT);
+  const int port = gw->start(0, v.handler());
+  ASSERT_GT(port, 0);
+  FixClient c;
+  ASSERT_TRUE(c.connectTo(port));
+  Fields f;
+  c.admin("A", {{108, "30"}, {141, "Y"}});
+  ASSERT_TRUE(c.readType("A", f));
+
+  const auto expectReports = [&](const char* execType)
+  {
+    ASSERT_TRUE(c.readType("AI", f));
+    EXPECT_EQ(f[297], "0");
+    std::vector<OrderId> ids;
+    for (OrderId n = 0; n < kBlock; ++n)
+    {
+      ASSERT_TRUE(c.readType("8", f));
+      EXPECT_EQ(f[150], execType) << f[58];
+      ids.push_back(u64f(f, 37));
+    }
+    std::sort(ids.begin(), ids.end());
+    for (OrderId n = 0; n < kBlock; ++n)
+    {
+      EXPECT_EQ(ids[n], blockOf(ACCT) + n);
+    }
+  };
+  c.appMessage(massQuoteMsg(0, 1, SYM, kQuoteLadderLevels));
+  ASSERT_NO_FATAL_FAILURE(expectReports("0"));
+  EXPECT_EQ(v.openOrders(ACCT), kBlock);
+  c.appMessage(quoteCancelMsg(0, SYM));
+  ASSERT_NO_FATAL_FAILURE(expectReports("4"));
+  EXPECT_EQ(v.openOrders(ACCT), 0u);
+
+  c.close();
+  gw->stop();
+}
+
+// A bridge speaks for several customers, and a trusted line names the account
+// itself: the ladder is the account's in both.
+TEST(QuoteIdBlock, ALadderIsTakenOverABridgeAndOverATrustedLine)
+{
+  for (const bool bridge : {true, false})
+  {
+    SCOPED_TRACE(bridge ? "bridge" : "trusted line");
+    FixVenue v;
+    auto gw = v.gateway(bridge ? ACCT : 0);
+    if (bridge)
+    {
+      gw->setAccounts({ACCT, OTHER});
+    }
+    const int port = gw->start(0, v.handler());
+    ASSERT_GT(port, 0);
+    FixClient c;
+    ASSERT_TRUE(c.connectTo(port));
+    Fields f;
+    c.admin("A", {{108, "30"}, {141, "Y"}});
+    ASSERT_TRUE(c.readType("A", f));
+    c.appMessage(massQuoteMsg(OTHER, 1, SYM, kQuoteLadderLevels));
+    // The answer to the second says that the first has been through the engine.
+    c.appMessage(massQuoteMsg(ACCT, 2, SYM, kQuoteLadderLevels));
+    c.appMessage(massQuoteMsg(ACCT, 3, SYM, kQuoteLadderLevels + 1));
+    while (c.readType("AI", f) && f[117] != "3")
+    {
+      EXPECT_EQ(f[297], "0");
+    }
+    EXPECT_EQ(f[117], "3");
+    EXPECT_EQ(v.openOrders(OTHER), kBlock);
+    EXPECT_EQ(v.openOrders(ACCT), kBlock);
+    c.close();
+    gw->stop();
+  }
 }
 
 }  // namespace
