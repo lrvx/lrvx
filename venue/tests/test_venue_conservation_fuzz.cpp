@@ -657,7 +657,7 @@ void test_multi_collateral_conservation()
   const Amount initQuote = quote(500) * NACCT + quote(100000000);
   const Amount initBtc = amountOf(Quantity::fromDouble(2)) * NACCT;
 
-  CollateralSchedule sched;
+  CollateralSchedule sched{SymbolScales{}};
   sched.configure(QUOTE, px(1.0).raw(), 0);
   sched.configure(BTC_COL, px(300).raw(), 1500);  // coin priced at 300, 15% haircut
 

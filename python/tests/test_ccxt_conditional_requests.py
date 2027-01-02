@@ -576,12 +576,14 @@ def test_an_answer_that_says_nothing_confirms_no_cancel(exchange_id, answer, can
 
 
 @each_cancel
-@pytest.mark.parametrize("exchange_id, symbol, error", [
-    ("binance", SWAP, NetworkError("DELETE timed out")),
-    ("bybit", SPOT, NetworkError("DELETE timed out")),
-    ("bybit", SPOT, ExchangeError("too many requests")),
-    ("kucoin", SPOT, ExchangeError("too many requests"))])
-def test_only_an_order_that_is_not_there_is_looked_for(exchange_id, symbol, error, cancel):
+@pytest.mark.parametrize("exchange_id, symbol, error, questions", [
+    ("binance", SWAP, NetworkError("DELETE timed out"), 0),
+    ("bybit", SPOT, NetworkError("DELETE timed out"), 0),
+    ("binance", SWAP, ExchangeError("too many requests"), 1),
+    ("bybit", SPOT, ExchangeError("too many requests"), 1),
+    ("kucoin", SPOT, ExchangeError("too many requests"), 1)])
+def test_only_an_order_that_is_not_there_is_looked_for(exchange_id, symbol, error, questions,
+                                                       cancel):
     async def script(s, x):
         async def fails(oid, sym=None, params=None):
             x._note_request("cancel", oid, params)
@@ -590,12 +592,78 @@ def test_only_an_order_that_is_not_there_is_looked_for(exchange_id, symbol, erro
         stop = await long_with(s, x)
         x.cancel_order = fails
         await s.act(lambda st: cancel(st, stop))
-        assert x.asked() == [("cancel", STOP, flag(x))]
+        assert [r[:2] for r in x.asked()] == [("cancel", STOP)] + [("fetch", STOP)] * questions
         assert s.news() == [] and s.closed == []
         [(_, problem)] = s.problems()
         assert str(error) in problem
 
     play(script, exchange_id, symbol)
+
+
+@pytest.mark.parametrize("exchange_id, questions", [("bitget", 0), ("bybit", 1)])
+def test_a_refused_modify_asks_only_where_a_waiting_stop_can_be_asked_about(exchange_id, questions):
+    async def script(s, x):
+        async def refuses(oid, *order):
+            x._note_request("edit", oid, {})
+            raise OrderNotFound("no such order")
+
+        stop = await long_with(s, x)
+        x.edit_order = refuses
+        await s.act(lambda st: st.modify_order(stop, 96.0, 1.0))
+        assert [r[:2] for r in x.asked()] == [("edit", STOP)] + [("fetch", STOP)] * questions
+        assert s.news() == [] and s.closed == []
+        [(_, problem)] = s.problems()
+        assert "no such order" in problem
+
+    play(script, exchange_id, SWAP, broker_class=broker_for(exchange_id))
+
+
+@each_cancel
+@pytest.mark.parametrize("exchange_id, symbol, sent", [
+    ("binance", SWAP, SENT), ("okx", SWAP, SENT), ("gate", SPOT, SENT), ("bybit", SPOT, STOP),
+    ("kucoin", SPOT, STOP)])
+def test_a_refused_cancel_asks_about_the_order_that_the_stop_has_sent(
+        exchange_id, symbol, sent, cancel):
+    """The stop has triggered, and the update that told of the fill is lost."""
+    async def script(s, x):
+        async def refuses(oid, sym=None, params=None):
+            x._note_request("cancel", oid, params)
+            raise ExchangeError("ORDER_FINISHED")
+
+        stop = await long_with(s, x)
+        story = Story(x)
+        await story.happen(s)
+        assert (stop, "TRIGGERED") in s.news()
+        x.fill_unseen(sent, 1.0, 95.0)
+        x.asked()
+        x.cancel_order = refuses
+        await s.act(lambda st: cancel(st, stop))
+        assert [r[:2] for r in x.asked()] == [("cancel", sent), ("fetch", sent)]
+        assert s.news() == [(stop, "FILLED", 1.0, 95.0)] and s.closed == [stop]
+        assert ["ORDER_FINISHED" in text for _, text in s.problems()] == [True]
+
+    play(script, exchange_id, symbol)
+
+
+@each_cancel
+@pytest.mark.parametrize("exchange_id", ["bybit", "kucoin"])
+def test_a_stop_that_is_filled_is_found_whatever_the_second_refusal_says(exchange_id, cancel):
+    async def script(s, x):
+        async def refuses(oid, sym=None, params=None):
+            x._note_request("cancel", oid, params)
+            raise OrderNotFound(oid) if params else ExchangeError("ORDER_FINISHED")
+
+        stop = await long_with(s, x)
+        if exchange_id == "kucoin":
+            show_a_stop_of_kucoin_that_has_fired(x, True)
+        fires_and_is_filled(x)
+        x.cancel_order = refuses
+        await s.act(lambda st: cancel(st, stop))
+        assert [r[0] for r in x.asked()][:3] == ["cancel", "cancel", "fetch"]
+        is_filled(s, x, stop)
+        assert {text for _, text in s.problems()} == {"ExchangeError: ORDER_FINISHED"}
+
+    play(script, exchange_id, SPOT)
 
 
 @each_cancel

@@ -1359,7 +1359,7 @@ class Shards
 
   GatewayCounters counters;
   SessionRegistry registry;
-  FixSessionHost host;
+  FixSessionHost host{SymbolScales{}};
   FixSessionSidecar sidecar;
 
  private:

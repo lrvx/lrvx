@@ -26,6 +26,7 @@
 #include "lrvx/replay/delta_book.h"
 #include "lrvx/risk/abstract_risk_manager.h"
 #include "lrvx/strategy/abstract_signal_handler.h"
+#include "lrvx/strategy/refused_order.h"
 #include "lrvx/strategy/strategy.h"
 #include "lrvx/validation/abstract_order_validator.h"
 
@@ -41,6 +42,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -275,8 +277,14 @@ class BacktestRunner : public ISignalHandler
 
   /// Called once for every signal that is dropped, on the thread that emitted
   /// it, before onSignal returns. An OCO whose either leg is refused is one
-  /// drop. Unset: a drop is silent.
+  /// drop. The strategy and the execution listeners are told as well, with
+  /// REJECTED, or REPLACE_REJECTED for a Modify of an order on record, once the
+  /// callback the signal came from has returned.
   void setSignalDropHandler(SignalDropHandler handler) { _onSignalDrop = std::move(handler); }
+
+  /// Tells the strategy of the orders refused so far. A run does it after every
+  /// event; for a caller that hands the events to the strategy itself.
+  void tellRefused();
 
   // ========== Non-interactive mode ==========
 
@@ -423,6 +431,12 @@ class BacktestRunner : public ISignalHandler
   [[nodiscard]] BacktestResult result() const;
   [[nodiscard]] BacktestResult extractResult();
 
+  /// Sets the price the results value an open position of `symbol` at: the
+  /// last one this run replayed, a trade's price or a bar's close. Book
+  /// records do not move it. The runs call this themselves; a caller that
+  /// feeds executor() trade by trade instead has to call it for every trade.
+  void noteLastPrice(SymbolId symbol, Price price);
+
   // ISignalHandler
   void onSignal(const Signal& signal) override;
 
@@ -462,9 +476,13 @@ class BacktestRunner : public ISignalHandler
   std::optional<SymbolId> symbolOfSent(OrderId id);
   // `order` as the gates' rule for the Modify `sig` reads it.
   OrderAtWork atWork(const Order& order, const Signal& sig) const;
-  bool passesPreTradeGate(const Order& order, const Signal& signal);
+  // The reason of the gate that says no, nullopt when all let the order pass.
+  std::optional<std::string> preTradeRefusal(const Order& order, const Signal& signal);
   bool canTake(const IOrderExecutor& executor, ExecutorCall call, const Signal& signal);
+  // Keeps the answer to a dropped signal until tellRefused().
+  void answer(OrderEvent event);
   SignalDropHandler _onSignalDrop;
+  HeldOrderEvents _refused;
   // Routes an executor's order events into the position tracker, PnL
   // tracker and listener chain. Called by the built-in executor and by a
   // venue executor.
@@ -538,9 +556,6 @@ class BacktestRunner : public ISignalHandler
   // Hands the venue's fee ladder (when there is one) to a result before it
   // replays the fills, so the fills are priced at the venue's tier.
   void attachFeeSchedule(BacktestResult& res) const;
-  // The last price this run replayed for `symbol`: a trade's price, or a
-  // bar's close on bar replay. Book records do not move it.
-  void noteLastPrice(SymbolId symbol, Price price);
   bool hasLastPrice(SymbolId symbol) const;
   // Marks every open position in `res` at the last price the run saw for
   // its symbol.

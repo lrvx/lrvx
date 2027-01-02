@@ -43,7 +43,7 @@ Amount usd(double v) { return amountOf(Volume::fromDouble(v)); }
 void test_collateral()
 {
   std::printf("test_collateral\n");
-  CollateralSchedule sched;
+  CollateralSchedule sched{SymbolScales{}};
   sched.configure(USD, px(1.0).raw(), /*haircut*/ 0);       // quote asset: par, no haircut
   sched.configure(BTC, px(30000).raw(), /*haircut*/ 2000);  // 20% haircut
   sched.configure(ETH, px(2000).raw(), /*haircut*/ 1000);   // 10% haircut

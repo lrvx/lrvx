@@ -1012,7 +1012,7 @@ TEST(NumbersOfAnotherRun, TheFirstJsonReportIsNumberOne)
       [&](const OutboundEvent& e, uint64_t seq, int64_t, std::vector<uint8_t>& out)
       {
         numbers.push_back(seq);
-        sent = RestJson::encode(e);
+        sent = RestJson::encode(SymbolScales{}, e);
         out.assign(sent.begin(), sent.end());
         return !sent.empty();
       },

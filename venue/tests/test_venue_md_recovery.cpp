@@ -25,8 +25,13 @@
 
 #include <chrono>
 #include <cstdio>
+#include <deque>
+#include <functional>
+#include <future>
 #include <map>
 #include <memory>
+#include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -743,4 +748,560 @@ TEST(MdRecovery, EngineSuite)
   test_status_and_derivatives_over_multicast_and_recovery();
   std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
   EXPECT_EQ(g_failures, 0);
+}
+
+namespace
+{
+// Datagrams handed over one by one: what is queued when is up to the test, not
+// to a socket.
+struct ScriptedSubscriber
+{
+  std::deque<MdMessage> queue;
+
+  bool recv(MdMessage& out)
+  {
+    if (queue.empty())
+    {
+      return false;
+    }
+    out = queue.front();
+    queue.pop_front();
+    return true;
+  }
+};
+
+// One run of the venue: an engine and a publisher with its own epoch.
+struct VenueRun
+{
+  ConsumerBook reference;
+  std::unique_ptr<MarketDataPublisher<>> md;
+  std::unique_ptr<MatchingEngine<MatchingBook>> eng;
+
+  VenueRun(ScriptedSubscriber& wire, uint64_t epoch, uint64_t lost = 0)
+  {
+    md = std::make_unique<MarketDataPublisher<>>(
+        [this, &wire, lost](const MdMessage& m)
+        {
+          reference.apply(m);
+          if (m.seq != lost)
+          {
+            wire.queue.push_back(m);
+          }
+        },
+        px(0.01), SYM, epoch);
+    eng = std::make_unique<MatchingEngine<MatchingBook>>(
+        cfg(), [this](const OutboundEvent& e)
+        { md->onEvent(e, eng->engineTimeNs()); });
+  }
+};
+
+struct RecoveringBook
+{
+  RecoveringMdSubscriberT<ScriptedSubscriber> sub;
+  ConsumerBook book;
+  uint64_t covered{0};  // the number the last book reached
+  uint64_t books{0};
+  uint64_t alreadyCovered{0};  // messages handed over after a book that counts them
+
+  RecoveringBook(ScriptedSubscriber& wire, int port)
+      : sub(wire, config(port))
+  {
+    sub.onSnapshot(
+        [this](SymbolId, const MdSnapshotBegin& b, const std::vector<MdMessage>& orders)
+        {
+          ++books;
+          covered = b.lastSeq;
+          book.clear();
+          for (const MdMessage& m : orders)
+          {
+            book.apply(m);
+          }
+        });
+  }
+
+  static RecoveringMdSubscriberT<ScriptedSubscriber>::Config config(int port)
+  {
+    RecoveringMdSubscriberT<ScriptedSubscriber>::Config c;
+    c.port = static_cast<uint16_t>(port);
+    return c;
+  }
+
+  // Everything there is to read, as a consumer reads it.
+  size_t drain()
+  {
+    size_t n = 0;
+    MdMessage m;
+    while (sub.recv(m))
+    {
+      ++n;
+      alreadyCovered += books != 0 && m.seq <= covered ? 1 : 0;
+      book.apply(m);
+    }
+    return n;
+  }
+};
+}  // namespace
+
+// A number past the end of the stream is one from another run of the venue.
+// "Nothing new" would leave the consumer with a book that is no longer true.
+TEST(MdRecoveryPosition, ANumberTheFeedHasNotReachedIsAnsweredWithTheBook)
+{
+  ScriptedSubscriber wire;
+  VenueRun run(wire, 1111);
+  MdRecoveryServer rec;
+  rec.addPublisher(*run.md);
+  ASSERT_GT(rec.start(0), 0);
+  for (int i = 1; i <= 10; ++i)
+  {
+    run.eng->submit(limit(static_cast<OrderId>(i), Side::SELL, 100 + i, i));
+  }
+
+  for (const uint64_t from : {uint64_t{12}, uint64_t{5000}})
+  {
+    SCOPED_TRACE(from);
+    MdRecoveryClient::Result r;
+    ASSERT_EQ(client(rec.port()).recover(SYM, from, r), MdRecoveryClient::Status::Ok);
+    EXPECT_TRUE(r.snapshot);
+    EXPECT_EQ(r.messages.size(), 10u);
+    EXPECT_EQ(r.lastSeq, 10u);
+    EXPECT_EQ(r.epoch, 1111u);
+  }
+
+  // The next number is not past the end: the consumer has everything.
+  MdRecoveryClient::Result next;
+  ASSERT_EQ(client(rec.port()).recover(SYM, 11, next), MdRecoveryClient::Status::Ok);
+  EXPECT_FALSE(next.snapshot);
+  EXPECT_TRUE(next.messages.empty());
+  EXPECT_EQ(next.lastSeq, 10u);
+  rec.stop();
+}
+
+// The venue restarts, and an order is placed and canceled before the consumer
+// reads the first message of the new run. The book it recovers counts both, so
+// neither may be handed over after it: the order would stay in the consumer's
+// book for good, here as the best bid.
+TEST(MdRecoveryRestart, NothingTheBookCountsIsHandedOverAfterIt)
+{
+  ScriptedSubscriber wire;
+  VenueRun before(wire, 1111);
+  MdRecoveryServer rec;
+  rec.addPublisher(*before.md);
+  ASSERT_GT(rec.start(0), 0);
+  RecoveringBook consumer(wire, rec.port());
+  before.eng->submit(limit(1, Side::BUY, 99, 2));
+  EXPECT_EQ(consumer.drain(), 1u);
+  EXPECT_TRUE(sameBook(consumer.book, before.reference));
+
+  VenueRun after(wire, 2222);
+  rec.addPublisher(*after.md);
+  after.eng->submit(limit(1, Side::BUY, 105, 7));
+  after.eng->submit(CancelOrder{1, SYM, {}, 1});
+  after.eng->submit(limit(2, Side::BUY, 98, 1));
+  consumer.drain();
+  EXPECT_EQ(consumer.sub.epochChanges(), 1u);
+  EXPECT_EQ(consumer.books, 1u);
+  EXPECT_EQ(consumer.covered, 3u);
+  EXPECT_EQ(consumer.alreadyCovered, 0u);
+  EXPECT_TRUE(sameBook(consumer.book, after.reference));
+
+  // The stream goes on from the book.
+  after.eng->submit(limit(3, Side::SELL, 101, 4));
+  EXPECT_EQ(consumer.drain(), 1u);
+  EXPECT_EQ(consumer.sub.expected(SYM), 5u);
+  EXPECT_TRUE(sameBook(consumer.book, after.reference));
+  rec.stop();
+}
+
+// The same restart when the first message of the new run is lost.
+TEST(MdRecoveryRestart, ALostFirstMessageMakesNoDifference)
+{
+  ScriptedSubscriber wire;
+  VenueRun before(wire, 1111);
+  MdRecoveryServer rec;
+  rec.addPublisher(*before.md);
+  ASSERT_GT(rec.start(0), 0);
+  RecoveringBook consumer(wire, rec.port());
+  before.eng->submit(limit(1, Side::BUY, 99, 2));
+  consumer.drain();
+
+  VenueRun after(wire, 2222, /*lost*/ 1);
+  rec.addPublisher(*after.md);
+  after.eng->submit(limit(1, Side::BUY, 105, 7));
+  after.eng->submit(CancelOrder{1, SYM, {}, 1});
+  after.eng->submit(limit(2, Side::BUY, 98, 1));
+  consumer.drain();
+  EXPECT_EQ(consumer.alreadyCovered, 0u);
+  EXPECT_TRUE(sameBook(consumer.book, after.reference));
+  after.eng->submit(limit(3, Side::SELL, 101, 4));
+  EXPECT_EQ(consumer.drain(), 1u);
+  EXPECT_TRUE(sameBook(consumer.book, after.reference));
+  rec.stop();
+}
+
+// A message is lost, and the venue restarts before the consumer has asked for
+// it again. The new run answers, with a replay if it has reached the number and
+// with its book if it has not, and its book is what the consumer ends up with.
+TEST(MdRecoveryRestart, TheAnswerToAnOldGapComesFromTheNewRun)
+{
+  // Number 5 is the lost one. With 4 sent it is the next one of the new run, and
+  // the replay is empty.
+  for (const int sent : {0, 2, 4, 8})
+  {
+    SCOPED_TRACE("the new run has sent " + std::to_string(sent));
+    ScriptedSubscriber wire;
+    VenueRun before(wire, 1111, /*lost*/ 5);
+    MdRecoveryServer rec;
+    rec.addPublisher(*before.md);
+    ASSERT_GT(rec.start(0), 0);
+    RecoveringBook consumer(wire, rec.port());
+    for (OrderId id = 1; id <= 4; ++id)
+    {
+      before.eng->submit(limit(id, Side::BUY, 99, 1));
+    }
+    EXPECT_EQ(consumer.drain(), 4u);
+    before.eng->submit(limit(5, Side::BUY, 98, 1));
+    before.eng->submit(limit(6, Side::BUY, 97, 1));
+
+    // The answer is there before any message of the new run.
+    ScriptedSubscriber late;
+    VenueRun after(late, 2222);
+    rec.addPublisher(*after.md);
+    for (int i = 1; i <= sent; ++i)
+    {
+      after.eng->submit(limit(static_cast<OrderId>(100 + i), Side::SELL, 101 + i, i));
+    }
+    EXPECT_EQ(consumer.drain(), 0u) << "a replay is no continuation of another run";
+    EXPECT_EQ(consumer.sub.epochChanges(), 1u);
+    EXPECT_EQ(consumer.sub.resendsRecovered(), 0u);
+    EXPECT_EQ(consumer.books, 1u);
+    EXPECT_EQ(consumer.covered, static_cast<uint64_t>(sent));
+    EXPECT_TRUE(sameBook(consumer.book, after.reference));
+    for (const auto& [id, order] : consumer.book.orders)
+    {
+      EXPECT_GT(id, 100u) << "an order of the old run";
+    }
+
+    // The stream goes on from the book, and the restart is not counted again.
+    after.eng->submit(limit(200, Side::BUY, 96, 3));
+    wire.queue.swap(late.queue);
+    EXPECT_EQ(consumer.drain(), 1u);
+    EXPECT_EQ(consumer.alreadyCovered, 0u);
+    EXPECT_EQ(consumer.sub.epochChanges(), 1u);
+    EXPECT_EQ(consumer.books, 1u);
+    EXPECT_TRUE(sameBook(consumer.book, after.reference));
+    rec.stop();
+  }
+}
+
+// The server closes without a word when it has no publisher for the symbol. Asked
+// for the book, that is a failure like any other: recv() gives up and returns.
+TEST(MdRecoveryUnknownSymbol, TheReaderGivesUpAndRecoversOnceThePublisherIsThere)
+{
+  enum class Seen
+  {
+    Gap,
+    DeepGap,
+    Restart
+  };
+  for (const Seen seen : {Seen::Gap, Seen::DeepGap, Seen::Restart})
+  {
+    SCOPED_TRACE(seen == Seen::Gap ? "a gap" : seen == Seen::DeepGap ? "a deep gap"
+                                                                     : "a restart");
+    ScriptedSubscriber wire;
+    VenueRun run(wire, 1111);
+    MdRecoveryServer rec;
+    ASSERT_GT(rec.start(0), 0);
+    RecoveringBook consumer(wire, rec.port());
+    run.eng->submit(limit(1, Side::BUY, 99, 1));
+    EXPECT_EQ(consumer.drain(), 1u);
+
+    std::unique_ptr<VenueRun> next;
+    if (seen == Seen::Restart)
+    {
+      next = std::make_unique<VenueRun>(wire, 2222);
+      next->eng->submit(limit(1, Side::BUY, 98, 1));
+    }
+    else
+    {
+      const OrderId last = seen == Seen::Gap ? 3 : 900;
+      for (OrderId id = 2; id <= last; ++id)
+      {
+        run.eng->submit(limit(id, Side::BUY, 98, 1));
+      }
+      wire.queue.erase(wire.queue.begin(), wire.queue.end() - 1);  // only the last arrives
+    }
+    VenueRun& now = next ? *next : run;
+
+    std::future<size_t> reading = std::async(std::launch::async, [&consumer]
+                                             { return consumer.drain(); });
+    const bool returned = reading.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+    EXPECT_TRUE(returned) << "recv() goes on asking";
+    rec.addPublisher(*now.md);  // also ends the reading that did not return
+    reading.get();
+    if (!returned)
+    {
+      continue;
+    }
+    EXPECT_EQ(consumer.sub.recoveriesFailed(), 1u);
+    EXPECT_EQ(consumer.sub.resendsRecovered(), 0u);
+    EXPECT_EQ(consumer.sub.snapshotsRecovered(), 0u);
+
+    if (seen != Seen::Restart)
+    {
+      // The hole is still there, and the messages after it ask again.
+      for (uint64_t i = 0; i < GapDetector::Config{}.reraiseAfter; ++i)
+      {
+        now.eng->submit(limit(1000 + i, Side::BUY, 97, 2));
+      }
+      consumer.drain();
+      EXPECT_EQ(consumer.sub.recoveriesFailed(), 1u);
+      EXPECT_TRUE(sameBook(consumer.book, now.reference));
+    }
+    rec.stop();
+  }
+}
+
+// A server that is going down reads the request and closes. However long that
+// lasts, the reader asks for the book maxAttempts times and no more.
+TEST(MdRecoveryClosedConnection, TheReaderAsksForTheBookAsOftenAsItIsAllowedTo)
+{
+  for (const bool restart : {false, true})
+  {
+    SCOPED_TRACE(restart ? "a restart" : "a gap");
+    std::atomic<int> requests{0};
+    SocketAcceptor closing;
+    const int port = closing.start(0, [&requests](net::Handle fd)
+                                   {
+                                     std::vector<uint8_t> request;
+                                     requests += net::readFrame(fd, request) ? 1 : 0; });
+    ASSERT_GT(port, 0);
+    ScriptedSubscriber wire;
+    wire.queue.push_back(MdMessage{MdType::AddOrder, 1, SYM, 1, Side::BUY, px(99), qty(1), 0, 1111});
+    wire.queue.push_back(restart ? MdMessage{MdType::AddOrder, 1, SYM, 1, Side::BUY, px(98), qty(1), 0, 2222}
+                                 : MdMessage{MdType::AddOrder, 3, SYM, 3, Side::BUY, px(98), qty(1), 0, 1111});
+    RecoveringBook consumer(wire, port);
+    std::future<size_t> reading = std::async(std::launch::async, [&consumer]
+                                             { return consumer.drain(); });
+    EXPECT_EQ(reading.wait_for(std::chrono::seconds(10)), std::future_status::ready)
+        << "recv() goes on asking";
+    closing.stop();  // also ends the reading that did not return
+    reading.get();
+    EXPECT_EQ(consumer.sub.recoveriesFailed(), 1u);
+    // After a gap the missing messages are asked for first.
+    EXPECT_EQ(requests.load(), consumer.config(port).maxAttempts + (restart ? 0 : 1));
+  }
+}
+
+// What was held behind a gap goes on from the end of a book of the same run. A
+// book of another run ends it: the numbers only look like its own.
+TEST(MdGapDetectorReset, HeldMessagesGoOnInTheirOwnRunOnly)
+{
+  using Numbers = std::vector<std::pair<uint64_t, uint64_t>>;  // epoch, seq
+  struct Case
+  {
+    uint64_t epoch;
+    uint64_t next;
+    Numbers atOnce;
+  };
+  const auto message = [](uint64_t epoch, uint64_t seq)
+  { return MdMessage{MdType::AddOrder, seq, SYM, seq, Side::BUY, px(99), qty(1), 0, epoch}; };
+  for (const Case& t : {Case{1111, 4, {{1111, 4}, {1111, 5}}}, Case{1111, 5, {{1111, 5}}},
+                        Case{2222, 4, {}}, Case{2222, 2, {}}})
+  {
+    SCOPED_TRACE(std::to_string(t.epoch) + " from " + std::to_string(t.next));
+    GapDetector gd;
+    Numbers got;
+    const auto deliver = [&got](const MdMessage& m)
+    { got.emplace_back(m.epoch, m.seq); };
+    for (const uint64_t seq : {uint64_t{1}, uint64_t{4}, uint64_t{5}})
+    {
+      gd.observe(message(1111, seq), deliver);
+    }
+    ASSERT_EQ(got, (Numbers{{1111, 1}}));
+
+    got.clear();
+    gd.reset(SYM, t.epoch, t.next, deliver);
+    EXPECT_EQ(got, t.atOnce);
+
+    // Nor do they come later, when the run of the book reaches their numbers.
+    Numbers whole;
+    for (uint64_t seq = t.next; seq <= 6; ++seq)
+    {
+      whole.emplace_back(t.epoch, seq);
+    }
+    for (uint64_t seq = gd.expected(SYM); seq <= 6; ++seq)
+    {
+      gd.observe(message(t.epoch, seq), deliver);
+    }
+    EXPECT_EQ(got, whole);
+  }
+}
+
+namespace
+{
+// The same datagrams, and the test hears of each before the consumer has it.
+struct AnnouncingSubscriber : ScriptedSubscriber
+{
+  std::function<void(const MdMessage&)> announce;
+
+  bool recv(MdMessage& out)
+  {
+    if (!ScriptedSubscriber::recv(out))
+    {
+      return false;
+    }
+    if (announce)
+    {
+      announce(out);
+    }
+    return true;
+  }
+};
+
+// A publisher stopped inside its second message, where nothing can be read
+// from it. It goes on when it is let go, at the latest at the end.
+struct StoppedPublisher
+{
+  std::promise<void> inside;
+  std::promise<void> go;
+  bool gone{false};
+  std::unique_ptr<MarketDataPublisher<>> md;
+  std::unique_ptr<MatchingEngine<MatchingBook>> eng;
+  std::future<void> publishing;
+
+  explicit StoppedPublisher(uint64_t epoch)
+  {
+    md = std::make_unique<MarketDataPublisher<>>(
+        [this, mayGo = go.get_future().share()](const MdMessage& m)
+        {
+          if (m.seq == 2)
+          {
+            inside.set_value();
+            EXPECT_EQ(mayGo.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+          }
+        },
+        px(0.01), SYM, epoch);
+    eng = std::make_unique<MatchingEngine<MatchingBook>>(
+        cfg(), [this](const OutboundEvent& e)
+        { md->onEvent(e, eng->engineTimeNs()); });
+    eng->submit(limit(1, Side::BUY, 99, 2));
+    publishing = std::async(std::launch::async, [this]
+                            { eng->submit(limit(2, Side::BUY, 98, 1)); });
+    EXPECT_EQ(inside.get_future().wait_for(std::chrono::seconds(10)), std::future_status::ready);
+  }
+
+  ~StoppedPublisher() { letGo(); }
+
+  void letGo()
+  {
+    if (!gone)
+    {
+      gone = true;
+      go.set_value();
+    }
+  }
+};
+}  // namespace
+
+// The recovery server is away for a moment, so a message of another symbol is
+// received while the book is still being asked for, and waits. The book takes
+// the place of what was received of its own symbol and of nothing else.
+TEST(MdRecoverySymbols, TheBookOfOneLeavesTheMessagesOfAnother)
+{
+  constexpr SymbolId kOther = 2;
+  AnnouncingSubscriber wire;
+  VenueRun before(wire, 1111);
+  MdRecoveryServer rec;
+  rec.addPublisher(*before.md);
+  const int port = rec.start(0);
+  ASSERT_GT(port, 0);
+
+  RecoveringMdSubscriberT<AnnouncingSubscriber>::Config config;
+  config.port = static_cast<uint16_t>(port);
+  config.initialBackoff = std::chrono::milliseconds(1);
+  RecoveringMdSubscriberT<AnnouncingSubscriber> sub(wire, config);
+  std::vector<MdMessage> got;
+  std::vector<size_t> books;  // how many messages had been handed over at each
+  sub.onSnapshot([&](SymbolId, const MdSnapshotBegin&, const std::vector<MdMessage>&)
+                 { books.push_back(got.size()); });
+  const auto drain = [&]
+  {
+    MdMessage m;
+    while (sub.recv(m))
+    {
+      got.push_back(m);
+    }
+  };
+  before.eng->submit(limit(1, Side::BUY, 99, 2));
+  drain();
+  ASSERT_EQ(got.size(), 1u);
+  got.clear();
+
+  // The first message of the new run is lost, so none of them can be handed
+  // over ahead of the book.
+  rec.stop();
+  VenueRun after(wire, 2222, /*lost*/ 1);
+  rec.addPublisher(*after.md);
+  after.eng->submit(limit(1, Side::BUY, 98, 1));
+  after.eng->submit(limit(2, Side::BUY, 97, 1));
+  wire.queue.push_back(
+      MdMessage{MdType::AddOrder, 1, kOther, 900, Side::BUY, px(55), qty(3), 0, 3333});
+  bool back = false;
+  wire.announce = [&](const MdMessage& m)
+  {
+    if (m.symbol == kOther)
+    {
+      back = rec.start(static_cast<uint16_t>(port)) == port;
+    }
+  };
+  drain();
+  EXPECT_TRUE(back) << "the recovery server did not come back";
+  EXPECT_EQ(books, std::vector<size_t>{0});
+  ASSERT_EQ(got.size(), 1u) << "the message of the other symbol is gone";
+  EXPECT_EQ(got[0].symbol, kOther);
+  EXPECT_EQ(got[0].id, 900u);
+  rec.stop();
+}
+
+// Once registering returns, the publisher that was there may be destroyed, so
+// it does not return while an answer is being read from it.
+TEST(MdRecoveryReplacement, ItWaitsForTheAnswerThatIsBeingRead)
+{
+  StoppedPublisher run(1111);
+  MdRecoveryServer rec;
+  rec.addPublisher(*run.md);
+  ASSERT_GT(rec.start(0), 0);
+  // From here to letGo() nothing may leave the test.
+  MdRecoveryClient::Result answer;
+  std::future<MdRecoveryClient::Status> asking = std::async(
+      std::launch::async, [&]
+      { return MdRecoveryClient("127.0.0.1", static_cast<uint16_t>(rec.port()),
+                                std::chrono::seconds(10))
+            .recover(SYM, 0, answer); });
+
+  // The read cannot end before letGo(). Until it begins, registering returns at
+  // once; the publisher is replaced by itself, so that it can be tried again.
+  std::future<void> registering;
+  bool waits = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!waits && std::chrono::steady_clock::now() < deadline)
+  {
+    registering = std::async(std::launch::async, [&]
+                             { rec.addPublisher(*run.md); });
+    waits = registering.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout;
+    if (!waits)
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  EXPECT_TRUE(waits) << "a publisher was replaced while it was being read";
+  run.letGo();
+  registering.wait();
+
+  ASSERT_EQ(asking.get(), MdRecoveryClient::Status::Ok);
+  EXPECT_TRUE(answer.snapshot);
+  EXPECT_EQ(answer.epoch, 1111u);
+  EXPECT_EQ(answer.lastSeq, 2u);
+  EXPECT_EQ(answer.messages.size(), 2u);
+  rec.stop();
 }

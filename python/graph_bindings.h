@@ -91,6 +91,7 @@ class PyIndicatorGraph
       v = static_cast<const double*>(b.ptr);
     }
 
+    requireFiniteRows("set_bars", n, {{"close", c}, {"high", h}, {"low", l}, {"volume", v}});
     std::vector<lrvx::Bar> bars(n);
     for (size_t i = 0; i < n; ++i)
     {
@@ -168,6 +169,7 @@ class PyIndicatorGraph
     double h = high.value_or(close);
     double l = low.value_or(close);
     double v = volume.value_or(0.0);
+    requireFinite("step", {{"close", close}, {"high", h}, {"low", l}, {"volume", v}});
     bar.open = lrvx::Price::fromDouble(close);
     bar.high = lrvx::Price::fromDouble(h);
     bar.low = lrvx::Price::fromDouble(l);

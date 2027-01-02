@@ -116,6 +116,8 @@ There is no `by_side` parameter. An "open price for buys" is not a generally use
 
 Maintains the full ladder per symbol from `BookSnapshot` / `BookDelta` events and, at each bucket boundary, emits the latest state observed inside the closed bucket as up to `levels` rows per side. One row pairs the bid and the ask at the same depth (`level=0` is top of book); the shorter side is zero-padded, so a row can carry a bid and a zero ask. Buckets with no book events for a symbol produce no rows; the state at the end of the walk is emitted as the trailing bucket.
 
+When the reader has a start time (`from_ns`), the walk can begin between two snapshots. A delta only says what changed, so the book of a symbol begins with its first snapshot in the range, and there are no rows for the symbol until then. Start early enough to include a snapshot. Without a start time, a tape that has only deltas is rebuilt from them.
+
 Row fields: `bucket_ts_ns`, `symbol_id`, `level`, `flags`, `bid_price_raw`, `bid_qty_raw`, `ask_price_raw`, `ask_qty_raw`. Rows are sorted by `(bucket_ts_ns, symbol_id, level)` ascending. `flags` bit 0 (`kFlagCrossed`, value 1) marks a bucket where the best bid was `>=` the best ask. A zero price and qty on one side means no level at that depth.
 
 `event_filter` is accepted for a uniform signature, but only book events ever contribute — a `Trades` filter yields an empty result. `bucket_ns` and `levels` must both be `> 0`.

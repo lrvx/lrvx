@@ -51,7 +51,7 @@ struct BacktestConfig
 | `cancelAckLatencyNs` | 0 | Base round-trip delay between `cancelOrder()` and `CANCELED`. Zero preserves the synchronous legacy behavior. Positive turns cancels async: `PENDING_CANCEL` fires immediately, `CANCELED` when sim time reaches `now + sampled_latency`, and the order may still fill in that window (late-cancel-after-fill race) |
 | `cancelAckJitterNs` | 0 | Uniform jitter band; sampled latency is drawn from `[base - jitter, base + jitter]` |
 | `cancelAckSeed` | 42 | Seed making the ack-latency sampling reproducible across runs. Shared by the replace model |
-| `replaceAckLatencyNs` | 0 | Mirrors the cancel model. Positive turns replace async: `REPLACE_SUBMITTED` fires immediately, `REPLACE_ACCEPTED` + `REPLACED` when the deadline elapses, and `REPLACE_REJECTED` when the original filled inside the window |
+| `replaceAckLatencyNs` | 0 | Mirrors the cancel model. Positive turns replace async: `REPLACE_SUBMITTED` fires immediately, `REPLACE_ACCEPTED` + `REPLACED` when the deadline elapses, and `REPLACE_REJECTED` when the original filled, was cancelled, expired or was rejected inside the window |
 | `replaceAckJitterNs` | 0 | Jitter band for the replace ack |
 | `submitAckLatencyNs` | 0 | Positive defers `ACCEPTED` until the sampled deadline. The order does not participate in queue matching or fills until then. A `POST_ONLY` order that becomes marketable during the window is `REJECTED` with `reject_reason = "late_post_only_crossed"` |
 | `submitAckJitterNs` | 0 | Jitter band for the submit ack |
@@ -160,7 +160,10 @@ statistic, `totalFees` and `netPnl` included, and `finalCapital` equals
 
 The open position is valued separately. `unrealizedPnl` is the sum over symbols
 of `(mark - entry) * qty` for a long and `(entry - mark) * qty` for a short,
-with `entry` the average entry price and no exit fee; `finalEquity` is
+with `entry` the average entry price and no exit fee. An average is shown
+rounded down to 1e-8 and the PnL, here and in `trades()`, is counted from the
+exact one: for a large position in a cheap coin it can differ from the same
+formula on the shown price by up to 1e-8 per coin. `finalEquity` is
 `initialCapital + netPnl + unrealizedPnl`, also when no trade has closed.
 `markPrice(symbol, price)` sets the mark (the last call wins); a symbol never
 marked is valued at its last fill. `BacktestRunner` marks its result at the

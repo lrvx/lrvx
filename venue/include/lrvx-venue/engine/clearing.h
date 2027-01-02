@@ -50,7 +50,7 @@ class Clearing
   {
     void* ctx{nullptr};
     // Reserved IM into position margin (stays reserved); returns the amount.
-    Amount (*consumeOrderIM)(void*, OrderId, int64_t qtyRaw){nullptr};
+    Amount (*consumeOrderIM)(void*, OrderId, int64_t qtyRaw, int64_t priceRaw){nullptr};
     // A reducing order's own reserved IM was not needed -> back to available.
     void (*releaseOrderIM)(void*, OrderId, int64_t qtyRaw, uint64_t acct){nullptr};
     // A liquidated account's resting orders go before its equity is judged.
@@ -286,7 +286,7 @@ class Clearing
     if (remaining > 0)
     {
       const Amount im =
-          (ledger_ != nullptr) ? hooks_.consumeOrderIM(hooks_.ctx, orderId, remaining) : 0;
+          (ledger_ != nullptr) ? hooks_.consumeOrderIM(hooks_.ctx, orderId, remaining, priceRaw) : 0;
       const int64_t absOld = iabs64(p.qtyRaw);
       const __int128 num =
           static_cast<__int128>(absOld) * p.entryRaw + static_cast<__int128>(remaining) * priceRaw;

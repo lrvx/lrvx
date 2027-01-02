@@ -128,6 +128,8 @@ const char* toString(CancelReason r) noexcept
       return "PositionLimitExceeded";
     case CancelReason::BookRefused:
       return "BookRefused";
+    case CancelReason::InsufficientFunds:
+      return "InsufficientFunds";
   }
   return "?";
 }

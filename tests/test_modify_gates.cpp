@@ -725,7 +725,7 @@ class Bench
   }
 
   void report(uint64_t id, lrvx::OrderEventStatus status, double fillQty = 0,
-              size_t strategy = 0)
+              size_t strategy = 0, bool isOfEarlierOrder = false)
   {
     OrderEvent ev;
     ev.status = status;
@@ -734,6 +734,7 @@ class Bench
     ev.order.type = OrderType::LIMIT;
     ev.fillQty = Quantity::fromDouble(fillQty);
     ev.fillPrice = Price::fromDouble(fillQty > 0 ? kMarket : 0);
+    ev.isOfEarlierOrder = isOfEarlierOrder;
     _engine ? _engine->reportOrderEvent(ev) : _runner->onOrderEvent(ev);
   }
   void reportFill(uint64_t id, double qty, size_t strategy = 0)
@@ -1502,6 +1503,21 @@ TEST_P(ModifyOnALiveHost, AfterAnAcceptedOneTheNewQuantityIsWhatIsLeft)
   bench.reportFill(order.id, 3.0);
   EXPECT_OUTCOME(bench.modify(order.id, 90, 6), order.dropped(90, 6, 'r'));
   EXPECT_OUTCOME(bench.modify(order.id, 90, 5), order.sent(90, 5, false));
+}
+
+// The venue placed a new order for the change, and the one before it reports a
+// fill only now.
+TEST_P(ModifyOnALiveHost, ALateFillOfTheOrderBeforeIsNotCountedAgainstTheNewOne)
+{
+  Bench bench(GetParam());
+  bench.withGates().withExecutor();
+  Resting order = buyLimit(bench, 10.0);
+  EXPECT_OUTCOME(bench.modify(order.id, 90, 8), order.sent(90, 8, false));
+
+  bench.report(order.id, lrvx::OrderEventStatus::PARTIALLY_FILLED, 3.0, 0, true);
+  bench.gates.refusing = 'r';
+  EXPECT_OUTCOME(bench.modify(order.id, 90, 8.5), order.dropped(90, 8.5, 'r'));
+  EXPECT_OUTCOME(bench.modify(order.id, 90, 8), order.sent(90, 8, false));
 }
 
 TEST_P(ModifyOnALiveHost, FillsAreCountedPerOrderAndOnlyWhenSomethingFilled)
@@ -3164,6 +3180,52 @@ TEST_P(ModifyWhileARequestWaits, AReplacementNotAcknowledgedYetIsWhatTheNextIsJu
     }
   };
   run(4);
+}
+
+TEST_P(ModifyWhileARequestWaits, AReplacementBeingAcceptedIsWhatTheNextIsJudgedAgainst)
+{
+  struct OnAccepted : lrvx::IOrderExecutionListener
+  {
+    OnAccepted() : IOrderExecutionListener(78) {}
+    std::function<void(OrderId)> then;
+    void onOrderReplaceAccepted(const Order& old, const Order&) override { then(old.id); }
+  } onAccepted;
+  runner.addExecutionListener(&onAccepted);
+  sim().setReplaceAckLatency(kMs / 2, 0);
+  OrderId limit = 0;
+  OrderId stop = 0;
+  size_t accepted = 0;
+  onAccepted.then = [&](OrderId id)
+  {
+    ++accepted;
+    if (id == limit)
+    {
+      expectRefused(limit, OrderType::LIMIT, 110, 3);
+      expectRefused(limit, OrderType::LIMIT, 109, 2);
+      return;
+    }
+    EXPECT_EQ(id, stop);
+    expectRefused(stop, OrderType::STOP_MARKET, 90, 2);
+    expectRefused(stop, OrderType::STOP_MARKET, 91, 3);
+  };
+  strategy->script = [&](size_t trade)
+  {
+    if (trade == 0)
+    {
+      validator.most = 100;
+      limit = sellLimit(110, 3);
+      stop = sellStop(90, 3);
+      expectPassed(limit, 109, 1, true);
+      expectPassed(stop, 91, 2, true);
+    }
+    else if (trade == 2)
+    {
+      EXPECT_EQ(accepted, 2u);
+      expectWorking(limit, OrderType::LIMIT, 109, 1);
+      expectWorking(stop, OrderType::STOP_MARKET, 91, 2);
+    }
+  };
+  run(3);
 }
 
 // A trailing stop is the one order whose price a Modify can leave alone, with
@@ -5448,6 +5510,9 @@ enum class Reach
 // - whether a request made in an event of the trade that fills its order comes
 //   too late for the order or finds it gone;
 // - the events that only say that a request was taken.
+//
+// What a gate refuses is told in the order it was asked for, after the step of
+// the trade and before the next trade.
 class BacktestSequence : public lrvx::IOrderExecutionListener
 {
  public:
@@ -5514,6 +5579,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     }
     TradesReader reader(_symbol, _trades, _comesWithABook);
     _runner.run(reader);
+    missRefusals();
     return _wrong.str().empty() ? "" : _steps.str() + "\n =>" + _wrong.str();
   }
 
@@ -5525,6 +5591,11 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
       return;
     }
     const OrderId id = event.order.id;
+    if (event.rejectReason == "kill_switch" || event.rejectReason == "order_validator" || event.rejectReason == "risk_manager")
+    {
+      hearOfRefusal(event);
+      return;
+    }
     // Events of a trade are told before the step that follows it.
     if (!_stepping)
     {
@@ -5594,6 +5665,13 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     std::set<std::string> reasons{""};
     size_t together{0};  // these come in any order
     bool mayBeMissing{false};
+  };
+
+  struct Refusal
+  {
+    Status status;
+    OrderId id;
+    std::string token;
   };
 
   struct Line
@@ -5791,6 +5869,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
       _wrong << " an event after the last trade";
       return;
     }
+    missRefusals();
     if (trade != 0 && _reach[trade] != Reach::All && _reach[trade] != _reach[trade - 1])
     {
       countWhatIsHeldAgain();
@@ -5805,6 +5884,34 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     {
       _steps << "\ntrade " << trade << " at " << market() << " x " << _trades[trade].second << ", reach "
              << static_cast<int>(_reach[trade]) << (_isStillUp ? ", late" : "") << (_isToCancelAll ? ", cancels all" : "");
+    }
+  }
+
+  void hearOfRefusal(const lrvx::OrderEvent& event)
+  {
+    if (_stepping)
+    {
+      _wrong << " a refusal is told inside the step";
+    }
+    if (_refusals.empty())
+    {
+      _wrong << " nothing was refused";
+      return;
+    }
+    const Refusal want = _refusals.front();
+    _refusals.pop_front();
+    if (event.status != want.status || event.order.id != want.id || event.rejectReason != want.token)
+    {
+      _wrong << " heard of " << nameOf(event.status) << " " << event.order.id << " " << event.rejectReason << ", want "
+             << nameOf(want.status) << " " << want.id << " " << want.token;
+    }
+  }
+
+  void missRefusals()
+  {
+    if (!_refusals.empty())
+    {
+      _wrong << " not told that " << _refusals.front().id << " was refused by " << _refusals.front().token;
     }
   }
 
@@ -6234,7 +6341,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     if (request.what == What::Cancel)
     {
       _answers.push_back({Status::CANCELED, request.id, {""}, request.together});
-      drop(request.id);
+      drop(request.id, request.together);
       return;
     }
     Line& line = _orders.at(request.id);
@@ -6253,9 +6360,16 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     }
   }
 
-  // The order is cancelled, and nobody is told about what was on its way to it.
-  void drop(OrderId id)
+  // The order is cancelled, and every replacement on its way to it is refused.
+  void drop(OrderId id, size_t together = 0)
   {
+    for (const Request& request : _onTheirWay)
+    {
+      if (request.id == id && request.what == What::Replace)
+      {
+        _answers.push_back({Status::REPLACE_REJECTED, id, {"unknown_order"}, together});
+      }
+    }
     std::erase_if(_onTheirWay, [&](const Request& request)
                   { return request.id == id; });
     _orders.erase(id);
@@ -6384,6 +6498,10 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     {
       takeIn(id);
     }
+    if (!passes)
+    {
+      _refusals.push_back({Status::REJECTED, id, gateToken(_asked.refusing)});
+    }
     if (_asked.asked != asked)
     {
       _wrong << " asked '" << _asked.asked << "', want '" << asked << "'";
@@ -6495,6 +6613,10 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
     }
     const std::vector<std::string> drops =
         passes ? std::vector<std::string>{} : std::vector<std::string>{gateToken(_asked.refusing)};
+    if (!passes)
+    {
+      _refusals.push_back({Status::REPLACE_REJECTED, id, drops[0]});
+    }
     if (_drops != drops)
     {
       _wrong << " " << _drops.size() << " drops, want " << drops.size() << (passes ? "" : " by " + drops[0]);
@@ -6594,6 +6716,7 @@ class BacktestSequence : public lrvx::IOrderExecutionListener
   bool _isMatched{false};            // against the trade that was met
   std::vector<OrderId> _ids;
   std::vector<std::string> _drops;
+  std::deque<Refusal> _refusals;  // not told yet
   std::ostringstream _steps;
   std::ostringstream _wrong;
 };

@@ -135,6 +135,11 @@ void MatchingEngine<Book>::processTriggers()
   {
     return;
   }
+  if (stops_.empty())
+  {
+    processOco();
+    return;
+  }
   stops_.updateTrailing(*ref);
   // The groups decided so far lose their other legs first: a stop whose sibling
   // has filled is canceled, however far the price has gone through it.
@@ -173,6 +178,7 @@ void MatchingEngine<Book>::processTriggers()
       return ref.has_value();
     };
     sink_(OrderTriggered{agg->id, cfg_.id, *ref, agg->accountId});
+    settlePeak(*agg);
     // Perp risk gates: a triggered stop re-enters matching HERE, not through
     // onNew, so it must run the same reduce-only cap + position-limit checks --
     // else a reduce-only stop opens an uncollateralized (im=0) position and a
@@ -210,15 +216,7 @@ void MatchingEngine<Book>::processTriggers()
     }
     else if (out.residualRests)
     {
-      RestingOrder rro{agg->id, agg->accountId, agg->price, out.leaves, agg->side};
-      rro.clientOrderId = agg->clientOrderId;
-      rro.reduceOnly = agg->reduceOnly;
-      // The triggered stop crossed as an aggressor before its residual
-      // rests -- out.filled is what it filled of itself. Stamped onto the
-      // RestingOrder for the same reason as validate.inl's residualRests
-      // branch: a later report on this order must not start its cumQty over
-      // at 0.
-      rro.cumQty = out.filled;
+      RestingOrder rro = asResting(*agg, agg->price, out.leaves, out.filled);
       // The open-order cap is about what rests, so it holds back the residual
       // and not the stop: that has traded what it could already.
       if (const RejectReason why = atOpenOrderCap(agg->accountId) ? RejectReason::TooManyOpenOrders
@@ -245,6 +243,7 @@ void MatchingEngine<Book>::processTriggers()
       else
       {
         trackResting(agg->id, agg->accountId, agg->stp, agg->session);
+        releaseAboveRestingPrice(agg->id);
         sink_(OrderAccepted{agg->id, cfg_.id, agg->side, agg->price,
                             out.leaves + lastLook_.heldQtyFor(agg->id), true, rro.leaves,
                             agg->accountId, agg->clientOrderId, out.filled});
@@ -264,6 +263,13 @@ void MatchingEngine<Book>::processTriggers()
   }
 }
 
+template <class Book>
+typename MatchingEngine<Book>::OpenOrder MatchingEngine<Book>::asOpen(const RestingOrder& ro)
+{
+  return OpenOrder{ro.accountId, ro.side, ro.price, ro.leaves + ro.hidden,
+                   ro.cumQty, ro.reduceOnly, ro.clientOrderId, ro.peak};
+}
+
 // The book's own record leaves out what open last-look holds took from it, and
 // counts a held slice of a resting maker as executed until the maker answers.
 // Nothing if the order neither rests nor would rest again if its hold is refused:
@@ -275,12 +281,7 @@ std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::op
   std::optional<OpenOrder> open;
   if (ro != nullptr)
   {
-    open = OpenOrder{ro->accountId, ro->side, ro->price, ro->leaves + ro->hidden,
-                     ro->cumQty, ro->reduceOnly, ro->clientOrderId};
-  }
-  if (!hasHoldsFor(id))
-  {
-    return open;
+    open = asOpen(*ro);
   }
   lastLook_.forEach(
       [&](const auto& h)
@@ -307,7 +308,8 @@ std::optional<typename MatchingEngine<Book>::OpenOrder> MatchingEngine<Book>::op
                              Quantity{},
                              filled,
                              maker ? h.makerReduceOnly : h.takerReduceOnly,
-                             maker ? h.makerClientOrderId : h.takerClientOrderId};
+                             maker ? h.makerClientOrderId : h.takerClientOrderId,
+                             maker ? h.makerPeak : h.takerPeak};
           }
           else if (filled < open->filled)
           {
@@ -375,8 +377,13 @@ template <class Book>
 void MatchingEngine<Book>::onModify(ModifyOrder m)
 {
   const uint64_t calledAs = m.idIs == OrderRef::ClientName ? m.id : 0;
-  const std::optional<OrderId> meant = orderNamed(m.id, m.idIs, m.accountId);
-  m.id = meant.value_or(m.id);
+  bool ambiguous = false;
+  if (m.idIs == OrderRef::ClientName)
+  {
+    const std::optional<OrderId> meant = orderNamed(m.id, m.idIs, m.accountId);
+    ambiguous = !meant;
+    m.id = meant.value_or(m.id);
+  }
   const auto refuseAs = [&](RejectReason r, uint64_t account)
   {
     sink_(CancelRejected{m.id, m.symbol, r, account, true, m.newClientOrderId, calledAs});
@@ -392,14 +399,17 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
     refuseAs(RejectReason::AmendNotPermitted, m.accountId);
     return;
   }
-  if (!meant)
+  if (ambiguous)
   {
     refuseAs(RejectReason::DuplicateClientOrderId, m.accountId);
     return;
   }
   // Ownership BEFORE any side effect: rejecting the order's holds is itself a
   // change to the owner's position, so a stranger must not get that far.
-  if (ownershipRefused(m.id, m.accountId))
+  const bool held = hasHoldsFor(m.id);
+  const RestingOrder* cur = held ? nullptr : book_.find(m.id);
+  if (cur != nullptr ? m.accountId != 0 && cur->accountId != m.accountId
+                     : ownershipRefused(m.id, m.accountId))
   {
     refuseAs(RejectReason::NotOrderOwner, m.accountId);
     return;
@@ -407,9 +417,11 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   // The amend is DECIDED before anything is touched. Rejecting the order's
   // holds (below) reshapes both the order and its reservation, so an amend
   // that is then refused would have destroyed a hold the order still needs --
-  // the order survives the refusal and its holds do not. So the order is read
-  // through openOrder(), which counts the held slices where they are.
-  const std::optional<OpenOrder> was = openOrder(m.id);
+  // the order survives the refusal and its holds do not. So an order with holds
+  // is read through openOrder(), which counts the held slices where they are.
+  const std::optional<OpenOrder> was = held             ? openOrder(m.id)
+                                       : cur != nullptr ? std::optional<OpenOrder>{asOpen(*cur)}
+                                                        : std::nullopt;
   if (!was)
   {
     refuseAs(RejectReason::UnknownOrder, m.accountId);
@@ -447,7 +459,7 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   // two rules is told about the same one as a new order.
   // The minimum is about the whole order, so what is left of a partly filled
   // one may be repriced however little it is.
-  if (newLeaves.raw() > 0 && newLeaves < was->remaining && was->filled + newLeaves < cfg_.minQty)
+  if (was->filled + newLeaves < cfg_.minQty && newLeaves.raw() > 0 && newLeaves < was->remaining)
   {
     refuse(RejectReason::InvalidQuantity);
     return;
@@ -470,14 +482,20 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   re.reduceOnly = was->reduceOnly;  // preserve reduce-only across the modify
 
   // Measured after the reduce-only cap, as it is for a new order.
-  NewOrder sized = re;
-  (void)perpRiskGate(sized);
-  if (const RejectReason r = shrinks ? RejectReason::None : sizeLimitRefusal(sized);
+  if (!shrinks)
+  {
+    (void)perpRiskGate(re);
+  }
+  const RejectReason bad =
+      shrinks ? RejectReason::None : peakRefusal(was->peak, re.quantity);
+  if (const RejectReason r =
+          shrinks || bad != RejectReason::None ? bad : sizeLimitRefusal(re);
       r != RejectReason::None)
   {
     refuse(r);
     return;
   }
+  re.quantity = newLeaves;
   // The price even when the amend names none: the instrument can have been
   // retuned since the order was admitted, and size is not added at a price a
   // new order could not have.
@@ -521,12 +539,15 @@ void MatchingEngine<Book>::onModify(ModifyOrder m)
   // reservation, and a hold left behind would later settle against a
   // reservation that no longer covers it. This restores the held slice to the
   // book, so the resting record is read only now.
-  rejectHoldsFor(m.id);
-  const RestingOrder* cur = book_.find(m.id);
-  if (cur == nullptr)  // the book had no room for the slice the hold gave back
+  if (held)
   {
-    refuseAs(RejectReason::UnknownOrder, m.accountId);
-    return;
+    rejectHoldsFor(m.id);
+    cur = book_.find(m.id);
+    if (cur == nullptr)  // the book had no room for the slice the hold gave back
+    {
+      refuseAs(RejectReason::UnknownOrder, m.accountId);
+      return;
+    }
   }
 
   // The order's running cumQty from before this modify. A reduce-in-
@@ -692,16 +713,7 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
   Quantity shown{};  // nothing, unless a part of it stands in the book
   if (out.residualRests)
   {
-    RestingOrder ro{re.id, re.accountId, re.price, out.leaves, re.side};
-    ro.clientOrderId = re.clientOrderId;
-    ro.reduceOnly = re.reduceOnly;
-    ro.postOnly = re.postOnly;
-    ro.cumQty = filled;
-    ro.lastLook = re.lastLook && cfg_.lastLookWindowNs.count() > 0;
-    if (re.visibleQuantity.raw() > 0)
-    {
-      showPeak(ro, re.visibleQuantity);
-    }
+    RestingOrder ro = asResting(re, re.price, out.leaves, filled);
     shown = ro.leaves;
     if (restOnBook(re.side, ro) != RejectReason::None)
     {
@@ -716,6 +728,7 @@ void MatchingEngine<Book>::finishAmend(const NewOrder& re, Quantity filledBefore
       return;
     }
     trackResting(re.id, re.accountId, re.stp, re.session);
+    releaseAboveRestingPrice(re.id);
   }
   // What the re-cross left in a last-look hold has not traded and is still the
   // owner's, like on every other report (engine::LastLook::onFill).

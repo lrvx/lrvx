@@ -166,6 +166,24 @@ RejectReason MatchingEngine<Book>::priceRefusal(Price p) const
   return RejectReason::None;
 }
 
+// Whether `total` may be worked `peak` at a time. A peak is a size of its own on
+// the book: it is no smaller than an order may be, and it is a number of whole
+// lots. A peak that shows everything hides nothing and is not asked.
+template <class Book>
+RejectReason MatchingEngine<Book>::peakRefusal(Quantity peak, Quantity total) const
+{
+  if (peak.raw() <= 0 || peak >= total)
+  {
+    return RejectReason::None;
+  }
+  const bool tooSmall = !cfg_.minQty.isZero() && peak < cfg_.minQty;
+  const bool offLot = !cfg_.lotSize.isZero() && (peak.raw() % cfg_.lotSize.raw()) != 0;
+  // The last peak may be a part of one.
+  const int64_t peaks = (total.raw() - 1) / peak.raw() + 1;
+  const bool tooMany = cfg_.maxIcebergPeaks != 0 && peaks > cfg_.maxIcebergPeaks;
+  return tooSmall || offLot || tooMany ? RejectReason::InvalidQuantity : RejectReason::None;
+}
+
 // Everything validate() asks except whether the id is free.
 template <class Book>
 RejectReason MatchingEngine<Book>::validateTerms(const NewOrder& o) const
@@ -220,6 +238,10 @@ RejectReason MatchingEngine<Book>::validateTerms(const NewOrder& o) const
   {
     return RejectReason::LotSizeViolation;
   }
+  if (const RejectReason r = peakRefusal(o.visibleQuantity, o.quantity); r != RejectReason::None)
+  {
+    return r;
+  }
   if (const RejectReason r = sizeLimitRefusal(o); r != RejectReason::None)
   {
     return r;
@@ -234,10 +256,14 @@ RejectReason MatchingEngine<Book>::validateTerms(const NewOrder& o) const
   return RejectReason::None;
 }
 
+// `termsChecked` is true when validateTerms() has taken the order already, in
+// the same command. Of what it asks only the instrument's state is asked again:
+// the first leg of a quote can trade, and a trade can halt the instrument.
 template <class Book>
-RejectReason MatchingEngine<Book>::validate(const NewOrder& o) const
+RejectReason MatchingEngine<Book>::validate(const NewOrder& o, bool termsChecked) const
 {
-  if (const RejectReason r = validateTerms(o); r != RejectReason::None)
+  if (const RejectReason r = termsChecked ? instrumentStateRefusal() : validateTerms(o);
+      r != RejectReason::None)
   {
     return r;
   }
@@ -474,8 +500,10 @@ bool MatchingEngine<Book>::nameTaken(uint64_t account, uint64_t name, uint64_t a
 // `clOrdIdChecked` is true only for the two calls onQuote makes on behalf
 // of one Quote's legs: the dedup registration already happened once, for
 // the quote as a whole, before either leg was built.
+//
+// `termsChecked` is validate()'s.
 template <class Book>
-void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
+void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked, bool termsChecked)
 {
   // Quotes-only admission: DenyNewOrder refuses a genuine client
   // NewOrder while leaving a Quote/QuoteLadder's own legs untouched, even
@@ -554,7 +582,8 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   if (o.peg != PegRef::None)
   {
     o.type = OrderType::LIMIT;  // a peg is a passive limit priced off the book
-    o.price = Price::fromRaw(pegTargetRaw(o.side, o.peg, o.pegOffsetRaw, o.id));
+    // With no price to stand at it gets zero, which validate() refuses.
+    o.price = Price::fromRaw(pegTargetRaw(o.side, o.peg, o.pegOffsetRaw).value_or(0));
   }
   if (isConditional(o.type))
   {
@@ -571,6 +600,11 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     }
     // Asked here and not when it fires: a stop refused while it waits can be
     // sent again at a size that fits, one refused as it fires protects nothing.
+    if (const RejectReason r = peakRefusal(o.visibleQuantity, o.quantity); r != RejectReason::None)
+    {
+      sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
+      return;
+    }
     if (const RejectReason r = sizeLimitRefusal(o); r != RejectReason::None)
     {
       sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
@@ -584,6 +618,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     sink_(OrderRejected{o.id, o.symbol, RejectReason::TooManyOpenOrders, o.accountId, o.clientOrderId});
     return;
   }
+  settlePeak(o);
   // Perp risk gate (reduce-only cap + position-limit check). The single
   // source of truth shared with the triggered-stop and modify paths -- see
   // perpRiskGate. Runs BEFORE validate so the fat-finger size check sees the
@@ -594,7 +629,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
     return;
   }
-  if (const RejectReason r = validate(o); r != RejectReason::None)
+  if (const RejectReason r = validate(o, termsChecked); r != RejectReason::None)
   {
     sink_(OrderRejected{o.id, o.symbol, r, o.accountId, o.clientOrderId});
     return;
@@ -607,10 +642,6 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   }
   committed = true;  // past all reject gates: the order will match/rest, and any
                      // OCO resolution is now owned by processOco / forgetOrder.
-  if (o.visibleQuantity.raw() < 0 || o.visibleQuantity >= o.quantity)
-  {
-    o.visibleQuantity = Quantity{};  // it shows itself whole, so it is not an iceberg
-  }
 
   if (session_.auction())
   {
@@ -625,15 +656,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     // exactly what a book entry built without it gives away. A good-till-date
     // order that never reaches the expiry book never expires at all, in the auction
     // or after it.
-    RestingOrder ro{o.id, o.accountId, restPx, o.quantity, o.side};
-    ro.clientOrderId = o.clientOrderId;
-    ro.reduceOnly = o.reduceOnly;
-    ro.postOnly = o.postOnly;
-    ro.lastLook = o.lastLook && cfg_.lastLookWindowNs.count() > 0;
-    if (o.visibleQuantity.raw() > 0)
-    {
-      showPeak(ro, o.visibleQuantity);
-    }
+    RestingOrder ro = asResting(o, restPx, o.quantity, {});
     // An auction accumulates without matching, so nothing has printed and a
     // book that will not take the order can still refuse it outright: the
     // reservation goes back, the order is never tracked, and clearing
@@ -696,20 +719,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
   }
   if (out.residualRests)
   {
-    RestingOrder ro{o.id, o.accountId, o.price, out.leaves, o.side};
-    ro.clientOrderId = o.clientOrderId;
-    ro.lastLook = o.lastLook && cfg_.lastLookWindowNs.count() > 0;  // window 0 = feature off
-    ro.reduceOnly = o.reduceOnly;                                   // carried so a later modify preserves it
-    ro.postOnly = o.postOnly;                                       // same reason
-    // This order may have partially filled itself (as aggressor)
-    // before its residual rests -- out.filled is that fill. Stamped onto the
-    // RestingOrder now so a later report (cancel, exec, modify) on this
-    // order carries the real running total instead of starting over at 0.
-    ro.cumQty = out.filled;
-    if (o.visibleQuantity.raw() > 0)
-    {
-      showPeak(ro, o.visibleQuantity);
-    }
+    RestingOrder ro = asResting(o, o.price, out.leaves, out.filled);
     if (const RejectReason why = restOnBook(o.side, ro); why != RejectReason::None)
     {
       // The book would not take the residual. What the owner is told depends
@@ -736,6 +746,7 @@ void MatchingEngine<Book>::onNew(NewOrder o, bool clOrdIdChecked)
     else
     {
       trackResting(o.id, o.accountId, o.stp, o.session);
+      releaseAboveRestingPrice(o.id);
       if (o.tif == TimeInForce::GTD && static_cast<bool>(o.expiryNs))
       {
         expiry_.set(o.id, o.expiryNs);

@@ -12,6 +12,7 @@ Run from repo root:
 """
 from __future__ import annotations
 
+import json
 import random
 import sys
 import tempfile
@@ -177,6 +178,49 @@ class AggregatorSemanticsTests(unittest.TestCase):
         self.assertEqual(int(rows[1]["bid_price_raw"]), int(99.0 * 1e8))
         self.assertEqual(int(rows[1]["ask_price_raw"]), 0)
         self.assertEqual(int(rows[1]["ask_qty_raw"]), 0)
+
+    def test_a_start_time_between_two_snapshots(self) -> None:
+        # Symbol 1 has a snapshot at 0 and in bucket 3, symbol 2 only at 0.
+        # Read from after the first ones, the changes build no book (#1021).
+        tape = self.tmp / "middle"
+        _write_book_tape(tape, [
+            (_BASE_NS, 1, True, [(100.0, 5.0)], [(101.0, 5.0)]),
+            (_BASE_NS, 2, True, [(50.0, 1.0)], [(51.0, 1.0)]),
+            (_BASE_NS + _BUCKET, 1, False, [(97.0, 9.0)], []),
+            (_BASE_NS + 2 * _BUCKET, 2, False, [(49.0, 9.0)], []),
+            (_BASE_NS + 3 * _BUCKET, 1, True, [(200.0, 1.0)], [(201.0, 1.0)]),
+            (_BASE_NS + 4 * _BUCKET, 1, False, [(200.0, 2.0)], []),
+        ])
+
+        (tape / "metadata.json").write_text(json.dumps({
+            "exchange": "test",
+            "symbols": [{"symbol_id": 1, "name": "A"}, {"symbol_id": 2, "name": "B"}],
+        }), encoding="utf-8")
+
+        def cells(reader, **run_args):
+            agg = lrvx.BookSnapshotBinAggregator(bucket_ns=_BUCKET, levels=1)
+            self.assertTrue(reader.run([agg], **run_args))
+            first = _BASE_NS // _BUCKET
+            return [(int(r["bucket_ts_ns"]) // _BUCKET - first, int(r["symbol_id"]),
+                     int(r["bid_price_raw"]) / 1e8) for r in agg.result()]
+
+        everything = [(0, 1, 100.0), (0, 2, 50.0), (1, 1, 100.0), (2, 2, 50.0),
+                      (3, 1, 200.0), (4, 1, 200.0)]
+        later = [(3, 1, 200.0), (4, 1, 200.0)]
+        for start, want in ((None, everything),
+                            (_BASE_NS - 1, everything),
+                            (_BASE_NS, everything),
+                            (_BASE_NS + 1, later),
+                            (_BASE_NS + 3 * _BUCKET, later),
+                            (_BASE_NS + 3 * _BUCKET + 1, [])):
+            with self.subTest(start=start):
+                for n_threads in (0, 1):
+                    self.assertEqual(cells(lrvx.DataReader(str(tape), from_ns=start),
+                                           n_threads=n_threads), want)
+                # A merged read gives the symbols new ids, in the same order.
+                merged = cells(lrvx.MergedTapeReader([str(tape)], from_ns=start))
+                self.assertEqual([(b, p) for b, _, p in merged],
+                                 [(b, p) for b, _, p in want])
 
     def test_explicit_n_threads_is_refused_up_front(self) -> None:
         # Book reconstruction is order-dependent across the whole tape, so an

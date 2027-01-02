@@ -235,9 +235,9 @@ MUTATIONS: list[Mutation] = [
         name="modify-holds-before-existence",
         why="resolves the order's holds before even checking the order exists (openOrder)",
         file=ORDERS,
-        old="""  const std::optional<OpenOrder> was = openOrder(m.id);""",
+        old="""  const std::optional<OpenOrder> was = held             ? openOrder(m.id)""",
         new="""  rejectHoldsFor(m.id);
-  const std::optional<OpenOrder> was = openOrder(m.id);""",
+  const std::optional<OpenOrder> was = held             ? openOrder(m.id)""",
         target=ATOM_TEST,
         test=None,  # no acceptance test names an unknown-id-with-holds case; run the whole binary
     ),
@@ -284,8 +284,8 @@ MUTATIONS: list[Mutation] = [
              "motivating case). No acceptance test builds that fully-held-out state: HeldMaker "
              "only holds 3 of 5, leaving 2 resting, so book_.find still succeeds either way"),
         file=ORDERS,
-        old="""  const std::optional<OpenOrder> was = openOrder(m.id);""",
-        new="""  const std::optional<OpenOrder> was = book_.find(m.id) != nullptr ? openOrder(m.id) : std::nullopt;""",
+        old="""  const std::optional<OpenOrder> was = held             ? openOrder(m.id)""",
+        new="""  const std::optional<OpenOrder> was = held && book_.find(m.id) != nullptr ? openOrder(m.id)""",
         target=ATOM_TEST,
         test=None,  # run the whole binary; no test builds a fully-held-out maker
     ),
@@ -320,6 +320,7 @@ MUTATIONS: list[Mutation] = [
   // leg, each carrying every field the quote carried (engine::QuoteLegs).
   std::array<NewOrder, 2> legs;
   const uint8_t n = engine::QuoteLegs::build(q, cfg_.id, legs);
+  const uint32_t asked = termsVersion_;
   if (const RejectReason r = quoteRefusal(legs, n); r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
@@ -349,6 +350,7 @@ MUTATIONS: list[Mutation] = [
   // leg, each carrying every field the quote carried (engine::QuoteLegs).
   std::array<NewOrder, 2> legs;
   const uint8_t n = engine::QuoteLegs::build(q, cfg_.id, legs);
+  const uint32_t asked = termsVersion_;
   if (const RejectReason r = quoteRefusal(legs, n); r != RejectReason::None)
   {
     sink_(OrderRejected{q.bidId, q.symbol, r, q.accountId, q.clientOrderId});
@@ -431,8 +433,8 @@ MUTATIONS: list[Mutation] = [
         name="quote-refusal-reads-the-size-the-position-cut",
         why="a reduce-only side that asks to close more than the venue takes in one order is refused",
         file=QUOTE,
-        old="""      cut = sized.quantity != leg.quantity;""",
-        new="""""",
+        old="""    const bool cut = size != leg.quantity;""",
+        new="""    const bool cut = false;""",
         target=ATOM_TEST,
         test="RejectAtomicity.AReduceOnlySideLargerThanAnOrderMayBeClosesThePosition",
     ),
@@ -512,6 +514,7 @@ MUTATIONS: list[Mutation] = [
         file=DISPATCH,
         old="""    if (al->symbol == cfg_.id)
     {
+      ++termsVersion_;
       credit_.setAccountLimits(*al);  // sequenced -> journaled -> replayed
     }""",
         new="""    credit_.setAccountLimits(*al);  // sequenced -> journaled -> replayed""",
@@ -686,8 +689,8 @@ MUTATIONS: list[Mutation] = [
              "UnknownOrder). The later book_.find guard hides it for a well-formed amend, which "
              "is why an ill-formed one has to be the test"),
         file=ORDERS,
-        old="""  const std::optional<OpenOrder> was = openOrder(m.id);""",
-        new="""  const std::optional<OpenOrder> was = openOrder(m.id).value_or(OpenOrder{});""",
+        old="""                                                        : std::nullopt;""",
+        new="""                                                        : std::optional<OpenOrder>{OpenOrder{}};""",
         target=ATOM_TEST,
         test="RejectAtomicity.AModifyForAnUnknownOrderIsRefusedAndTouchesNothing:"
              "RejectAtomicity.AModifyForACancelledOrderIsRefusedAsUnknown",

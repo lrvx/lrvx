@@ -278,11 +278,11 @@ class LadderBook
     {
       return std::nullopt;
     }
-    const RestingOrder copy = nodes_[static_cast<size_t>(n)].order;
+    std::optional<RestingOrder> order{nodes_[static_cast<size_t>(n)].order};
     unlink(n);
     eraseSlot(id);
     freeNode(n);
-    return copy;
+    return order;
   }
 
   RestingOrder* peekBest(Side restingSide) noexcept
@@ -411,6 +411,27 @@ class LadderBook
            i = nodes_[static_cast<size_t>(i)].next)
       {
         fn(nodes_[static_cast<size_t>(i)].order);
+      }
+    }
+  }
+
+  // The resting orders a taker of `takerSide` meets, in the order it meets them,
+  // until fn returns false.
+  template <class Fn>
+  void walkAgainst(Side takerSide, Fn&& fn) const
+  {
+    const bool buys = takerSide == Side::BUY;
+    const auto& levels = buys ? askLevels_ : bidLevels_;
+    for (int32_t l = buys ? bestAskLevel_ : bestBidLevel_; l >= 0;
+         l = buys ? lowestSetAtOrAbove(askBits_, l + 1) : highestSetAtOrBelow(bidBits_, l - 1))
+    {
+      for (int32_t i = levels[static_cast<size_t>(l)].head; i >= 0;
+           i = nodes_[static_cast<size_t>(i)].next)
+      {
+        if (!fn(nodes_[static_cast<size_t>(i)].order))
+        {
+          return;
+        }
       }
     }
   }

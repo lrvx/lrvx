@@ -382,7 +382,7 @@ TEST(LateReplace, DoesNotTouchTheNextOrderUnderTheId)
       });
       EXPECT_EQ(without(trail, {"PENDING_TRIGGER"}),
                 (Trail{"REPLACE_ACCEPTED 10->" + std::to_string(newId), "CANCELED 10",
-                       "SUBMITTED 10", "ACCEPTED 10"}));
+                       "REPLACE_REJECTED 10 unknown_order", "SUBMITTED 10", "ACCEPTED 10"}));
       EXPECT_TRUE(sim.listed(ORDER));
       EXPECT_FALSE(sim.listed(FIRST));
       expectTradesAt(sim, ORDER, 3.0, 92.0); });
@@ -423,12 +423,13 @@ TEST(LateReplace, IsFollowedByTheOneMadeInTheEvent)
   }
 }
 
-TEST(LateReplace, IsDroppedWhenTheOrderIsCancelledInTheEvent)
+TEST(LateReplace, IsRefusedWhenTheOrderIsCancelledInTheEvent)
 {
   forEveryKind([](SidedSimulator& sim, const Kind& kind)
                {
     EXPECT_EQ(replaceAndAnswer(sim, kind, FIRST, [&] { sim.exec.cancelOrder(ORDER); }),
-              (Trail{"REPLACE_ACCEPTED 10->1004", "CANCELED 10"}));
+              (Trail{"REPLACE_ACCEPTED 10->1004", "CANCELED 10",
+                     "REPLACE_REJECTED 10 unknown_order"}));
     EXPECT_FALSE(sim.listed(ORDER));
     EXPECT_FALSE(sim.listed(FIRST));
     sim.at(500).print(85.0, 50.0);

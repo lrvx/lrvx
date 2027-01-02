@@ -95,7 +95,7 @@ inline SessionRegistry::Encoder fixEncoder()
   return [](const OutboundEvent& e, uint64_t seq, int64_t tsNs, std::vector<uint8_t>& out)
   {
     const std::string m =
-        FixCodec::encode(e, seq, "VENUE", "CLIENT", FixSession::sendingTime(tsNs));
+        FixCodec::encode(SymbolScales{}, e, seq, "VENUE", "CLIENT", FixSession::sendingTime(tsNs));
     out.assign(m.begin(), m.end());
     return !m.empty();
   };
@@ -106,7 +106,7 @@ inline SessionRegistry::RejectEncoder fixRejectEncoder()
   return [](const OutboundEvent& e, std::string_view text, uint64_t seq, int64_t tsNs,
             std::vector<uint8_t>& out)
   {
-    const std::string m = FixCodec::encode(e, seq, "VENUE", "CLIENT",
+    const std::string m = FixCodec::encode(SymbolScales{}, e, seq, "VENUE", "CLIENT",
                                            FixSession::sendingTime(tsNs), false, {}, text);
     out.assign(m.begin(), m.end());
     return !m.empty();
@@ -125,7 +125,7 @@ inline SessionRegistry::Encoder sbeEncoder()
 inline GatewaySession::Decoder fixDecoder()
 {
   return [](const uint8_t* p, size_t n)
-  { return FixCodec::decode(std::string(reinterpret_cast<const char*>(p), n)); };
+  { return FixCodec::decode(SymbolScales{}, std::string(reinterpret_cast<const char*>(p), n)); };
 }
 
 inline GatewaySession::Decoder sbeDecoder()
@@ -281,7 +281,7 @@ class Perimeter
 
   GatewayCounters counters;
   SessionRegistry registry;
-  FixSessionHost host;
+  FixSessionHost host{SymbolScales{}};
   MatchingEngine<MatchingBook> engine;
   CommandTape tape;  // of what came through the gateways
   // Runs after a command from a gateway has reached the engine, still inside
@@ -419,7 +419,7 @@ class ShardVenue : private IEngineEventListener
 
   GatewayCounters counters;
   SessionRegistry registry;
-  FixSessionHost host;
+  FixSessionHost host{SymbolScales{}};
   std::unique_ptr<FixSessionSidecar> sidecar;
   // Runs before a report leaves for its account: its command is in the journal
   // by then and nobody has been told.
