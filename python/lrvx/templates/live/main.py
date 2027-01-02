@@ -29,13 +29,14 @@ logger = logging.getLogger(__name__)
 
 
 class __PROJECT_SLUG___strategy(lrvx.Strategy):
-    """SMA(fast/slow) crossover. Replace with your own logic."""
+    """SMA(fast/slow) crossover on each symbol. Replace with your own logic."""
 
     def __init__(self, symbols, *, fast: int, slow: int, qty: float,
                  dry_run: bool):
         super().__init__(symbols)
-        self.fast = lrvx.SMA(fast)
-        self.slow = lrvx.SMA(slow)
+        # One pair of averages per symbol: trades of all symbols come to on_trade.
+        self.fast = {sym: lrvx.SMA(fast) for sym in symbols}
+        self.slow = {sym: lrvx.SMA(slow) for sym in symbols}
         self.qty = qty
         self.dry_run = dry_run
         self.tick_count = 0
@@ -51,26 +52,29 @@ class __PROJECT_SLUG___strategy(lrvx.Strategy):
     def on_trade(self, ctx, trade):
         self.tick_count += 1
         if self.tick_count % 100 == 0:
-            logger.info("processed %d ticks, last price %.2f",
-                        self.tick_count, trade.price)
-        f = self.fast.update(trade.price)
-        s = self.slow.update(trade.price)
-        if f is None or s is None or not self.slow.ready:
+            logger.info("processed %d ticks, last price %s %.2f",
+                        self.tick_count, trade.symbol_name, trade.price)
+        slow = self.slow[trade.symbol]
+        f = self.fast[trade.symbol].update(trade.price)
+        s = slow.update(trade.price)
+        if f is None or s is None or not slow.ready:
             return
         if self.dry_run:
             if f > s and ctx.is_flat():
-                logger.info("[dry] would buy %.4f @ ~%.2f", self.qty, trade.price)
+                logger.info("[dry] would buy %.4f %s @ ~%.2f",
+                            self.qty, trade.symbol_name, trade.price)
             elif f < s and ctx.is_long():
-                logger.info("[dry] would sell %.4f @ ~%.2f", self.qty, trade.price)
+                logger.info("[dry] would sell %.4f %s @ ~%.2f",
+                            self.qty, trade.symbol_name, trade.price)
             return
         if f > s and ctx.is_flat():
-            self.market_buy(self.qty)
+            self.market_buy(self.qty, symbol=trade.symbol)
         elif f < s and ctx.is_long():
-            self.market_sell(self.qty)
+            self.market_sell(self.qty, symbol=trade.symbol)
 
     def on_fill(self, ctx, event):
-        logger.info("order %s %s %s @ %s position=%s", event.order_id, event.status,
-                    event.fill_qty, event.fill_price, ctx.position)
+        logger.info("order %s %s %s %s @ %s position=%s", event.order_id, event.status,
+                    event.fill_qty, ctx.symbol, event.fill_price, ctx.position)
 
     def on_order_update(self, ctx, event):
         logger.info("order %s %s", event.order_id, event.status)

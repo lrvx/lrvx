@@ -4,7 +4,7 @@
 # so secrets do not leak.
 #
 # To go live:
-#   1. Set `dry_run = false` AND `sandbox = false` (testnet first!)
+#   1. Set `sandbox = false` (testnet first!)
 #   2. Export __PROJECT_PREFIX___API_KEY, __PROJECT_PREFIX___SECRET in your shell
 #   3. Run `LRVX_LIVE=1 python main.py`
 #
@@ -17,7 +17,7 @@ sandbox  = true              # testnet — flip to false only after verifying
 env_prefix = "__PROJECT_PREFIX__"
 
 # ── Trading control ───────────────────────────────────────────────────
-dry_run             = true   # log orders, do not send (LRVX_LIVE=1 overrides)
+dry_run             = true   # log orders, do not send; false only with LRVX_LIVE=1
 symbols             = ["BTC/USDT"]
 streams             = ["trades", "orders"]
 book_depth          = 20
@@ -26,7 +26,7 @@ reconcile_positions = true
 # ── Strategy params ───────────────────────────────────────────────────
 fast_period = 10
 slow_period = 30
-order_qty   = 0.001
+order_qty   = 0.001  # per order, the same number for every symbol
 
 # ── Backoff (CcxtBroker) ──────────────────────────────────────────────
 retry_initial_delay = 1.0
