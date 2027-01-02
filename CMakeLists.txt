@@ -354,8 +354,8 @@ option(LRVX_NATIVE
 # the whole-program step at link time, so a build with the test suite on
 # pays it once per test binary (several hundred of them), and ccache
 # cannot help because it caches compiles, not links. The per-push CI jobs
-# turn this off; the wheels people run and the nightly jobs (benchmarks,
-# macos.yml, windows-lto.yml) keep it on.
+# turn this off; the wheels people run, the nightly benchmarks,
+# windows-lto.yml and the Sunday run of macos.yml keep it on.
 option(LRVX_LTO
   "Link-time optimisation in Release builds (-flto, or /GL + /LTCG on MSVC)."
   ON)

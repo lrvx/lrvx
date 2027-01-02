@@ -289,8 +289,8 @@ jobs:
     # LRVX_LTO=OFF: with the suite on, the build is 370+ test executables
     # and each one redoes the whole-program step over the static library at
     # link time, 8-9 min that ccache cannot cache. The sanitizer jobs never
-    # had LTO; windows-lto.yml and macos.yml run the suite with it every
-    # night.
+    # had LTO; windows-lto.yml runs the suite with it every night, macos.yml
+    # every Sunday.
     - name: Configure
       run: |
         cmake -B build -G Ninja \

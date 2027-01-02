@@ -7881,7 +7881,7 @@ Besides the benchmarks, two jobs run on `main` every night. They are not among t
 | Workflow | Time, UTC | Label | What it runs | Why it does not run on every push |
 |----------|-----------|-------|--------------|-----------------------------------|
 | `.github/workflows/windows-lto.yml` | 4:23 | `windows-lto` | The tests on MSVC with `/GL` + `/LTCG` | Linking about 280 executables with link-time optimisation takes 15 to 18 minutes, and no cache helps |
-| `.github/workflows/macos.yml` | 5:23 | `macos` | The tests on macOS | GitHub often has no free macOS machine |
+| `.github/workflows/macos.yml` | 5:23 | `macos` | The tests on macOS; on Sundays with link-time optimisation, as in the released packages | GitHub often has no free macOS machine |
 
 To run one of them on a pull request, a maintainer adds its label: the job starts at once and repeats on every later push. Ask for the label in the pull request if your change touches:
 

@@ -12,7 +12,9 @@ on:
   schedule:
     # Not on the hour, when GitHub delays scheduled runs the most, and clear
     # of bench-nightly.yml (2:00) and ci.yml's Sunday run (3:00).
-    - cron: '23 5 * * *'
+    - cron: '23 5 * * 1-6'
+    # Sunday builds with link-time optimisation, as the wheels are built.
+    - cron: '23 5 * * 0'
   workflow_dispatch:
   pull_request:
     types: [labeled, synchronize, reopened]
@@ -103,6 +105,7 @@ jobs:
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_CXX_FLAGS="-fsanitize=undefined -fno-omit-frame-pointer -gline-tables-only" \
               -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=undefined" \
+              -DLRVX_LTO=${{ github.event.schedule == '23 5 * * 0' && 'ON' || 'OFF' }} \
               -DCMAKE_C_COMPILER_LAUNCHER=ccache \
               -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
               -DLRVX_NATIVE=OFF \
@@ -137,14 +140,15 @@ jobs:
       run: scripts/run-with-sanitizer-scan.sh ./build/demo/lrvx_demo
 
     # See Trim ccache in ci.yml's linux-gcc. Three hours, because this job can
-    # take longer than one.
+    # take longer than one. Sunday's objects differ in the LTO flag, and a
+    # cache of them alone would leave Monday with a cold build.
     - name: Trim ccache to what this run used
-      if: github.ref == 'refs/heads/main'
+      if: github.ref == 'refs/heads/main' && github.event.schedule != '23 5 * * 0'
       run: ccache --evict-older-than 10800s
 
     # Main only; see Save ccache in ci.yml's linux-gcc.
     - name: Save ccache
-      if: always() && github.ref == 'refs/heads/main'
+      if: always() && github.ref == 'refs/heads/main' && github.event.schedule != '23 5 * * 0'
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}
