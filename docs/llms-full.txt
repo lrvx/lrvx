@@ -4993,7 +4993,7 @@ bool done = state->allDone();
 |----------|-------------|----------|
 | `BestPrice` | Route to exchange with best price | Default, maximize fill price |
 | `LowestLatency` | Route to exchange with lowest RTT | Time-sensitive orders |
-| `LargestSize` | Route to exchange with most liquidity | Large orders |
+| `LargestSize` | Route to exchange with the largest size at its own best price | Large orders |
 | `RoundRobin` | Distribute evenly | Load balancing |
 
 ## Error Handling
@@ -5008,7 +5008,7 @@ switch (err) {
     // No executor registered or all disabled
     break;
   case RoutingError::ExchangeDisabled:
-    // Target exchange temporarily disabled
+    // Disabled at the moment it was picked; otherwise the next best one is picked
     break;
   case RoutingError::NotSent:
     // The executor could not send it: the order is not at any exchange
