@@ -1380,6 +1380,17 @@ TEST(OBV, EmptyInput)
   EXPECT_TRUE(result.empty());
 }
 
+// One bar without a volume does not end the series.
+TEST(OBV, MissingVolumeAddsNothing)
+{
+  const double nan = std::nan("");
+  const std::vector<double> close = {10, 11, 12, 11, 12};
+  EXPECT_EQ(OBV().compute(close, std::vector<double>{100, 200, nan, 50, 30}),
+            (std::vector<double>{100, 300, 300, 250, 280}));
+  EXPECT_EQ(OBV().compute(close, std::vector<double>{nan, 200, 10, 50, 30}),
+            (std::vector<double>{0, 200, 210, 160, 190}));
+}
+
 // Bollinger
 
 TEST(Bollinger, ThreeBands)
@@ -1575,6 +1586,33 @@ TEST(CVD, Cumulative)
   ASSERT_EQ(result.size(), 5u);
   EXPECT_GT(result[0], 0);
   EXPECT_LT(result[1], result[0]);
+}
+
+TEST(CVD, MissingValueAddsNothing)
+{
+  const double nan = std::nan("");
+  // Every clean bar closes half of its range above its open: +50 of 100.
+  const std::vector<std::vector<double>> good = {std::vector<double>(4, 100.0),
+                                                 std::vector<double>(4, 102.0),
+                                                 std::vector<double>(4, 98.0),
+                                                 std::vector<double>(4, 102.0),
+                                                 std::vector<double>(4, 100.0)};
+  for (size_t series = 0; series < good.size(); ++series)
+  {
+    SCOPED_TRACE(series);
+    auto b = good;
+    b[series][1] = nan;
+    EXPECT_EQ(CVD().compute(b[0], b[1], b[2], b[3], b[4]),
+              (std::vector<double>{50, 50, 100, 150}));
+  }
+}
+
+TEST(CVD, MissingTakerVolumeAddsNothing)
+{
+  const double nan = std::nan("");
+  EXPECT_EQ(CVD().compute(std::vector<double>{100, nan, 100, 100},
+                          std::vector<double>{80, 80, nan, 30}),
+            (std::vector<double>{60, 60, 60, 20}));
 }
 
 TEST(IndicatorGraph, DependencyResolution)
