@@ -657,9 +657,9 @@ class SbeResend : public ::testing::Test
   using Out = SbePeer::Out;
 
   // Report `id` has number `id`.
-  void openWithHistory(uint64_t fills, int receiveBuffer = 0)
+  void openWithHistory(uint64_t fills, int receiveBuffer = 0, const Endpoint& how = {})
   {
-    const int port = venue.openSbe({kAccount});
+    const int port = venue.openSbe({kAccount}, how);
     ASSERT_TRUE(client.connectTo(port));
     ASSERT_TRUE(waitFor([&]
                         { return isConnected(venue.registry, kAccount); }));
@@ -740,7 +740,8 @@ TEST_F(SbeResend, LiveReportsComeBehindAReplayAndInOrder)
 
 TEST_F(SbeResend, AskingAgainAndAgainWithoutReadingEndsTheConnection)
 {
-  ASSERT_NO_FATAL_FAILURE(openWithHistory(kKept, kSmallBuffer));
+  ASSERT_NO_FATAL_FAILURE(openWithHistory(kKept, kSmallBuffer,
+                                          {.requestLimit = SessionRateLimit::off()}));
   for (int i = 0; i < 400 && slowConsumers(venue) == 0 && client.resendRequest(1); ++i)
   {
     std::this_thread::sleep_for(Millis(1));
@@ -782,9 +783,9 @@ class SbeSnapshot : public SbeResend
  public:
   static constexpr uint32_t kOrders = 1000;
 
-  void openWithOrders(int receiveBuffer = 0)
+  void openWithOrders(int receiveBuffer = 0, const Endpoint& how = {})
   {
-    const int port = venue.openSbe({kAccount});
+    const int port = venue.openSbe({kAccount}, how);
     for (OrderId id = 1; id <= kOrders; ++id)
     {
       const double off = 1.0 + 0.01 * static_cast<double>(id % 400);
@@ -845,7 +846,7 @@ TEST_F(SbeSnapshot, StopOrdersThatWaitForTheirPriceArriveToo)
 
 TEST_F(SbeSnapshot, AskingAgainAndAgainWithoutReadingEndsTheConnection)
 {
-  ASSERT_NO_FATAL_FAILURE(openWithOrders(kSmallBuffer));
+  ASSERT_NO_FATAL_FAILURE(openWithOrders(kSmallBuffer, {.requestLimit = SessionRateLimit::off()}));
   for (int i = 0; i < 400 && slowConsumers(venue) == 0 && client.snapshotRequest(); ++i)
   {
     std::this_thread::sleep_for(Millis(1));
@@ -861,12 +862,13 @@ TEST_F(SbeSnapshot, AskingAgainAndAgainWithoutReadingEndsTheConnection)
 class SbeVenue
 {
  public:
-  explicit SbeVenue(const JournalDir& dir, bool sidecar = true, bool ownThreads = false)
+  explicit SbeVenue(const JournalDir& dir, bool sidecar = true, bool ownThreads = false,
+                    const SessionRateLimit& requestLimit = sbeRequestLimit())
       : venue_(dir, VenueSetup{.sessions = {}, .sidecar = sidecar, .ownThreads = ownThreads}),
         gateway_(sbeDecoder(), 1)
   {
     gateway_.setDelivery(&venue_.registry, sbeEncoder());
-    gateway_.setSessionVerbs(makeSbeSessionVerbs(venue_.shard()));
+    gateway_.setSessionVerbs(makeSbeSessionVerbs(venue_.shard(), requestLimit));
     gateway_.setRateLimit(SessionRateLimit::off());
     venue_.start();
   }
@@ -1117,7 +1119,7 @@ TEST(SnapshotOfABusyVenue, HasEveryOrderAnAccountHolds)
 {
   constexpr OrderId kOrders = 100;
   const JournalDir dir("snapshot_busy");
-  SbeVenue venue(dir, /*sidecar*/ false, /*ownThreads*/ true);
+  SbeVenue venue(dir, /*sidecar*/ false, /*ownThreads*/ true, SessionRateLimit::off());
   for (OrderId id = 1; id <= kOrders; ++id)
   {
     const double off = 1.0 + 0.01 * static_cast<double>(id);
@@ -1184,7 +1186,7 @@ TEST(SnapshotOfABusyVenue, IsNeverAheadOfTheReports)
   constexpr uint64_t kAdded = 1500;
   constexpr uint64_t kUnread = 64;  // far from what its queue takes
   const JournalDir dir("snapshot_numbers");
-  SbeVenue venue(dir, /*sidecar*/ false, /*ownThreads*/ true);
+  SbeVenue venue(dir, /*sidecar*/ false, /*ownThreads*/ true, SessionRateLimit::off());
   ASSERT_NO_FATAL_FAILURE(venue.open());
 
   std::atomic<uint64_t> seen{0};
@@ -1631,7 +1633,8 @@ class SnapshotRequests : public ::testing::Test
 
   const JournalDir dir{"snapshot_requests"};
   ShardVenue<> venue{dir, setup()};
-  const SessionVerbHandler verbs{makeSbeSessionVerbs(venue.shard())};
+  // Nor about one that asks too often.
+  const SessionVerbHandler verbs{makeSbeSessionVerbs(venue.shard(), SessionRateLimit::off())};
   const std::vector<uint8_t> request{snapshotRequest()};
 };
 
