@@ -209,6 +209,14 @@ Hyperliquid reports one execution through two doors. The answer to the order req
 
 The ledger relies on the stream to report every fill of an order in the order they happened. The stream keeps a watermark (the time of the last fill passed on and every trade id seen at that time) and drops anything at or before it, so a resubscription's snapshot is not counted again. After a reconnect it closes the gap from `userFillsByTime`, page by page, before it passes on anything newer. The venue keeps only the 10000 most recent fills there; when the gap reaches past them, `onFillsLost` names the window and the owner reconciles positions from `clearinghouseState`. The owner persists the watermark to resume across restarts.
 
+### Hyperliquid trades after a reconnect
+
+Hyperliquid starts every `trades` subscription with the coin's last trades, 30 on the tapes recorded so far, and does not mark them. The connector subscribes again after every reconnect, so it keeps the time of the newest trade of each coin and every trade id seen at that time, and publishes only what came after:
+
+- A trade that was already published is not published again.
+- A trade made while the connection was down is published when it arrives, in order, with the venue's own time in `exchangeTsNs`. `onTrade`, bars and stops see it late but once. When more trades were made than the venue sends, the older ones are lost.
+- A trade made before `start()` is not published: the first trade a strategy sees is one made while it ran.
+
 ## Threading: the transport and the rate-limit gate
 
 Order submission is called from the strategy / event-bus consumer thread. Nothing on that path may wait for a venue, because a venue that accepts the connection and then says nothing is indistinguishable from a healthy one until a timeout fires — and while the thread waits, the engine processes no events at all, market data included.

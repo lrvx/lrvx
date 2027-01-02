@@ -156,14 +156,27 @@ class HyperliquidExchangeConnector : public IExchangeConnector
   std::thread _pingThread;
   void pingLoop();
 
-  // coin → (symbol id, instrument), resolved once per coin so the message
-  // thread never takes the registry lock or builds a std::string per frame.
-  // Touched only from start() (before the socket exists) and from the WS
-  // message thread, so it needs no lock.
+  // Where a coin's trades stand: the time of the newest one and every trade
+  // id seen at that time (trade ids are hashes, not a sequence). The feed
+  // sends a coin's trades in order of time.
+  struct TradeMark
+  {
+    int64_t timeMs{0};
+    std::vector<uint64_t> tidsAtTime;
+    // When start() was called, until the coin's first trades frame after it;
+    // 0 otherwise.
+    int64_t startedMs{0};
+  };
+
+  // coin → what the message thread needs of it, resolved once per coin so
+  // that thread never takes the registry lock or builds a std::string per
+  // frame. Touched only from start() (before the socket exists) and from the
+  // WS message thread, so it needs no lock.
   struct CoinRef
   {
     SymbolId id;
     InstrumentType instrument;
+    TradeMark trades;
   };
   struct TransparentStringHash
   {
@@ -173,7 +186,11 @@ class HyperliquidExchangeConnector : public IExchangeConnector
       return std::hash<std::string_view>{}(s);
     }
   };
-  const CoinRef& coinRef(std::string_view coin);
+  CoinRef& coinRef(std::string_view coin);
+
+  // False for a trade that is not news: seen before, or made before start().
+  // Moves the mark.
+  static bool takeTrade(TradeMark& mark, int64_t timeMs, std::optional<uint64_t> tid);
   std::unordered_map<std::string, CoinRef, TransparentStringHash, std::equal_to<>> _coins;
 
   // Shared tail of every book path: header fields a recycled pool slot must

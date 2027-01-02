@@ -16,6 +16,7 @@
 
 #include <simdjson.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 
@@ -60,6 +61,8 @@ void HyperliquidExchangeConnector::start()
     _logger->warn("[Hyperliquid] missing client or buses");
     return;
   }
+
+  const int64_t startedMs = nowUnixNanos().raw() / 1'000'000;
 
   // Collects a delivery thread that a stop() from inside a callback left
   // running, so the callbacks below are never replaced while it may still
@@ -113,7 +116,9 @@ void HyperliquidExchangeConnector::start()
   const MonoNanos startedAt = nowMonoNanos();
   for (const auto& coin : _config.symbols)
   {
-    markFeedActivity(coinRef(coin).id, startedAt);
+    CoinRef& ref = coinRef(coin);
+    markFeedActivity(ref.id, startedAt);
+    ref.trades.startedMs = startedMs;
   }
 
   _wsClient->start();
@@ -265,8 +270,7 @@ std::vector<std::string> HyperliquidExchangeConnector::subscriptionPayloads(
   return out;
 }
 
-const HyperliquidExchangeConnector::CoinRef& HyperliquidExchangeConnector::coinRef(
-    std::string_view coin)
+HyperliquidExchangeConnector::CoinRef& HyperliquidExchangeConnector::coinRef(std::string_view coin)
 {
   auto it = _coins.find(coin);
   if (it != _coins.end())
@@ -283,7 +287,34 @@ const HyperliquidExchangeConnector::CoinRef& HyperliquidExchangeConnector::coinR
   {
     instrument = info->type;
   }
-  return _coins.emplace(std::string(coin), CoinRef{sid, instrument}).first->second;
+  return _coins.emplace(std::string(coin), CoinRef{sid, instrument, {}}).first->second;
+}
+
+bool HyperliquidExchangeConnector::takeTrade(TradeMark& mark, int64_t timeMs,
+                                             std::optional<uint64_t> tid)
+{
+  if (timeMs == 0)
+  {
+    return true;  // no time to judge it by
+  }
+  if (timeMs < mark.timeMs)
+  {
+    return false;
+  }
+  if (timeMs > mark.timeMs)
+  {
+    mark.timeMs = timeMs;
+    mark.tidsAtTime.clear();
+  }
+  if (tid)
+  {
+    if (std::find(mark.tidsAtTime.begin(), mark.tidsAtTime.end(), *tid) != mark.tidsAtTime.end())
+    {
+      return false;
+    }
+    mark.tidsAtTime.push_back(*tid);
+  }
+  return timeMs >= mark.startedMs;
 }
 
 void HyperliquidExchangeConnector::primeBookEvent(BookUpdateEvent& ev, const CoinRef& coin,
@@ -501,7 +532,11 @@ void HyperliquidExchangeConnector::handleMessage(std::string_view payload)
     }
     else if (channel == "trades")
     {
+      // Every subscription, also the one after a reconnect, starts with the
+      // coin's last trades, and nothing in the frame says so. takeTrade()
+      // leaves the ones made since the last trade this connector saw.
       auto arr = dataEl.get_array();
+      CoinRef* frameCoin = nullptr;
 
       for (auto t : arr)
       {
@@ -523,8 +558,17 @@ void HyperliquidExchangeConnector::handleMessage(std::string_view payload)
           continue;
         }
 
-        const CoinRef& coin = coinRef(coinEl.get_string().value());
+        CoinRef& coin = coinRef(coinEl.get_string().value());
+        frameCoin = &coin;
         markFeedActivity(coin.id, arrivedAt);
+
+        const int64_t timeMs = frameTimeMs(t);
+        auto tidEl = t["tid"].get_uint64();
+        if (!takeTrade(coin.trades, timeMs,
+                       tidEl.error() ? std::nullopt : std::optional<uint64_t>(tidEl.value())))
+        {
+          continue;
+        }
 
         TradeEvent ev;
         ev.recvNs = MonoNanos::fromRaw(recvNs);
@@ -534,7 +578,7 @@ void HyperliquidExchangeConnector::handleMessage(std::string_view payload)
         ev.trade.instrument = coin.instrument;
         std::string_view side = sideEl.get_string().value();
         ev.trade.isBuy = (side == "B" || side == "buy");
-        ev.trade.exchangeTsNs = msToUnixNs(frameTimeMs(t));
+        ev.trade.exchangeTsNs = msToUnixNs(timeMs);
 
         ev.publishTsNs = nowMonoNanos();
         auto [res, _] = _tradeBus->tryPublish(ev);
@@ -544,6 +588,13 @@ void HyperliquidExchangeConnector::handleMessage(std::string_view payload)
               "[Hyperliquid] Trade dropped: EventBus full. Increase EventBus capacity or reduce "
               "number of subscriptions.");
         }
+      }
+
+      // Only the first frame can hold trades from before start(). Later ones
+      // are not held against the local clock, which may be ahead.
+      if (frameCoin != nullptr)
+      {
+        frameCoin->trades.startedMs = 0;
       }
     }
   }
