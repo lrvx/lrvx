@@ -278,11 +278,11 @@ class LadderBook
     {
       return std::nullopt;
     }
-    const RestingOrder copy = nodes_[static_cast<size_t>(n)].order;
+    std::optional<RestingOrder> order{nodes_[static_cast<size_t>(n)].order};
     unlink(n);
     eraseSlot(id);
     freeNode(n);
-    return copy;
+    return order;
   }
 
   RestingOrder* peekBest(Side restingSide) noexcept

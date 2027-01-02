@@ -152,8 +152,12 @@ Amount MatchingEngine<Book>::imForRaw(int64_t qtyRaw, int64_t priceRaw) const
 template <class Book>
 bool MatchingEngine<Book>::reserveFunds(const NewOrder& o)
 {
+  if (ledger_ == nullptr)
+  {
+    return credit_.permits(o, cfg_);
+  }
   std::optional<Price> highest;
-  if (ledger_ != nullptr && o.type == OrderType::MARKET)
+  if (o.type == OrderType::MARKET)
   {
     if (!session_.auction())
     {
@@ -169,7 +173,7 @@ bool MatchingEngine<Book>::reserveFunds(const NewOrder& o)
       highest = rest.raw() > 0 ? std::optional<Price>{rest} : std::nullopt;
     }
   }
-  else if (ledger_ != nullptr && cfg_.linearPerp && o.side == Side::SELL && !o.postOnly &&
+  else if (cfg_.linearPerp && o.side == Side::SELL && !o.postOnly &&
            !session_.auction())
   {
     highest = matcher_.highestPrice(o, book_);
@@ -185,6 +189,10 @@ bool MatchingEngine<Book>::reserveFunds(const NewOrder& o)
 template <class Book>
 void MatchingEngine<Book>::releaseAboveRestingPrice(OrderId id)
 {
+  if (ledger_ == nullptr)
+  {
+    return;
+  }
   const RestingOrder* o = book_.find(id);
   if (o == nullptr || hasHoldsFor(id) || auctionMarket_.contains(id))
   {

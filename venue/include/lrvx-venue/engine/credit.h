@@ -272,6 +272,23 @@ class Credit
     return notional * cfg.initialMarginBps / 10000;
   }
 
+  // What an external risk owner (setCreditCheck) says to the order; yes when
+  // there is none. A refusal leaves its reason in creditReason().
+  bool permits(const NewOrder& o, const SymbolConfig& cfg)
+  {
+    if (!credit_)
+    {
+      return true;
+    }
+    const CreditDecision d = credit_(CreditRequest{o.id, o.accountId, cfg.id, o.side, o.type,
+                                                   o.price, o.quantity, o.reduceOnly});
+    if (!d.allowed)
+    {
+      creditReason_ = d.reason;  // surfaced by the caller's reject
+    }
+    return d.allowed;
+  }
+
   // `highest` is the highest price the order can trade at, zero when it has
   // nothing to trade with. A caller that does not know it leaves a market order
   // to the top of the band, and with no band it is refused; a limit order to its
@@ -280,24 +297,21 @@ class Credit
   bool reserveFunds(const NewOrder& o, const SymbolConfig& cfg, Ledger* ledger,
                     std::optional<Price> highest = std::nullopt)
   {
-    const Price bound = o.type == OrderType::LIMIT ? std::max(o.price, highest.value_or(o.price))
-                                                   : highest.value_or(cfg.maxPrice);
     // Permission first, funding second. An external risk owner answers a
     // question the engine cannot ("is this account good for it across every
     // instrument it holds?"), so it has to be asked whether or not this engine
-    // also posts collateral -- both money branches below used to return before
-    // the hook was ever reached, so binding a ledger silently disabled it.
-    if (credit_)
+    // also posts collateral.
+    if (!permits(o, cfg))
     {
-      const CreditDecision d = credit_(CreditRequest{o.id, o.accountId, cfg.id, o.side, o.type,
-                                                     o.price, o.quantity, o.reduceOnly});
-      if (!d.allowed)
-      {
-        creditReason_ = d.reason;  // surfaced by the caller's reject
-        return false;
-      }
+      return false;
     }
-    if (ledger != nullptr && cfg.linearPerp)
+    if (ledger == nullptr)
+    {
+      return true;
+    }
+    const Price bound = o.type == OrderType::LIMIT ? std::max(o.price, highest.value_or(o.price))
+                                                   : highest.value_or(cfg.maxPrice);
+    if (cfg.linearPerp)
     {
       // Derivatives: reserve initial margin in quote collateral (reduce-only
       // reserves nothing -- it frees position margin instead).
@@ -328,37 +342,33 @@ class Credit
       reserve_[o.id] = Reservation{o.accountId, cfg.quoteAsset, im, limitRaw, o.side};
       return true;
     }
-    if (ledger != nullptr)
+    AssetId asset;
+    Amount amt;
+    int64_t limitRaw;
+    if (o.side == Side::BUY)
     {
-      AssetId asset;
-      Amount amt;
-      int64_t limitRaw;
-      if (o.side == Side::BUY)
-      {
-        // A market/stop buy nobody can bound: reserving nothing would gate
-        // nothing and let the fill drive the account's reserved balance
-        // negative. Reject it instead.
-        if (bound.raw() <= 0 && !highest)
-        {
-          return false;
-        }
-        asset = cfg.quoteAsset;
-        amt = notionalRaw(bound.raw(), o.quantity.raw(), cfg.priceScale, cfg.qtyScale);
-        limitRaw = bound.raw();
-      }
-      else
-      {
-        asset = cfg.baseAsset;
-        amt = amountOf(o.quantity);
-        limitRaw = o.price.raw();
-      }
-      if (!ledger->reserve(o.accountId, asset, amt))
+      // A market/stop buy nobody can bound: reserving nothing would gate
+      // nothing and let the fill drive the account's reserved balance
+      // negative. Reject it instead.
+      if (bound.raw() <= 0 && !highest)
       {
         return false;
       }
-      reserve_[o.id] = Reservation{o.accountId, asset, amt, limitRaw, o.side};
-      return true;
+      asset = cfg.quoteAsset;
+      amt = notionalRaw(bound.raw(), o.quantity.raw(), cfg.priceScale, cfg.qtyScale);
+      limitRaw = bound.raw();
     }
+    else
+    {
+      asset = cfg.baseAsset;
+      amt = amountOf(o.quantity);
+      limitRaw = o.price.raw();
+    }
+    if (!ledger->reserve(o.accountId, asset, amt))
+    {
+      return false;
+    }
+    reserve_[o.id] = Reservation{o.accountId, asset, amt, limitRaw, o.side};
     return true;
   }
 

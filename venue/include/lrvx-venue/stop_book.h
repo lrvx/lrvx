@@ -46,7 +46,7 @@ class StopBook
     return up_.empty() && down_.empty() && trailing_.empty();
   }
 
-  bool contains(OrderId id) const noexcept { return loc_.count(id) != 0; }
+  bool contains(OrderId id) const noexcept { return !loc_.empty() && loc_.count(id) != 0; }
 
   // Owner of a pending conditional order (0 if unknown) -- so a cancel event
   // for a parked stop can be routed to its session.

@@ -222,6 +222,9 @@ class LastLook
     }
   }
 
+  // No order has a part of it held.
+  bool empty() const noexcept { return legs_.empty(); }
+
   // Any open hold naming this order as maker or taker? An id under a live
   // hold is still live even when the order is fully out of the book.
   bool referencesOrder(OrderId id) const { return legs_.contains(id); }
@@ -309,18 +312,19 @@ class LastLook
   {
     const Config cfg = host.lastLookConfig();
     const uint64_t id = ++seq_;
-    Held h{id,
-           taker.id,
-           taker.accountId,
-           taker.side,
-           maker.id,
-           maker.accountId,
-           maker.price,
-           fill,
-           now + cfg.window,
-           // Stamped once the matching pass finishes, not here. See
-           // stampFresh().
-           0};
+    Held& h = place(id);
+    h = Held{id,
+             taker.id,
+             taker.accountId,
+             taker.side,
+             maker.id,
+             maker.accountId,
+             maker.price,
+             fill,
+             now + cfg.window,
+             // Stamped once the matching pass finishes, not here. See
+             // stampFresh().
+             0};
     // The taker is an aggressor now, but its residual may rest once the hold
     // resolves -- and a resting order's STP mode is what an auction reads.
     // Capture it here, where the mode is still in hand.
@@ -350,7 +354,6 @@ class LastLook
     // sweep, real fills only.
     h.makerCumQtyAtHold = maker.cumQty - heldAsMaker(maker.id);
     h.takerCumQtyAtHold = takerCumSoFar;
-    held_[id] = h;
     addLegs(h);
     fresh_.push_back(id);
     open_.store(held_.size(), std::memory_order_relaxed);
@@ -797,8 +800,8 @@ class LastLook
                Sweep* sweep = nullptr)
   {
     const Config cfg = host.lastLookConfig();
-    const Held h = it->second;
-    held_.erase(it);
+    auto node = held_.extract(it);
+    const Held& h = node.mapped();
     removeLegs(h);
     open_.store(held_.size(), std::memory_order_relaxed);
     // An accept settles a fill that was risk-checked when the hold was created,
@@ -888,6 +891,18 @@ class LastLook
       host.cleanupOrderIfDone(h.taker);
     }
     host.cleanupOrderIfDone(h.maker);
+    spare_ = std::move(node);
+  }
+
+  // Where the hold `id` is kept: in the memory of the last one that ended.
+  Held& place(uint64_t id)
+  {
+    if (spare_.empty())
+    {
+      return held_[id];
+    }
+    spare_.key() = id;
+    return held_.insert(std::move(spare_)).position->second;
   }
 
   // Sort a collected set of due holds by id and reject them in that order --
@@ -1110,6 +1125,7 @@ class LastLook
   }
 
   std::unordered_map<uint64_t, Held> held_;
+  std::unordered_map<uint64_t, Held>::node_type spare_;
 
   IdMap<Leg> legs_;
 

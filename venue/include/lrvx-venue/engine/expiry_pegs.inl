@@ -57,13 +57,19 @@ void MatchingEngine<Book>::expireOrders()
 template <class Book>
 std::optional<Price> MatchingEngine<Book>::bestQuoted(Side side, std::optional<OrderId> self) const
 {
-  const auto best = self                ? book_.bestWithout(side, *self)
-                    : side == Side::BUY ? book_.bestBid()
-                                        : book_.bestAsk();
-  if (!best || auctionMarket_.empty())
+  if (auctionMarket_.empty())
   {
-    return best;
+    return self                ? book_.bestWithout(side, *self)
+           : side == Side::BUY ? book_.bestBid()
+                               : book_.bestAsk();
   }
+  return bestQuotedInAuction(side, self);
+}
+
+template <class Book>
+std::optional<Price> MatchingEngine<Book>::bestQuotedInAuction(Side side,
+                                                               std::optional<OrderId> self) const
+{
   std::vector<std::pair<Price, Quantity>> quoted;
   quotedLevels(side, quoted, self);
   return quoted.empty() ? std::nullopt : std::optional<Price>{quoted.front().first};
@@ -73,15 +79,19 @@ std::optional<Price> MatchingEngine<Book>::bestQuoted(Side side, std::optional<O
 // to not cross the opposite touch and to stay inside the price band. Nothing when
 // no price does both: the opposite touch rests at the edge of the band or beyond
 // it. An auction accumulates a crossed book, so there the edge will do. The order
-// itself (`self`) is left out of the market it is priced from: a peg that is the
-// touch would otherwise reference itself and step one tick toward the opposite
-// side on every command.
+// itself (`self`, when it is in the book) is left out of the market it is priced
+// from: a peg that is the touch would otherwise reference itself and step one tick
+// toward the opposite side on every command.
 template <class Book>
 std::optional<int64_t> MatchingEngine<Book>::pegTargetRaw(Side side, PegRef ref,
-                                                          int64_t offsetRaw, OrderId self) const
+                                                          int64_t offsetRaw,
+                                                          std::optional<OrderId> self) const
 {
-  const auto bb = bestQuoted(Side::BUY, self);
-  const auto ba = bestQuoted(Side::SELL, self);
+  // On the other side there is no `self` to leave out.
+  const auto own = bestQuoted(side, self);
+  const auto opposite = bestQuoted(side == Side::BUY ? Side::SELL : Side::BUY);
+  const auto& bb = side == Side::BUY ? own : opposite;
+  const auto& ba = side == Side::BUY ? opposite : own;
   PegBook::Market m;
   m.hasBid = bb.has_value();
   m.bidRaw = bb ? bb->raw() : 0;
@@ -113,7 +123,8 @@ void MatchingEngine<Book>::repeg()
   {
     return;
   }
-  std::vector<OrderId> ids;
+  // Taken out of the engine for the pass, for the sink may send a command.
+  std::vector<OrderId> ids = std::move(pegIds_);
   pegs_.sortedIds(ids);  // which pegs are repriced, and in what order
   dropPegsWithoutPrice(ids);
   std::vector<OrderId> waiting;
@@ -132,6 +143,7 @@ void MatchingEngine<Book>::repeg()
       repricePegs(ids, waiting, true);
     }
   }
+  pegIds_ = std::move(ids);
 }
 
 // In such a band no order can give way to one on the other side.
@@ -233,7 +245,8 @@ void MatchingEngine<Book>::repricePegs(const std::vector<OrderId>& ids,
     {
       continue;
     }
-    RestingOrder o = *book_.cancel(id);
+    std::optional<RestingOrder> off = book_.cancel(id);
+    RestingOrder& o = *off;
     if (target)
     {
       repricePeg(o, Price::fromRaw(*target));
@@ -255,7 +268,7 @@ void MatchingEngine<Book>::repricePegs(const std::vector<OrderId>& ids,
 
 // Put a peg that is off the book back at `price`.
 template <class Book>
-void MatchingEngine<Book>::repricePeg(RestingOrder o, Price price)
+void MatchingEngine<Book>::repricePeg(RestingOrder& o, Price price)
 {
   // The reprice is re-funded whether or not a ledger is bound: with no
   // ledger reserveFunds still consults the setCreditCheck hook, and

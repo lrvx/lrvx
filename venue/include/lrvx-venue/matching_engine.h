@@ -203,7 +203,11 @@ class MatchingEngine
   void setAdmissionProfile(uint64_t account, const AdmissionProfile& p);
   // Pre-start wiring only; on a running engine submit the SetAccountRiskLimits
   // command, which is sequenced, journaled and replayed.
-  void setAccountRiskLimits(const SetAccountRiskLimits& r) { credit_.setAccountLimits(r); }
+  void setAccountRiskLimits(const SetAccountRiskLimits& r)
+  {
+    ++termsVersion_;
+    credit_.setAccountLimits(r);
+  }
   const engine::Credit::AccountLimits* accountRiskLimits(uint64_t account) const noexcept
   {
     return credit_.accountLimits(account);
@@ -306,7 +310,7 @@ class MatchingEngine
   bool atOpenOrderCap(uint64_t account) const;
   bool idInUse(OrderId id) const;
   RejectReason priceRefusal(Price p) const;
-  RejectReason validate(const NewOrder& o) const;
+  RejectReason validate(const NewOrder& o, bool termsChecked) const;
   RejectReason validateTerms(const NewOrder& o) const;
   RejectReason admissionGate(const NewOrder& o) const;
   bool admissionDenies(uint64_t account, uint8_t bit) const;
@@ -373,7 +377,7 @@ class MatchingEngine
 
   bool clOrdIdDuplicate(uint64_t account, uint64_t clOrdId);
   bool nameTaken(uint64_t account, uint64_t name, uint64_t actor);
-  void onNew(NewOrder o, bool clOrdIdChecked = false);
+  void onNew(NewOrder o, bool clOrdIdChecked = false, bool termsChecked = false);
   bool luldBand(int64_t& loRaw, int64_t& hiRaw) const;
   static bool beyondLuld(Side side, Price p, int64_t loRaw, int64_t hiRaw);
   void tripLuldHalt();
@@ -405,6 +409,7 @@ class MatchingEngine
     uint64_t clientOrderId{0};
     Quantity peak{};
   };
+  static OpenOrder asOpen(const RestingOrder& ro);
   std::optional<OpenOrder> openOrder(OrderId id) const;
   std::optional<OrderId> orderNamed(OrderId id, OrderRef idIs, uint64_t account) const;
   void onModify(ModifyOrder m);
@@ -578,13 +583,14 @@ class MatchingEngine
   // engine/expiry_pegs.inl
   void expireOrders();
   std::optional<Price> bestQuoted(Side side, std::optional<OrderId> self = {}) const;
+  std::optional<Price> bestQuotedInAuction(Side side, std::optional<OrderId> self) const;
   std::optional<int64_t> pegTargetRaw(Side side, PegRef ref, int64_t offsetRaw,
-                                      OrderId self) const;
+                                      std::optional<OrderId> self = {}) const;
   void repeg();
   bool bandOfOnePrice() const;
   void dropPegsWithoutPrice(const std::vector<OrderId>& ids);
   void repricePegs(const std::vector<OrderId>& ids, std::vector<OrderId>& waiting, bool last);
-  void repricePeg(RestingOrder o, Price price);
+  void repricePeg(RestingOrder& o, Price price);
   void dropPeg(const RestingOrder& o, CancelReason reason);
   void processOco();
   void cancelOcoSibling(OrderId id);
@@ -613,6 +619,7 @@ class MatchingEngine
   bool hasMark_{false};
 
   uint64_t tradeSeq_{0};
+  uint32_t termsVersion_{0};  // changes with every limit validateTerms() reads
 
   SeqNanos now_{};
 
@@ -634,6 +641,7 @@ class MatchingEngine
 
   // Peg specs and the price each one should track (re-priced each submit).
   PegBook pegs_;
+  std::vector<OrderId> pegIds_;  // the memory of repeg(), kept between commands
 
   // Self-trade-prevention modes of resting orders, and the auction verdict.
   // Only the auction uncross and a modify re-entry read the modes: continuous
